@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>教程手册预览</title>
+  <style>
+    body { margin: 0; font: 14px/1.5 system-ui, sans-serif; background: #edf1f3; color: #172033; }
+    .demo { min-height: 100dvh; border-inline-start: 18px solid #182229; }
+    .demo header, .demo main { padding: 18px; }
+    .demo header { background: white; }
+    .demo main { display: grid; justify-items: start; gap: 12px; }
+    #result { position: fixed; bottom: 0; left: 0; z-index: 9999; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module">
+    import { createApp, h, nextTick, ref } from 'vue'
+    import { createPinia } from 'pinia'
+    import { createMemoryHistory, createRouter, useRoute } from 'vue-router'
+    import AdminTutorialManual from '/src/components/admin/AdminTutorialManual.vue'
+    import { tutorialTopics } from '/src/components/admin/tutorialTopics.js'
+    import { useUserStore } from '/src/stores/user.js'
+
+    const params = new URLSearchParams(location.search)
+    if (params.has('narrow') && window === window.top) {
+      const frame = document.createElement('iframe')
+      frame.title = '窄屏预览'
+      frame.style.cssText = 'display:block;width:min(390px,100%);height:720px;border:0;margin:auto'
+      frame.src = location.pathname + '?compact'
+      document.body.replaceChildren(frame)
+    } else {
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [...new Set(tutorialTopics.flatMap(topic => [topic.routeName, ...topic.steps.map(step => step.routeName).filter(Boolean)]))]
+          .map(name => ({ path: '/' + name, name, component: { render: () => null } }))
+      })
+      const pinia = createPinia()
+      const user = useUserStore(pinia)
+      const themeKey = 'admin-tutorial-manual-theme'
+      const progressKey = 'admin-tutorial-manual-progress:tutorial-preview'
+      const previousSettings = new Map([themeKey, progressKey].map(key => [key, localStorage.getItem(key)]))
+      const errors = []
+      window.addEventListener('error', event => errors.push(event.message))
+      window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+      user.$patch({ id: 'tutorial-preview', isSuperAdmin: true })
+      const sale = tutorialTopics.find(topic => topic.id === 'sale')
+      const store = tutorialTopics.find(topic => topic.id === 'store')
+      function mount() {
+        return createApp({
+          setup() {
+            const manual = ref(null)
+            const route = useRoute()
+            const storeOpen = ref(false)
+            const target = (key, label = key, action) => h('button', { 'data-tutorial-target': key, onClick: action }, label)
+            return () => h('div', { class: 'demo' }, [
+              h('header', [h('button', { id: 'entry', onClick: event => manual.value.open(event.currentTarget) }, '教程手册')]),
+              h('main', [
+                route.name === 'admin-sales' ? [
+                  h('strong', '销售订单'),
+                  target('sales-add', '新增订单', () => router.push({ name: 'admin-sales-create' })),
+                ] : null,
+                route.name === 'admin-stores' ? [
+                  target('store-add', '新增门店', () => { storeOpen.value = true }),
+                  ...(storeOpen.value ? store.steps.slice(1).map(step => target(step.target, step.title)) : [])
+                ] : null,
+                route.name === 'admin-sales-create' ? sale.steps.slice(1).map(step => target(step.target, step.title)) : null
+              ]),
+              h(AdminTutorialManual, { ref: manual })
+            ])
+          }
+        }).use(pinia).use(router)
+      }
+
+      await router.push({ name: params.has('form') ? 'admin-sales-create' : 'admin-sales' })
+      let app = mount()
+      app.mount('#app')
+      const get = selector => document.querySelector(selector)
+      const all = selector => [...document.querySelectorAll(selector)]
+      const open = () => get('#entry').click()
+      open()
+      if (params.has('dark') && get('dialog').dataset.theme !== 'dark') get('.manual-theme-toggle').click()
+
+      if (params.has('checks')) {
+        const checks = []
+        const assert = (condition, name) => {
+          if (!condition) throw new Error(name)
+          checks.push(name)
+        }
+        const wait = async predicate => {
+          for (let attempt = 0; attempt < 75; attempt++) {
+            if (predicate()) return
+            await new Promise(resolve => setTimeout(resolve, 20))
+          }
+          throw new Error('Timed out waiting for guide')
+        }
+        const search = async text => {
+          get('.manual-search input').value = text
+          get('.manual-search input').dispatchEvent(new Event('input', { bubbles: true }))
+          await nextTick()
+        }
+        const topic = title => all('.manual-topic').find(button => button.querySelector('strong').textContent === title)
+        const progress = () => get('.manual-progress').textContent
+        let result
+        try {
+          assert(all('.manual-step-marker').map(marker => marker.textContent).join('') === '0102030405', 'five ordered core steps')
+          assert(all('.manual-advanced-group h4').map(group => group.textContent).join() === '采购与入库,财务管理', 'advanced groups')
+          assert(topic('新建销售订单').getAttribute('aria-current') === 'location', 'current page badge')
+          const core = get('.manual-core').getBoundingClientRect()
+          const advanced = get('.manual-advanced').getBoundingClientRect()
+          assert(innerWidth > 760 ? advanced.left >= core.right - 1 : advanced.top >= core.bottom - 1, 'responsive columns')
+          assert(get('.manual-body').scrollWidth <= get('.manual-body').clientWidth, 'no horizontal overflow')
+          assert(getComputedStyle(topic('新建门店').querySelector('.topic-action')).visibility === 'hidden', 'quiet idle action')
+          await search('库存 原材料')
+          assert(all('.manual-topic').length === 1 && topic('原材料') && get('.manual-step-marker').textContent === '03', 'live search keeps sequence numbers')
+          await search('not-a-tutorial')
+          assert(get('.manual-empty').textContent.includes('未找到匹配'), 'search empty state')
+          await search('')
+
+          get('.manual-step-marker').click()
+          await nextTick()
+          assert(progress() === '已完成 1/5' && get('.manual-step-marker').getAttribute('aria-pressed') === 'true', 'manual progress toggle')
+          if (get('dialog').dataset.theme !== 'dark') get('.manual-theme-toggle').click()
+          await nextTick()
+          app.unmount()
+          app = mount()
+          app.mount('#app')
+          open()
+          assert(progress() === '已完成 1/5' && get('dialog').dataset.theme === 'dark', 'progress and theme persist on remount')
+          get('.manual-step-marker').click()
+          await nextTick()
+          assert(progress() === '已完成 0/5', 'progress can be unmarked')
+
+          topic('新建门店').click()
+          await wait(() => get('.tutorial-card h3')?.textContent === '打开门店表单')
+          assert(!get('dialog').open && router.currentRoute.value.name === 'admin-stores', 'topic navigates and starts real spotlight')
+          assert(get('.tutorial-toast').textContent.includes('已启动引导'), 'launch toast')
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+          await wait(() => !get('.tutorial-card'))
+          open()
+          assert(progress() === '已完成 0/5', 'escape does not complete guide')
+          topic('新建门店').click()
+          await wait(() => get('.tutorial-card h3')?.textContent === '打开门店表单')
+          await wait(() => !get('.tutorial-next').disabled)
+          const advance = async title => {
+            get('.tutorial-next').click()
+            await wait(() => get('.tutorial-card h3')?.textContent === title)
+          }
+          await advance('填写门店编码')
+          await advance('填写门店名称')
+          await advance('保存门店')
+          get('.tutorial-next').click()
+          await wait(() => !get('.tutorial-card'))
+          open()
+          assert(progress() === '已完成 1/5', 'finishing guide records completion')
+          get('.manual-reset').click()
+          await nextTick()
+          assert(progress() === '已完成 0/5', 'progress reset')
+          get('.manual-done').click()
+          await router.push({ name: 'admin-sales-create' })
+          await nextTick()
+          open()
+          assert(topic('新建销售订单').getAttribute('aria-current') === 'location', 'form context badge')
+          topic('新建销售订单').click()
+          await wait(() => get('.tutorial-card h3')?.textContent === '选择门店')
+          assert(router.currentRoute.value.name === 'admin-sales-create', 'guide resumes in current form')
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+          await nextTick()
+          user.$patch({ isSuperAdmin: false, permissions: tutorialTopics.find(topic => topic.id === 'customer').permissions })
+          await nextTick()
+          open()
+          assert(all('.manual-topic').length === 1 && topic('新建客户') && progress() === '已完成 0/1', 'permission-filtered topics and progress')
+          assert(!errors.length, 'no browser errors')
+          result = { pass: true, checks, viewport: innerWidth }
+        } catch (error) {
+          result = { pass: false, error: error.message, checks, errors, viewport: innerWidth }
+        } finally {
+          for (const [key, value] of previousSettings) {
+            if (value === null) localStorage.removeItem(key)
+            else localStorage.setItem(key, value)
+          }
+        }
+        const output = document.createElement('pre')
+        output.id = 'result'
+        output.textContent = JSON.stringify(result)
+        document.body.append(output)
+      }
+    }
+  </script>
+</body>
+</html>

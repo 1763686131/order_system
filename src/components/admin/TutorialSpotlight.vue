@@ -12,7 +12,7 @@
       >
         <header class="tutorial-card-header">
           <span>第 {{ number }} 步 / 共 {{ total }} 步</span>
-          <button class="tutorial-close" type="button" aria-label="退出引导" @click="closeGuide">
+          <button class="tutorial-close" type="button" aria-label="退出引导" @click="closeGuide()">
             <X :size="17" aria-hidden="true" />
           </button>
         </header>
@@ -40,7 +40,7 @@ const props = defineProps({
   nextTarget: String,
   canGoBack: Boolean
 })
-const emit = defineEmits(['next', 'back', 'close', 'target-missing'])
+const emit = defineEmits(['next', 'back', 'close', 'complete', 'target-missing'])
 const panelRef = ref(null)
 const layout = shallowRef(null)
 const actionReady = ref(false)
@@ -57,17 +57,17 @@ const panelStyle = computed(() => {
   return { left: `${x}px`, top: `${y}px`, maxWidth: `${maxWidth}px`, maxHeight: `${maxHeight}px` }
 })
 
-function closeGuide() {
+function closeGuide(completed = false) {
   if (activeTarget?.isConnected && panelRef.value?.contains(document.activeElement)) {
     const focusable = 'button:not(:disabled), input:not(:disabled), select:not(:disabled)'
     const control = activeTarget.matches(focusable) ? activeTarget : activeTarget.querySelector(focusable)
     control?.focus({ preventScroll: true })
   }
-  emit('close')
+  emit(completed ? 'complete' : 'close')
 }
 
 function next() {
-  if (props.number === props.total) closeGuide()
+  if (props.number === props.total) closeGuide(true)
   else if (props.step.actionTarget) findTarget(props.step.actionTarget)?.click()
   else emit('next')
 }

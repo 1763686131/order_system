@@ -7,7 +7,9 @@
 项目当前功能和使用规则以本文为准，版本变更、阶段进度和历史迁移记录统一维护在
 [版本更新日志](版本更新日志.md)。
 
-快速入口：[界面预览](#界面预览) · [快速开始](#快速开始) · [项目结构](#项目结构) · [移动端销售订单](#移动端销售订单) · [主要页面](#主要页面) · [公司资质与外部二维码](#公司资质与外部二维码) · [统一表格布局](#统一表格布局) · [部署说明](#部署说明) · [常见问题](#常见问题) · [相关文档](#相关文档)
+使用入口：[界面预览](#界面预览) · [快速开始](#快速开始) · [后台教程手册](#后台教程手册) · [移动端销售订单](#移动端销售订单) · [主要页面](#主要页面) · [常见问题](#常见问题)
+
+开发与维护：[项目结构](#项目结构) · [公共单据录入组件](#公共单据录入组件) · [统一表格布局](#统一表格布局) · [部署说明](#部署说明) · [相关文档](#相关文档)
 
 ## 界面预览
 
@@ -37,7 +39,7 @@
 <details>
 <summary>教程手册与高亮引导</summary>
 
-从顶栏的「教程手册」选择主题。引导会高亮当前操作区域，并提示下一步。下图展示「新建门店」中的编码填写步骤。
+从顶栏打开[教程手册](#后台教程手册)，左侧按 01–05 展示核心开单流程，右侧按业务模块分组。选择主题后，系统会打开对应页面并高亮操作区域。下图展示「新建门店」中的编码填写步骤。
 
 ![新建门店教程：高亮门店编码输入框，旁边显示填写提示](docs/screenshots/tutorial-guide.png)
 
@@ -58,7 +60,7 @@
 | --- | --- |
 | 应用版本 | `3.0.0`（以 `package.json` 为准） |
 | 权限/API 文档版本 | `5.19` |
-| 文档更新 | `2026-11-03` |
+| 文档更新 | `2026-12-04` |
 | 前端 | Vue 3、Vite 8、Pinia、Vue Router、Axios、vue-print-designer |
 | 后端 | Python、Flask、SQLite |
 | 开发端口 | 前端 `3000`，后端 `7899` |
@@ -68,6 +70,7 @@
 ## 主要功能
 
 - 销售订单创建、编辑、复制、查询及状态流转
+- 后台教程手册：核心开单时间轴、按模块分组的进阶教程、搜索、当前页标记、逐步高亮和本地进度
 - 移动端销售订单分步新增、卡片内编辑、商品搜索与明细弹窗、删除确认及滑动审核
 - 退货订单管理、退货单录入、审核、反审核及客户应收/库存联动
 - 成品和原材料档案独立维护
@@ -82,7 +85,7 @@
 - 收款单审核入账、反审核回滚及客户账户流水追溯
 - 成品库存与原材料库存查询
 - 原材料采购申请、逐行供应商审核、关联采购入库和成品生产完工入库
-- 销售订单、销售退货、采购申请、采购入库和采购退货共用录入界面，按路由选择单据类型和操作状态
+- 销售订单、销售退货、采购申请、采购入库和采购退货共用录入界面，支持基础资料快捷入口和往来单位常用排序
 - 入库单待审核、审核、反审核、红冲、重新启用和删除
 - 入库记录与出库记录统一流水组件
 - 回单上传、查看、旋转和删除
@@ -212,10 +215,38 @@ Windows 本地环境可运行：
 
 系统不再默认创建账号 `1` 或任何固定密码。判断条件是有效超级管理员是否存在，而不是用户表是否为空；如果数据库中仍有普通账号但超级管理员已被删除，初始化入口会重新开放。
 
+## 后台教程手册
+
+登录后台后，点击顶栏「教程手册」；手机端从账号菜单进入。手册只显示当前账号有权限使用的主题，桌面端以双栏展示，窄屏依次显示核心流程和进阶功能。
+
+- **核心开单流程**：01 新建门店 → 02 新建仓库 → 03 新建物品（成品或原材料）→ 04 新建客户 → 05 新建销售订单。
+- **更多功能引导**：「采购与入库」包含供应商、采购订单、采购入库单和库存记录入库单；「财务管理」包含银行账户。
+- **搜索与启动**：按教程名称或菜单位置实时筛选。当前页面关联的主题会高亮并标记「当前页面」；悬停或键盘聚焦时显示「开始引导 →」。选择条目后启动逐步高亮引导，右下角显示启动提示。已在对应录入页时，从该页面的步骤开始。
+- **进度与主题**：点击核心步骤的圆圈可切换完成状态，点「结束引导」也会记录完成，按 `Esc` 或点退出不会记为完成。「重置进度」只清除当前账号在本浏览器的教程记录，不影响业务数据。浅色与深色切换仅作用于手册和提示。
+
+| 文件 | 职责 |
+| --- | --- |
+| [AdminTutorialManual.vue](src/components/admin/AdminTutorialManual.vue) | 组织教程分组、权限过滤、搜索、路由与进度管理 |
+| [TutorialManualTopic.vue](src/components/admin/TutorialManualTopic.vue) | 复用教程条目，显示名称、菜单位置、当前页状态和开始引导入口 |
+| [TutorialSpotlight.vue](src/components/admin/TutorialSpotlight.vue) | 定位并高亮页面控件，展示步骤提示，区分完成与退出 |
+| [tutorialTopics.js](src/components/admin/tutorialTopics.js) | 定义主题权限、起始路由、桌面/移动端步骤和 `data-tutorial-target` 目标 |
+
+进度使用 `localStorage` 中的 `admin-tutorial-manual-progress:<账号 ID>`，主题偏好使用 `admin-tutorial-manual-theme`。两者不写入数据库，也不跨浏览器同步。
+
 ## 项目结构
 
-以下列出主要源码和部署目录，按实际文件位置组织。后台菜单在 `src/views/Admin.vue` 中定义，
-页面组件由 `src/router/index.js` 配置并通过 `<router-view>` 加载；菜单分组与源码目录名称不必相同。
+后台菜单在 [Admin.vue](src/views/Admin.vue) 中定义，页面由[路由配置](src/router/index.js)通过 `<router-view>` 加载；菜单分组与源码目录名称不必相同。
+
+| 要找什么 | 从哪里开始 |
+| --- | --- |
+| 页面和可复用组件 | [后台页面](src/views/admin/)、[后台组件](src/components/admin/)、[公共组件](src/components/common/) |
+| 教程步骤和页面高亮 | [后台教程手册](#后台教程手册) |
+| 单据表单、草稿和字段联动 | [公共单据录入组件](#公共单据录入组件)、[单据业务逻辑](src/composables/documents/) |
+| 后端 API、权限与数据 | [Flask 入口](backend/app.py)、[业务路由](backend/routes/)、[后端工具](backend/utils/) |
+| 发布、打包和运行数据 | [打包与部署](#打包与部署)、[数据存储](#数据存储)、[部署说明](#部署说明) |
+
+<details>
+<summary>展开主要源码和资源目录</summary>
 
 ```text
 order_system/
@@ -299,6 +330,9 @@ order_system/
 │  ├─ composables/
 │  │  ├─ useGuGuOrderConversation.js # 固固助手订单整理问答、字段确认和流程切换
 │  │  ├─ useTableColumnOrder.js      # 特殊表格的列顺序、可见列和本地偏好管理
+│  │  ├─ useAdminStickyPanel.js      # 后台滚动容器内筛选栏的吸顶、收起与展开
+│  │  ├─ usePrintAvailability.js    # 浏览器打印与 C-Lodop 可用状态
+│  │  ├─ usePrintImageShare.js       # 打印预览的图片生成、分享和兜底流程
 │  │  └─ documents/
 │  │     ├─ documentModels.js        # 单据字段配置、采购申请/入库/退货请求映射、校验和金额计算
 │  │     ├─ useBusinessDocument.js   # 选择业务适配器，统一公共表单的状态和操作名称
@@ -315,6 +349,7 @@ order_system/
 │  ├─ stores/
 │  │  ├─ user.js                     # 登录、用户和权限状态
 │  │  ├─ order.js                    # 销售订单状态
+│  │  ├─ orderSelection.js           # 按账号和列表模式保存本次会话的勾选订单
 │  │  ├─ orderDraft.js               # 销售订单草稿
 │  │  ├─ documentDraft.js            # 销售退货、采购申请、采购入库和采购退货的独立会话草稿
 │  │  ├─ stockDraft.js               # 入库单会话内存草稿
@@ -325,6 +360,7 @@ order_system/
 │  │  │  ├─ TableColumnOrderDialog.vue # 公共列设置弹窗，支持排序、显示开关和恢复默认
 │  │  │  ├─ StockInOrderModal.vue    # 原材料/成品共用入库弹窗
 │  │  │  ├─ FinanceDocumentDialog.vue # 收款/付款等财务单据共用弹窗框架
+│  │  │  ├─ FinanceAttachmentPreview.vue # 财务单据的附件预览
 │  │  │  ├─ ConfirmModal.vue         # 通用确认弹窗
 │  │  │  ├─ ShippedOrderActionModal.vue # 物流发货-回单上传窗口
 │  │  │  ├─ ToggleSwitch.vue         # 通用滑块开关
@@ -335,10 +371,11 @@ order_system/
 │  │  │  ├─ GuGuOrderDraft.vue       # 订单整理消息、字段确认和新增订单摘要
 │  │  │  └─ GuGuTouchTools.vue       # 触屏悬浮、日期筛选、原材料录入入口和退出登录
 │  │  ├─ admin/
-│  │  │  ├─ BusinessDocumentForm.vue # 销售、销售退货、采购申请、采购入库和采购退货共用录入界面
-│  │  │  ├─ AdminTutorialManual.vue  # 后台教程手册、按权限显示主题并切换引导步骤
-│  │  │  ├─ TutorialSpotlight.vue     # 实时高亮页面目标并显示逐步操作提示
-│  │  │  ├─ tutorialTopics.js         # 教程顺序、跳转路线、目标元素与各步说明
+│  │  │  ├─ BusinessDocumentForm.vue # 公共单据录入、基础资料快捷入口和打印
+│  │  │  ├─ AdminTutorialManual.vue  # 教程时间轴、功能分组、搜索、主题和进度
+│  │  │  ├─ TutorialManualTopic.vue  # 教程条目、当前页标记和启动入口
+│  │  │  ├─ TutorialSpotlight.vue    # 操作目标高亮、步骤切换与完成事件
+│  │  │  ├─ tutorialTopics.js        # 教程权限、路由、目标元素与步骤配置
 │  │  │  ├─ MobileOrderCreateWizard.vue # 移动端新增销售订单的门店、客户、仓库和单据信息问答
 │  │  │  ├─ MobileOrderEditor.vue    # 移动端订单草稿、商品搜索与明细弹窗、金额计算和最终提交
 │  │  │  ├─ MaterialOutboundAuditModal.vue # 原材料出库后台新增、修改与批量明细
@@ -367,6 +404,7 @@ order_system/
 │  │  │  ├─ PrintDesignerEditor.vue  # 可视化模板设计器封装
 │  │  │  ├─ PrintTemplateSelector.vue # 模板、打印方式和打印机选择
 │  │  │  ├─ PrintClientSettingsDialog.vue # C-Lodop 服务与打印机设置
+│  │  │  ├─ PrintImageShareDialog.vue # 单据长图预览与图片分享
 │  │  │  └─ OrderPrintPreview.vue    # 业务变量渲染、预览和打印
 │  │  └─ front/
 │  │     └─ UploadMaterialModal.vue  # 前台原材料录入弹窗
@@ -415,6 +453,8 @@ order_system/
 │  ├─ router/index.js                # 前端路由和登录守卫
 │  ├─ utils/
 │  │  ├─ tableColumnLayout.js        # 表格逻辑网格、顺序显隐、合并单元格和节点还原
+│  │  ├─ documentPartyUsage.js      # 客户和供应商的本地选择记录及排序
+│  │  ├─ documentDockAnimation.js   # 草稿停靠与恢复的界面动画
 │  │  ├─ accessControl.js            # 权限、角色并集和数据范围过滤
 │  │  ├─ adminAccess.js              # 后台菜单分支和路由权限映射
 │  │  ├─ adminRealtime.js            # 后台组件共享的 EventSource 客户端
@@ -422,6 +462,7 @@ order_system/
 │  │  ├─ logisticsCopy.js             # 物流复制模板、变量映射和格式化
 │  │  ├─ lodopPrint.js               # C-Lodop 检测、打印机读取和打印输出
 │  │  ├─ printClientConfig.js        # 本地打印配置和默认端口
+│  │  ├─ printImageShare.js          # 预览转 PNG、剪贴板写入与系统文件分享
 │  │  ├─ chineseMoney.js             # 金额中文大写
 │  │  ├─ supplierFinance.js          # 供应商账务标签、金额和幂等键工具
 │  │  └─ ...                         # 日期、单位和通用工具
@@ -450,12 +491,14 @@ order_system/
 │  ├─ 打印机项目实现.md              # 打印模板、预览、浏览器打印和 C-Lodop 实现
 │  ├─ 组件样式规范.md                 # 后台页面视觉和组件复用规范
 │  ├─ 录入表单结构规范.md             # 公共单据组件、业务适配器、字段和提交规范
+│  ├─ 后台筛选栏吸顶展开.md           # 筛选栏吸顶、收起与展开的接入方式
 │  ├─ 采购流程.md                    # 采购申请、审核、入库和结算流程
 │  ├─ 表格布局调整.md                 # 列宽、排序与显示隐藏的统一入口和接入说明
 │  ├─ 表格列宽拖动调整.md             # 列宽指令复用、配置参数、本地保存和交互限制
 │  ├─ 表格列顺序拖动调整.md           # 列排序、显示开关及低层 composable 用法
 │  ├─ 表格导出功能.md                 # Excel 导出、字段映射和样式约定
 │  └─ 权限角色分组优化方案.md        # 账号、员工、角色组和数据范围设计
+├─ tests/                            # 后端回归测试和 tests/browser/ 浏览器验证
 ├─ uploads/                          # 回单、头像、财务附件、报告和银行卡图片等上传文件
 │  ├─ employee-avatars/              # 员工头像，内部继续按 YYYY-MM 分目录
 │  ├─ chat-attachments/              # 私有聊天附件，上传时创建，通过鉴权接口下载
@@ -475,7 +518,12 @@ order_system/
 └─ README.md
 ```
 
+</details>
+
 ### 打包与部署
+
+<details>
+<summary>展开构建与部署目录</summary>
 
 ```text
 order_system/
@@ -506,6 +554,8 @@ order_system/
 └─ Settings/
    └─ order-backend.tar              # 可选的 Docker 离线镜像
 ```
+
+</details>
 
 Windows EXE 的环境配置和双击打包步骤见 [Windows 单文件演示版](#windows-单文件演示版)。Docker 部署步骤见 [Docker 启动后端](#docker-启动后端)。
 
@@ -824,7 +874,8 @@ import {
 | `/admin/sales/returns` | 退货订单 | `/api/returns` |
 | `/admin/sales/returns/create` | 新增退货单 | `/api/stores`、`/api/customers`、`/api/warehouses`、`/api/returns` |
 | `/admin/sales/returns/edit/:id` | 修改退货单草稿 | `/api/returns/:id` |
-| `/admin/customers` | 客户管理 | `/api/customers` |
+| `/admin/sales/customers` | 客户管理 | `/api/customers` |
+| `/admin/stores` | 门店管理 | `/api/stores` |
 | `/admin/finance/receivables` | 应收欠款 | `/api/customers/receivables` |
 | `/admin/finance/payment-history` | 收款历史 | `/api/payment-receipts` |
 | `/admin/finance/payables` | 应付欠款，共用应收汇总；欠款详情跳转独立对账页面 | `/api/suppliers/payables`、`/api/suppliers/:id/initial-balances` |
@@ -886,6 +937,21 @@ import {
 ### 公共单据录入组件
 
 `src/components/admin/BusinessDocumentForm.vue` 统一表头、扩展信息、明细表、金额汇总、确认弹窗和打印控件；样式写在组件内的 `<style scoped>`。销售订单、销售退货、采购申请、进货单和采购退货路由直接使用该组件，不再通过独立表单转接。采购订单、采购入库和采购退货列表统一由 `PurchaseList.vue` 承担，分别使用 `orders`、`inbound` 和 `returns` 模式。
+
+#### 基础资料快捷入口
+
+公共单据的可编辑下拉框底部提供绿色「+新增」入口。点击只跳转到对应管理页，不会把入口写成单据字段，也不会改变该页面的权限要求。仓库入口同时覆盖表头和可编辑明细行。
+
+| 下拉选项 | 跳转地址 |
+| --- | --- |
+| `+新增门店` | `/admin/stores` |
+| `+新增客户` | `/admin/sales/customers` |
+| `+新增供应商` | `/admin/purchase/suppliers` |
+| `+新增仓库` | `/admin/inventory/warehouse` |
+
+客户与供应商候选范围沿用各单据原有筛选规则。在候选范围内，按实际选择次数从多到少排序，次数相同时最近选中的排在前面；无记录的选项保持原有顺序。[documentPartyUsage.js](src/utils/documentPartyUsage.js) 将两类记录分别保存在本浏览器的 `localStorage`（键为 `business-document-party-usage:v1`），不修改客户或供应商档案。
+
+#### 业务逻辑与路由参数
 
 `src/composables/documents/` 保存单据业务逻辑。composable 是在组件初始化时调用的 Vue 函数，用于组织响应式状态、字段联动和生命周期；这些文件不是额外页面，也不是后端 API。
 
@@ -1682,15 +1748,22 @@ C-Lodop 地址、端口和打印机名称只保存在当前浏览器的 `localSt
 
 ## 相关文档
 
-- [版本更新日志](版本更新日志.md)
+### 业务与接口
+
 - [API 接口文档](docs/API接口文档.md)
+- [采购流程](docs/采购流程.md)
 - [打印机项目实现](docs/打印机项目实现.md)
+- [权限角色分组优化方案](docs/权限角色分组优化方案.md)
+
+### 前端组件与维护
+
+- [录入表单结构规范](docs/录入表单结构规范.md)
 - [后台列表页视觉与组件样式规范](docs/组件样式规范.md)
+- [后台筛选栏吸顶展开](docs/后台筛选栏吸顶展开.md)
 - [表格布局调整：列宽、列顺序与显示隐藏](docs/表格布局调整.md)
 - [表格列宽拖动调整](docs/表格列宽拖动调整.md)
 - [表格列顺序与显示隐藏](docs/表格列顺序拖动调整.md)
 - [表格导出功能](docs/表格导出功能.md)
-- [权限角色分组优化方案](docs/权限角色分组优化方案.md)
 - [BUG 及优化记录](docs/BUG及优化文档.md)
 
 ## 更新记录
