@@ -12,31 +12,35 @@
           </label>
           <label class="info-group" :data-tutorial-target="isTutorialCreate ? 'document-store' : undefined">
             <span>{{ isPurchaseOrder ? '申请门店' : '门店' }}<b v-if="isPurchaseOrder || isPurchaseReturn"> *</b></span>
-            <select v-model="ui.form.storeId" :disabled="fieldsDisabled || ui.lockRequestedItems || (isPurchase && Boolean(ui.purchaseOrderId)) || (isPurchaseReturn && ui.partyLocked)" :ref="element => setFieldRef('storeId', element)" @change="handleStoreChange">
+            <select :value="ui.form.storeId" :disabled="fieldsDisabled || ui.lockRequestedItems || (isPurchase && Boolean(ui.purchaseOrderId)) || (isPurchaseReturn && ui.partyLocked)" :ref="element => setFieldRef('storeId', element)" @change="handleStoreChange">
               <option value="">请选择门店</option>
               <option v-if="isPurchaseReturn && ui.form.storeId && !ui.stores.some(store => String(store.id) === String(ui.form.storeId))" :value="ui.form.storeId">{{ ui.form.storeName || '历史门店' }}</option>
               <option v-for="store in ui.stores" :key="store.id" :value="isSale ? store.id : String(store.id)">{{ store.name }}</option>
+              <option class="create-select-option" value="__create_store__">+新增门店</option>
             </select>
           </label>
           <label v-if="!isPurchaseOrder && (!isPurchase || ui.purchaseOrderId)" class="info-group" :data-tutorial-target="isTutorialCreate && isSale ? 'document-customer' : undefined">
             <span>{{ ui.config.partyLabel }}<b v-if="isPurchaseReturn"> *</b></span>
             <input v-if="isPurchase && ui.purchaseOrderId" type="text" :value="ui.form.supplierName || '供应商详见采购申请明细'" readonly />
-            <select v-else-if="isPurchaseReturn" v-model="ui.form.supplierId" :disabled="fieldsDisabled || ui.partyLocked" :ref="element => setFieldRef('supplierId', element)" required @change="ui.onSupplierChange(); dismissHint('supplierId')">
+            <select v-else-if="isPurchaseReturn" :value="ui.form.supplierId" :disabled="fieldsDisabled || ui.partyLocked" :ref="element => setFieldRef('supplierId', element)" required @change="handleSupplierSelectChange">
               <option value="">请选择供应商</option>
               <option v-if="ui.form.supplierId && !ui.suppliers.some(supplier => String(supplier.id) === String(ui.form.supplierId))" :value="ui.form.supplierId">{{ ui.form.supplierName || '历史供应商' }}</option>
               <option v-for="supplier in ui.suppliers" :key="supplier.id" :value="String(supplier.id)">{{ supplier.supplierName }}</option>
+              <option class="create-select-option" value="__create_supplier__">+新增供应商</option>
             </select>
-            <select v-else-if="isPurchase" v-model="ui.form.supplierId" :disabled="fieldsDisabled" :required="!ui.purchaseOrderId && isMaterial" :ref="element => setFieldRef('supplierId', element)" @change="dismissHint('supplierId')">
+            <select v-else-if="isPurchase" :value="ui.form.supplierId" :disabled="fieldsDisabled" :required="!ui.purchaseOrderId && isMaterial" :ref="element => setFieldRef('supplierId', element)" @change="handleSupplierSelectChange">
               <option value="">请选择供应商</option>
               <option v-for="supplier in ui.suppliers" :key="supplier.id" :value="String(supplier.id)">{{ supplier.supplierName || supplier.name }}</option>
+              <option class="create-select-option" value="__create_supplier__">+新增供应商</option>
             </select>
             <input v-else type="text" autocomplete="off" :ref="setCustomerInputRef" :value="ui.customerDropdownOpen ? ui.customerSearch : ui.selectedCustomerName" placeholder="请选择客户" @focus="ui.openCustomerDropdown" @input="ui.handleCustomerSearchInput" @keydown.escape.prevent="ui.closeCustomerDropdown" />
           </label>
           <label v-if="!isPurchaseOrder && !isPurchaseReturn" class="info-group">
             <span>仓库</span>
-            <select v-model="ui.form.warehouseId" :ref="element => setFieldRef('warehouseId', element)" @change="handleHeaderWarehouseChange">
+            <select :value="ui.form.warehouseId" :ref="element => setFieldRef('warehouseId', element)" @change="handleHeaderWarehouseChange">
               <option value="">请选择仓库</option>
               <option v-for="warehouse in ui.filteredWarehouses" :key="warehouse.id" :value="isSale ? warehouse.id : String(warehouse.id)">{{ warehouse.name }}</option>
+              <option class="create-select-option" value="__create_warehouse__">+新增仓库</option>
             </select>
           </label>
           <label class="info-group"><span>{{ ui.config.dateLabel || '单据日期' }}<b v-if="isPurchaseOrder || isPurchaseReturn"> *</b></span><input v-model="ui.form[ui.config.dateField]" :disabled="isWarehouseInboundAudit && ui.lockRequestedItems" :ref="element => setFieldRef('documentDate', element)" type="date" :required="isPurchaseReturn" @change="ui.onDateChange?.(); dismissHint('documentDate')" /></label>
@@ -147,10 +151,11 @@
                 <td class="center">{{ index + 1 }}</td>
                 <td class="center" :class="{ 'row-action-cell': isPurchaseOrder }"><span v-if="!isPurchaseOrder || (!ui.readOnly && !ui.lockRequestedItems)" :class="{ 'row-actions': isPurchaseOrder }"><button class="btn-icon" type="button" title="在下方插入一行" aria-label="在下方插入一行" @click="ui.addRow(index)"><Plus :size="16" aria-hidden="true" /></button><button class="btn-icon remove" type="button" title="删除此行" aria-label="删除此行" :disabled="isPurchaseOrder && ui.form.items.length === 1" @click="ui.removeRow(index)"><Trash2 :size="15" aria-hidden="true" /></button></span></td>
                 <td v-if="isPurchaseOrder" :data-tutorial-target="isTutorialCreate && index === 0 ? 'document-item-warehouse' : undefined">
-                  <select v-model="item.warehouseId" :disabled="ui.lockRequestedItems" class="purchase-cell-select" :ref="element => setFieldRef(`item-warehouse-${index}`, element)" aria-label="所属仓库" @focus="activatePurchaseCell(item, 'warehouse')" @blur="activePurchaseCell = ''" @change="ui.onItemWarehouseChange(item); dismissHint(`item-warehouse-${index}`)">
+                  <select :value="item.warehouseId" :disabled="ui.lockRequestedItems" class="purchase-cell-select" :ref="element => setFieldRef(`item-warehouse-${index}`, element)" aria-label="所属仓库" @focus="activatePurchaseCell(item, 'warehouse')" @blur="activePurchaseCell = ''" @change="handleItemWarehouseChange(item, $event, `item-warehouse-${index}`)">
                     <option value="">{{ purchaseCellPlaceholder(item, 'warehouse', ui.form.storeId ? '请选择仓库' : '请先选择门店') }}</option>
                     <option v-if="item.warehouseId && !ui.filteredWarehouses.some(warehouse => String(warehouse.id) === String(item.warehouseId))" :value="item.warehouseId">{{ item.warehouseName || '历史仓库' }}</option>
                     <option v-for="warehouse in ui.filteredWarehouses" :key="warehouse.id" :value="String(warehouse.id)">{{ warehouse.name }}</option>
+                    <option class="create-select-option" value="__create_warehouse__">+新增仓库</option>
                   </select>
                 </td>
                 <td v-if="isPurchaseOrder">
@@ -175,7 +180,7 @@
                 <td><input v-model="item[ui.config.specField]" type="text" readonly /></td>
                 <td><input v-model="item.unit" type="text" readonly /></td>
                 <template v-if="!isPurchaseOrder">
-                  <td><select v-if="item.productId" v-model="item.warehouseId" class="purchase-cell-select" :ref="element => setFieldRef(`item-warehouse-${index}`, element)" aria-label="所属仓库" @focus="activatePurchaseCell(item, 'warehouse')" @blur="activePurchaseCell = ''" @change="ui.onItemWarehouseChange(item); dismissHint(`item-warehouse-${index}`)"><option value="">{{ purchaseCellPlaceholder(item, 'warehouse', ui.form.storeId ? '请选择仓库' : '请先选择门店') }}</option><option v-for="warehouse in ui.filteredWarehouses" :key="warehouse.id" :value="String(warehouse.id)">{{ warehouse.name }}</option></select></td>
+                  <td><select v-if="item.productId" :value="item.warehouseId" class="purchase-cell-select" :ref="element => setFieldRef(`item-warehouse-${index}`, element)" aria-label="所属仓库" @focus="activatePurchaseCell(item, 'warehouse')" @blur="activePurchaseCell = ''" @change="handleItemWarehouseChange(item, $event, `item-warehouse-${index}`)"><option value="">{{ purchaseCellPlaceholder(item, 'warehouse', ui.form.storeId ? '请选择仓库' : '请先选择门店') }}</option><option v-for="warehouse in ui.filteredWarehouses" :key="warehouse.id" :value="String(warehouse.id)">{{ warehouse.name }}</option><option class="create-select-option" value="__create_warehouse__">+新增仓库</option></select></td>
                   <td class="right">{{ item.productId ? money(item.currentStock) : '' }}</td>
                   <td><input v-if="isPurchase" v-model.number="item.expectedQty" :readonly="Boolean(ui.purchaseOrderId)" :ref="element => setFieldRef(`item-expected-${index}`, element)" aria-label="应收数量" type="number" min="0" step="0.0001" /><input v-else v-model.number="item.packages" aria-label="件数" type="number" min="0" step="0.01" @input="ui.onPackagesInput(index)" /></td>
                 </template>
@@ -330,14 +335,16 @@
         <div v-if="!ui.activeProductRow.filteredProducts.length" class="dropdown-empty">暂无匹配商品</div>
       </div>
       <div v-if="isSalesDocument && ui.customerDropdownOpen && !ui.readOnly" :ref="ui.setCustomerDropdownRef" class="document-dropdown customer-dropdown" :style="ui.customerDropdownStyle" @pointerdown.stop @mousedown.prevent>
-        <button v-for="customer in ui.paginatedCustomers" :key="customer.id" type="button" class="customer-option" @click="ui.selectCustomer(customer)"><strong>{{ customer.customerName || customer.name }}</strong><span>{{ customer.contactPerson || '-' }}</span><span>{{ customer.phone || '-' }}</span></button>
+        <button v-for="customer in ui.paginatedCustomers" :key="customer.id" type="button" class="customer-option" @click="handleCustomerSelection(customer)"><strong>{{ customer.customerName || customer.name }}</strong><span>{{ customer.contactPerson || '-' }}</span><span>{{ customer.phone || '-' }}</span></button>
         <div v-if="!ui.paginatedCustomers.length" class="dropdown-empty">暂无匹配客户</div>
         <div v-if="ui.customerTotalPages > 1" class="dropdown-pagination"><button type="button" aria-label="上一页客户" :disabled="ui.customerPage <= 1" @click="ui.changeCustomerPage(ui.customerPage - 1)">&lsaquo;</button><span>{{ ui.customerPage }} / {{ ui.customerTotalPages }}</span><button type="button" aria-label="下一页客户" :disabled="ui.customerPage >= ui.customerTotalPages" @click="ui.changeCustomerPage(ui.customerPage + 1)">&rsaquo;</button></div>
+        <button type="button" class="party-create-option" @click="openPartyManagement('admin-customers', 'customers')">+新增客户</button>
       </div>
       <div v-if="isPurchaseOrder && ui.supplierDropdownOpen && !ui.readOnly" :ref="ui.setSupplierDropdownRef" class="document-dropdown customer-dropdown" :style="ui.supplierDropdownStyle" @pointerdown.stop @mousedown.prevent>
-        <button v-for="supplier in ui.paginatedSuppliers" :key="supplier.id" type="button" class="customer-option" @click="ui.selectSupplier(ui.focusedSupplierRow, supplier)"><strong>{{ supplier.supplierName || supplier.name }}</strong><span>{{ supplier.contactPerson || '-' }}</span><span>{{ supplier.phone || '-' }}</span></button>
+        <button v-for="supplier in ui.paginatedSuppliers" :key="supplier.id" type="button" class="customer-option" @click="handleSupplierSelection(supplier)"><strong>{{ supplier.supplierName || supplier.name }}</strong><span>{{ supplier.contactPerson || '-' }}</span><span>{{ supplier.phone || '-' }}</span></button>
         <div v-if="!ui.paginatedSuppliers.length" class="dropdown-empty">暂无匹配供应商</div>
         <div v-if="ui.supplierTotalPages > 1" class="dropdown-pagination"><button type="button" aria-label="上一页供应商" :disabled="ui.supplierPage <= 1" @click="ui.changeSupplierPage(ui.supplierPage - 1)">&lsaquo;</button><span>{{ ui.supplierPage }} / {{ ui.supplierTotalPages }}</span><button type="button" aria-label="下一页供应商" :disabled="ui.supplierPage >= ui.supplierTotalPages" @click="ui.changeSupplierPage(ui.supplierPage + 1)">&rsaquo;</button></div>
+        <button type="button" class="party-create-option" @click="openPartyManagement('admin-purchase-suppliers', 'suppliers')">+新增供应商</button>
       </div>
       <div v-if="ui.validationHint?.key" :ref="ui.setValidationHintRef" class="validation-hint" :class="ui.validationHintPlacement" :style="ui.validationHintStyle" role="alert"><TriangleAlert :size="18" aria-hidden="true" /><span><template v-for="(part, index) in validationMessageParts" :key="index"><strong v-if="part.important">{{ part.text }}</strong><template v-else>{{ part.text }}</template></template></span></div>
       <div v-if="ui.notice?.visible" class="page-notice" :class="{ error: ui.notice.type === 'error', 'purchase-order-notice': isPurchaseOrder || isPurchaseReturn }" :role="ui.notice.type === 'error' ? 'alert' : 'status'"><template v-if="isPurchaseOrder || isPurchaseReturn"><CircleAlert v-if="ui.notice.type === 'error'" :size="19" aria-hidden="true" /><CircleCheck v-else :size="19" aria-hidden="true" /></template>{{ ui.notice.message }}</div>
@@ -350,11 +357,13 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { Check, CircleAlert, CircleCheck, Eye, EyeOff, Pencil, Plus, RefreshCw, RotateCcw, Save, Send, Trash2, TriangleAlert, X } from '@lucide/vue'
 import CustomModal from '@/components/CustomModal.vue'
 import PrintTemplateSelector from '@/components/print/PrintTemplateSelector.vue'
 import { DOCUMENT_ACTIONS, DOCUMENT_TYPES, money } from '@/composables/documents/documentModels'
 import { useBusinessDocument } from '@/composables/documents/useBusinessDocument'
+import { recordPartySelection } from '@/utils/documentPartyUsage'
 
 const props = defineProps({
   documentType: { type: String, required: true, validator: value => Boolean(DOCUMENT_TYPES[value]) },
@@ -368,6 +377,7 @@ const props = defineProps({
   productType: { type: String, default: 'finished-product' }
 })
 const emit = defineEmits(['close'])
+const router = useRouter()
 const ui = useBusinessDocument(props)
 const isSale = computed(() => props.documentType === 'sale')
 const isReturn = computed(() => props.documentType === 'sale-return')
@@ -433,13 +443,61 @@ const handleNumberWheel = event => {
     event.preventDefault()
   }
 }
-const handleStoreChange = () => {
+const handleStoreChange = event => {
+  if (event.target.value === '__create_store__') {
+    event.target.value = String(ui.form.storeId ?? '')
+    void router.push({ name: 'admin-stores' })
+    return
+  }
+  ui.form.storeId = event.target.value
   ui.onStoreChange?.()
   dismissHint('storeId')
 }
-const handleHeaderWarehouseChange = () => {
+const handleSupplierSelectChange = event => {
+  const selectedId = event.target.value
+  if (selectedId === '__create_supplier__') {
+    event.target.value = String(ui.form.supplierId ?? '')
+    void router.push({ name: 'admin-purchase-suppliers' })
+    return
+  }
+  ui.form.supplierId = selectedId
+  const supplier = ui.suppliers.find(item => String(item.id) === String(selectedId))
+  if (supplier) recordPartySelection('suppliers', supplier)
+  if (isPurchaseReturn.value) ui.onSupplierChange?.()
+  dismissHint('supplierId')
+}
+const handleHeaderWarehouseChange = event => {
+  if (event.target.value === '__create_warehouse__') {
+    event.target.value = String(ui.form.warehouseId ?? '')
+    void router.push({ name: 'admin-inventory-warehouse' })
+    return
+  }
+  ui.form.warehouseId = event.target.value
   ui.onWarehouseChange?.()
   dismissHint('warehouseId')
+}
+const handleItemWarehouseChange = (item, event, hintKey) => {
+  if (event.target.value === '__create_warehouse__') {
+    event.target.value = String(item.warehouseId ?? '')
+    void router.push({ name: 'admin-inventory-warehouse' })
+    return
+  }
+  item.warehouseId = event.target.value
+  ui.onItemWarehouseChange?.(item)
+  dismissHint(hintKey)
+}
+const handleCustomerSelection = customer => {
+  recordPartySelection('customers', customer)
+  ui.selectCustomer(customer)
+}
+const handleSupplierSelection = supplier => {
+  recordPartySelection('suppliers', supplier)
+  ui.selectSupplier(ui.focusedSupplierRow, supplier)
+}
+const openPartyManagement = (routeName, type) => {
+  if (type === 'customers') ui.closeCustomerDropdown?.()
+  else ui.closeSupplierDropdown?.()
+  void router.push({ name: routeName })
 }
 const validationMessageParts = computed(() => (ui.validationHint?.message || '').split(/(实际采购数量|申请数量|采购数量|采购供应商|采购单价|申请门店|申请日期|实收数量|应收数量|商品数量|原订单编号|单据日期|所属仓库|分类|应退金额|本次退款|总件数|联系(?:人|方式|电话)|供应商|门店|仓库|客户|商品明细|商品|物料|批次号|数量|单价|税率|金额|件数|有效数值|整数|非负数|\d+(?:\.\d+)?)/g).map((text, index) => ({ text, important: index % 2 === 1 })))
 const submitDocument = (event, status) => {
@@ -573,6 +631,9 @@ fieldset:disabled .save-button, fieldset:disabled .btn-icon, fieldset:disabled .
 .product-option:hover, .customer-option:hover { background: #eaf7f2; }
 .dropdown-heading { position: sticky; top: 0; background: #f6f9fa; color: #6c7a85; font-weight: 600; cursor: default; }
 .customer-option { display: grid; grid-template-columns: 1.2fr 1fr 1fr; width: 100%; min-height: 38px; padding: 8px 10px; gap: 8px; border: 0; border-bottom: 1px solid #eef1f3; background: #fff; text-align: left; cursor: pointer; font: inherit; }
+.create-select-option, .party-create-option { color: #08755e; }
+.party-create-option { display: block; width: 100%; min-height: 40px; padding: 8px 10px; border: 0; border-top: 1px solid #dce8e3; background: #f5faf8; text-align: left; cursor: pointer; font: inherit; font-weight: 600; }
+.party-create-option:hover { background: #eaf7f2; }
 .dropdown-empty { padding: 20px; color: #7b8892; text-align: center; }
 .dropdown-pagination { display: flex; justify-content: center; align-items: center; gap: 14px; padding: 7px; }
 .dropdown-pagination button { width: 28px; height: 28px; border: 1px solid #d4dde3; border-radius: 4px; background: #fff; cursor: pointer; }

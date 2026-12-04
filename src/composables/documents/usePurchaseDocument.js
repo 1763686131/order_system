@@ -5,6 +5,7 @@ import { useUserStore } from '@/stores/user'
 import { operationKey } from '@/utils/supplierFinance'
 import { canEditReceivedPurchaseInbound, DOCUMENT_TYPES, inboundAmounts, isLockedInbound, localDate, money, purchasePayload, validatePurchase } from './documentModels'
 import { useDocumentValidation } from './useDocumentValidation'
+import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
 
 const BLANK_ROWS = 8
 let rowKey = 0
@@ -49,7 +50,10 @@ export function usePurchaseDocument(props) {
   const notice = ref({ visible: false, type: 'success', message: '' })
   const readOnly = ref(props.action === 'view')
   const stockBalances = ref([])
-  const filteredSuppliers = computed(() => suppliers.value.filter(item => !item.storeId || String(item.storeId) === String(form.value.storeId)))
+  const filteredSuppliers = computed(() => sortPartiesBySelectionUsage(
+    suppliers.value.filter(item => !item.storeId || String(item.storeId) === String(form.value.storeId)),
+    'suppliers'
+  ))
   const filteredWarehouses = computed(() => warehouses.value.filter(item => String(item.storeId ?? item.store_id) === String(form.value.storeId)))
   const productOptions = computed(() => {
     if (!form.value.storeId) return []

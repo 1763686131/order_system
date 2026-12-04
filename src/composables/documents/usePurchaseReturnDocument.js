@@ -8,6 +8,7 @@ import {
   purchaseReturnStatusLabels, validatePurchaseReturn
 } from './documentModels'
 import { useDocumentValidation } from './useDocumentValidation'
+import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
 
 export function usePurchaseReturnDocument(props) {
   const router = useRouter()
@@ -48,8 +49,8 @@ export function usePurchaseReturnDocument(props) {
     && ['draft', 'reversed'].includes(form.value.status) && !form.value.lockedAt && can('audit'))
   const canReverseAudit = computed(() => Boolean(savedDocumentId.value)
     && form.value.status === 'audited' && !form.value.lockedAt && can('reverse_audit'))
-  const suppliers = computed(() => supplierOptions.value.filter(row =>
-    !row.storeId || String(row.storeId) === String(form.value.storeId)))
+  const suppliers = computed(() => sortPartiesBySelectionUsage(supplierOptions.value.filter(row =>
+    !row.storeId || String(row.storeId) === String(form.value.storeId)), 'suppliers'))
   const config = computed(() => ({
     ...DOCUMENT_TYPES['purchase-return'],
     title: readOnly.value ? '采购退货详情' : savedDocumentId.value ? '编辑采购退货' : '新增采购退货'

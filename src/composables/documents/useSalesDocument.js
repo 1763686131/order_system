@@ -6,6 +6,7 @@ import { useUserStore } from '@/stores/user'
 import { toChineseMoney } from '@/utils/chineseMoney'
 import { useDocumentValidation } from './useDocumentValidation'
 import { captureDocumentViewport, restoreDocumentViewport } from './useDocumentDraft'
+import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
 
 export function useSalesDocument(props) {
   const router = useRouter()
@@ -401,11 +402,11 @@ export function useSalesDocument(props) {
   // 过滤后的客户（根据门店）
   const filteredCustomers = computed(() => {
     if (!formData.value.storeId) {
-      return customers.value
+      return sortPartiesBySelectionUsage(customers.value, 'customers')
     }
-    return customers.value.filter(c =>
+    return sortPartiesBySelectionUsage(customers.value.filter(c =>
       String(c.storeId) === String(formData.value.storeId)
-    )
+    ), 'customers')
   })
   
   const CUSTOMER_PAGE_SIZE = 15
@@ -469,9 +470,10 @@ export function useSalesDocument(props) {
     )
     const rowHeight = 38
     const paginationHeight = customerTotalPages.value > 1 ? 44 : 0
+    const createActionHeight = 40
     const desiredHeight = Math.min(
       620,
-      Math.max(44, paginatedCustomers.value.length * rowHeight + paginationHeight)
+      Math.max(44, paginatedCustomers.value.length * rowHeight + paginationHeight + createActionHeight)
     )
     const spaceBelow = Math.max(120, window.innerHeight - rect.bottom - viewportPadding)
     const spaceAbove = Math.max(120, rect.top - viewportPadding)

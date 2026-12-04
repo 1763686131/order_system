@@ -5,6 +5,7 @@ import { useUserStore } from '@/stores/user'
 import { DOCUMENT_TYPES, inboundAmounts, localDate, purchaseOrderPayload, validatePurchaseOrder } from './documentModels'
 import { useDocumentValidation } from './useDocumentValidation'
 import { operationKey } from '@/utils/supplierFinance'
+import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
 
 function dateAfter(dateText, days = 7) {
   const date = new Date(`${dateText}T00:00:00`)
@@ -108,11 +109,11 @@ export function usePurchaseOrderDocument(props) {
   ])
   const supplierSearchResults = computed(() => {
     const keyword = String(supplierSearch.value || '').trim().toLowerCase()
-    if (!keyword) return suppliers.value
-    return suppliers.value.filter(supplier => [
+    if (!keyword) return sortPartiesBySelectionUsage(suppliers.value, 'suppliers')
+    return sortPartiesBySelectionUsage(suppliers.value.filter(supplier => [
       supplier.supplierName, supplier.name, supplier.supplierCode, supplier.code,
       supplier.contactPerson, supplier.phone
-    ].some(value => String(value || '').toLowerCase().includes(keyword)))
+    ].some(value => String(value || '').toLowerCase().includes(keyword))), 'suppliers')
   })
   const supplierTotalPages = computed(() =>
     Math.max(1, Math.ceil(supplierSearchResults.value.length / SUPPLIER_PAGE_SIZE))
@@ -273,9 +274,10 @@ export function usePurchaseOrderDocument(props) {
     const dropdownWidth = Math.min(420, Math.max(280, window.innerWidth - viewportPadding * 2))
     const rowHeight = 38
     const paginationHeight = supplierTotalPages.value > 1 ? 44 : 0
+    const createActionHeight = 40
     const desiredHeight = Math.min(
       620,
-      Math.max(44, paginatedSuppliers.value.length * rowHeight + paginationHeight)
+      Math.max(44, paginatedSuppliers.value.length * rowHeight + paginationHeight + createActionHeight)
     )
     const spaceBelow = Math.max(120, window.innerHeight - rect.bottom - viewportPadding)
     const spaceAbove = Math.max(120, rect.top - viewportPadding)

@@ -4,6 +4,7 @@ import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
 import { localDate } from './documentModels'
 import { useDocumentValidation } from './useDocumentValidation'
+import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
 
 export function useReturnDocument(props) {
   const router = useRouter()
@@ -153,16 +154,16 @@ export function useReturnDocument(props) {
   
   const customerSearchResults = computed(() => {
     const keyword = String(customerSearch.value || '').trim().toLowerCase()
-    if (!keyword) return filteredCustomers.value
-  
-    return filteredCustomers.value.filter(customer => [
+    if (!keyword) return sortPartiesBySelectionUsage(filteredCustomers.value, 'customers')
+
+    return sortPartiesBySelectionUsage(filteredCustomers.value.filter(customer => [
       customer.customerName,
       customer.name,
       customer.customerCode,
       customer.code,
       customer.contactPerson,
       customer.phone
-    ].some(value => String(value || '').toLowerCase().includes(keyword)))
+    ].some(value => String(value || '').toLowerCase().includes(keyword))), 'customers')
   })
   
   const customerTotalPages = computed(() => Math.max(
@@ -634,9 +635,10 @@ export function useReturnDocument(props) {
     )
     const rowHeight = 38
     const paginationHeight = customerTotalPages.value > 1 ? 42 : 0
+    const createActionHeight = 40
     const desiredHeight = Math.min(
       620,
-      Math.max(80, paginatedCustomers.value.length * rowHeight + paginationHeight)
+      Math.max(80, paginatedCustomers.value.length * rowHeight + paginationHeight + createActionHeight)
     )
     const spaceBelow = Math.max(120, window.innerHeight - rect.bottom - viewportPadding)
     const spaceAbove = Math.max(120, rect.top - viewportPadding)
