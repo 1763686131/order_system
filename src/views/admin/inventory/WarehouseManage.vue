@@ -5,7 +5,9 @@
       <div class="header-left">
         <div class="title-row">
           <h2 class="page-title">仓库管理</h2>
-          <span class="summary-badge">
+          <span v-if="loading" class="summary-badge">正在加载…</span>
+          <span v-else-if="loadFailed" class="summary-badge">加载失败</span>
+          <span v-else class="summary-badge">
             {{ totalStats.storeCount }} 家门店 · {{ totalStats.warehouseCount }} 个仓库 · {{ totalStats.categoryCount }} 个分类
           </span>
         </div>
@@ -60,11 +62,12 @@
           </button>
         </div>
 
-        <!-- 主按钮：常亮可点击（保留教程引导锚点） -->
+        <!-- 主按钮（保留教程引导锚点） -->
         <button
           type="button"
           class="btn-primary"
           data-tutorial-target="warehouse-add"
+          :disabled="busy || loadFailed"
           @click="handleAddWarehouse()"
         >
           <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
@@ -95,6 +98,7 @@
           <button
             type="button"
             class="btn-text-add"
+            :disabled="busy"
             @click="handleAddWarehouse(group.store.id)"
           >
             <svg class="btn-svg-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -132,6 +136,7 @@
                   class="icon-btn"
                   title="修改仓库"
                   aria-label="修改仓库"
+                  :disabled="busy"
                   @click="handleEditWarehouse(warehouse)"
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -144,6 +149,7 @@
                   class="icon-btn icon-btn-danger"
                   title="删除仓库"
                   aria-label="删除仓库"
+                  :disabled="busy"
                   @click="requestDeleteWarehouse(warehouse)"
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -172,24 +178,28 @@
                     class="inline-editor"
                   >
                     <input
+                      ref="categoryInputs"
                       v-model.trim="editingCategory.name"
                       type="text"
                       class="inline-input"
                       placeholder="输入分类名称"
-                      @keyup.enter="confirmEditCategory(warehouse.id, category)"
-                      @keyup.esc="cancelEditCategory"
+                      :readonly="savingCategory"
+                      @keyup.enter="confirmEditCategory(warehouse, category)"
+                      @keyup.esc="cancelCategoryEdit"
                     />
                     <button
                       type="button"
                       class="inline-btn inline-btn-save"
-                      @click="confirmEditCategory(warehouse.id, category)"
+                      :disabled="busy"
+                      @click="confirmEditCategory(warehouse, category)"
                     >
-                      保存
+                      {{ savingCategory ? '保存中…' : '保存' }}
                     </button>
                     <button
                       type="button"
                       class="inline-btn inline-btn-cancel"
-                      @click="cancelEditCategory"
+                      :disabled="savingCategory"
+                      @click="cancelCategoryEdit"
                     >
                       取消
                     </button>
@@ -200,7 +210,6 @@
                     <div class="category-main">
                       <span class="category-dot"></span>
                       <span class="category-name">{{ category.name }}</span>
-                      <!-- 占位统计：后续接真实接口可按后端字段控制显隐 -->
                       <span
                         v-if="typeof category.productCount === 'number'"
                         class="category-count"
@@ -216,6 +225,7 @@
                         class="icon-btn-sm"
                         title="修改分类"
                         aria-label="修改分类"
+                        :disabled="busy"
                         @click="startEditCategory(warehouse.id, category)"
                       >
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -227,6 +237,7 @@
                         class="icon-btn-sm icon-btn-danger"
                         title="删除分类"
                         aria-label="删除分类"
+                        :disabled="busy"
                         @click="requestDeleteCategory(warehouse, category)"
                       >
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -246,24 +257,28 @@
               <div class="category-footer">
                 <div v-if="addingCategoryWarehouseId === warehouse.id" class="inline-editor">
                   <input
+                    ref="categoryInputs"
                     v-model.trim="newCategoryName"
                     type="text"
                     class="inline-input"
                     placeholder="输入新分类名称，按 Enter 保存"
-                    @keyup.enter="confirmAddCategory(warehouse.id)"
-                    @keyup.esc="cancelAddCategory"
+                    :readonly="savingCategory"
+                    @keyup.enter="confirmAddCategory(warehouse)"
+                    @keyup.esc="cancelCategoryEdit"
                   />
                   <button
                     type="button"
                     class="inline-btn inline-btn-save"
-                    @click="confirmAddCategory(warehouse.id)"
+                    :disabled="busy"
+                    @click="confirmAddCategory(warehouse)"
                   >
-                    添加
+                    {{ savingCategory ? '保存中…' : '添加' }}
                   </button>
                   <button
                     type="button"
                     class="inline-btn inline-btn-cancel"
-                    @click="cancelAddCategory"
+                    :disabled="savingCategory"
+                    @click="cancelCategoryEdit"
                   >
                     取消
                   </button>
@@ -272,6 +287,7 @@
                   v-else
                   type="button"
                   class="btn-add-category"
+                  :disabled="busy"
                   @click="startAddCategory(warehouse.id)"
                 >
                   <svg class="btn-svg-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -288,6 +304,7 @@
             v-if="!searchKeyword"
             type="button"
             class="warehouse-ghost-card"
+            :disabled="busy"
             @click="handleAddWarehouse(group.store.id)"
           >
             <span class="ghost-icon">
@@ -310,14 +327,28 @@
           <path d="M9 22V12h6v10" stroke-linejoin="round" />
         </svg>
       </div>
-      <p class="empty-title">
+      <p v-if="loading" class="empty-title" role="status">正在加载门店和仓库…</p>
+      <p v-else-if="loadFailed" class="empty-title">门店或仓库加载失败</p>
+      <p v-else-if="!stores.length" class="empty-title">暂无启用门店</p>
+      <p v-else class="empty-title">
         {{ searchKeyword ? '未找到匹配的仓库或分类' : '暂无仓库数据' }}
       </p>
-      <p class="empty-tip">
+      <p v-if="!loading && !loadFailed && !stores.length" class="empty-tip">
+        请先在门店管理中新增或启用门店
+      </p>
+      <p v-else-if="!loading && !loadFailed" class="empty-tip">
         {{ searchKeyword ? '尝试更换关键词或清空搜索条件' : '点击右上角“新增仓库”创建第一个仓库' }}
       </p>
       <button
-        v-if="searchKeyword"
+        v-if="loadFailed"
+        type="button"
+        class="btn-secondary"
+        @click="loadData"
+      >
+        重新加载
+      </button>
+      <button
+        v-else-if="searchKeyword && !loading"
         type="button"
         class="btn-secondary"
         @click="searchKeyword = ''"
@@ -328,10 +359,10 @@
 
     <!-- 新增/编辑仓库弹窗 -->
     <div v-if="showWarehouseModal" class="modal-overlay" @click="closeWarehouseModal">
-      <div class="modal-container" role="dialog" aria-modal="true" @click.stop>
+      <div class="modal-container" role="dialog" aria-modal="true" :aria-busy="savingWarehouse" @click.stop>
         <div class="modal-header">
           <h3 class="modal-title">{{ isEditMode ? '编辑仓库' : '新增仓库' }}</h3>
-          <button type="button" class="btn-close" aria-label="关闭" @click="closeWarehouseModal">
+          <button type="button" class="btn-close" aria-label="关闭" :disabled="savingWarehouse" @click="closeWarehouseModal">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" />
             </svg>
@@ -348,6 +379,7 @@
               type="text"
               placeholder="例如：WH-A01"
               class="form-input"
+              :readonly="savingWarehouse"
             />
           </div>
 
@@ -360,6 +392,7 @@
               type="text"
               placeholder="例如：A仓库"
               class="form-input"
+              :readonly="savingWarehouse"
             />
           </div>
 
@@ -367,7 +400,7 @@
             <label class="form-label">
               所属门店 <span class="required-mark">*</span>
             </label>
-            <select v-model="warehouseForm.storeId" class="form-input">
+            <select v-model="warehouseForm.storeId" class="form-input" :disabled="savingWarehouse">
               <option value="">请选择门店</option>
               <option v-for="store in stores" :key="store.id" :value="store.id">
                 {{ store.name }}
@@ -379,25 +412,26 @@
         </div>
 
         <div class="modal-footer">
-          <button type="button" class="btn-secondary" @click="closeWarehouseModal">取消</button>
+          <button type="button" class="btn-secondary" :disabled="savingWarehouse" @click="closeWarehouseModal">取消</button>
           <button
             type="button"
             class="btn-primary"
             :data-tutorial-target="!isEditMode ? 'warehouse-save' : undefined"
+            :disabled="busy"
             @click="saveWarehouse"
           >
-            {{ isEditMode ? '保存修改' : '确认新增' }}
+            {{ savingWarehouse ? '保存中…' : (isEditMode ? '保存修改' : '确认新增') }}
           </button>
         </div>
       </div>
     </div>
 
     <!-- 删除确认弹窗 -->
-    <div v-if="confirmDialog.visible" class="modal-overlay" @click="closeConfirmDialog">
-      <div class="modal-container modal-sm" role="dialog" aria-modal="true" @click.stop>
+    <div v-if="confirmDialog" class="modal-overlay" @click="closeConfirmDialog">
+      <div class="modal-container modal-sm" role="dialog" aria-modal="true" :aria-busy="deleting" @click.stop>
         <div class="modal-header">
           <h3 class="modal-title">{{ confirmDialog.title }}</h3>
-          <button type="button" class="btn-close" aria-label="关闭" @click="closeConfirmDialog">
+          <button type="button" class="btn-close" aria-label="关闭" :disabled="deleting" @click="closeConfirmDialog">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" />
             </svg>
@@ -412,9 +446,9 @@
         </div>
 
         <div class="modal-footer">
-          <button type="button" class="btn-secondary" @click="closeConfirmDialog">取消</button>
-          <button type="button" class="btn-danger-solid" @click="executeConfirmAction">
-            确认删除
+          <button type="button" class="btn-secondary" :disabled="deleting" @click="closeConfirmDialog">取消</button>
+          <button type="button" class="btn-danger-solid" :disabled="busy" @click="executeConfirmAction">
+            {{ deleting ? '删除中…' : '确认删除' }}
           </button>
         </div>
       </div>
@@ -422,7 +456,7 @@
 
     <!-- 轻量 Toast 提示 -->
     <transition name="toast-fade">
-      <div v-if="toast.visible" class="toast" :class="`toast-${toast.type}`">
+      <div v-if="toast.visible" class="toast" :class="`toast-${toast.type}`" role="status">
         {{ toast.message }}
       </div>
     </transition>
@@ -430,77 +464,21 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
-// TODO(Codex): 恢复真实接口调用时取消注释
-// import request from '@/api/request'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import request from '@/api/request'
 
-// =========================================================
-// 本地假数据（仅用于结构与样式预览，后续由 Codex 替换为真实接口）
-// =========================================================
-const MOCK_STORES = [
-  { id: 1, name: '芊芊小店', status: 'active' },
-  { id: 2, name: '珍棒小店', status: 'active' }
-]
-
-const MOCK_WAREHOUSES = [
-  {
-    id: 101,
-    code: 'QQ-WH01',
-    name: 'A仓库',
-    storeId: 1,
-    remark: '',
-    categories: [
-      { id: 1001, code: 'CAT-01', name: '成品仓', productCount: 12 },
-      { id: 1002, code: 'CAT-02', name: '原材料仓', productCount: 8 },
-      { id: 1003, code: 'CAT-03', name: '包装仓', productCount: 0 }
-    ]
-  },
-  {
-    id: 102,
-    code: 'QQ-WH02',
-    name: 'B仓库',
-    storeId: 1,
-    remark: '',
-    categories: [
-      { id: 1004, code: 'CAT-04', name: '成品仓', productCount: 5 },
-      { id: 1005, code: 'CAT-05', name: '原材料仓', productCount: 3 },
-      { id: 1006, code: 'CAT-06', name: '包装仓', productCount: 0 }
-    ]
-  },
-  {
-    id: 201,
-    code: 'ZB-WH01',
-    name: 'A仓库',
-    storeId: 2,
-    remark: '',
-    categories: [
-      { id: 2001, code: 'CAT-07', name: '成品仓', productCount: 9 },
-      { id: 2002, code: 'CAT-08', name: '原材料仓', productCount: 4 },
-      { id: 2003, code: 'CAT-09', name: '包装仓', productCount: 2 }
-    ]
-  },
-  {
-    id: 202,
-    code: 'ZB-WH02',
-    name: 'B仓库',
-    storeId: 2,
-    remark: '',
-    categories: [
-      { id: 2004, code: 'CAT-10', name: '成品仓', productCount: 6 },
-      { id: 2005, code: 'CAT-11', name: '中转仓', productCount: 0 }
-    ]
-  }
-]
-
-// =========================================================
-// 状态管理
-// =========================================================
 const selectedStoreId = ref('')
 const searchKeyword = ref('')
 const stores = ref([])
 const warehouses = ref([])
 
-// 仓库弹窗状态
+const loading = ref(false)
+const loadFailed = ref(false)
+const savingWarehouse = ref(false)
+const savingCategory = ref(false)
+const deleting = ref(false)
+const busy = computed(() => loading.value || savingWarehouse.value || savingCategory.value || deleting.value)
+
 const showWarehouseModal = ref(false)
 const isEditMode = ref(false)
 const formError = ref('')
@@ -511,333 +489,359 @@ const warehouseForm = ref({
   storeId: ''
 })
 
-// 行内分类增改状态
 const addingCategoryWarehouseId = ref(null)
 const newCategoryName = ref('')
-const editingCategory = ref({
-  warehouseId: null,
-  categoryId: null,
-  name: ''
-})
+const editingCategory = ref(null)
+const categoryInputs = ref([])
+const confirmDialog = ref(null)
 
-// 确认删除弹窗状态
-const confirmDialog = ref({
-  visible: false,
-  title: '',
-  message: '',
-  warning: '',
-  onConfirm: null
-})
-
-// 轻提示状态
 const toast = ref({
   visible: false,
   message: '',
   type: 'success'
 })
 let toastTimer = null
-let mockIdSeed = 9000
+let disposed = false
 
 const showToast = (message, type = 'success') => {
+  if (disposed) return
+  clearTimeout(toastTimer)
   toast.value = { visible: true, message, type }
-  if (toastTimer) clearTimeout(toastTimer)
   toastTimer = setTimeout(() => {
     toast.value.visible = false
   }, 2400)
 }
 
-// 门店主题色板循环（避免整卡涂色，仅用于顶部细条与微标签）
-const getThemeClass = (index) => `store-theme-${index % 4}`
+const showRequestError = (error) => {
+  showToast(error?.response?.data?.error || '操作失败', 'error')
+}
 
-// =========================================================
-// 计算属性：统计与按门店分组
-// =========================================================
-const totalStats = computed(() => {
-  const storeCount = stores.value.length
-  const warehouseCount = warehouses.value.length
-  const categoryCount = warehouses.value.reduce((sum, w) => sum + (w.categories?.length || 0), 0)
-  return { storeCount, warehouseCount, categoryCount }
+const runMutation = async (pending, update) => {
+  if (busy.value) return
+  pending.value = true
+  try {
+    await update()
+  } catch (error) {
+    showRequestError(error)
+  } finally {
+    pending.value = false
+  }
+}
+
+const normalizeCategory = (category) => ({
+  ...category,
+  productCount: Number.isSafeInteger(category.productCount) && category.productCount >= 0
+    ? category.productCount
+    : undefined
 })
+
+const normalizeWarehouse = (warehouse) => ({
+  ...warehouse,
+  categories: Array.isArray(warehouse.categories)
+    ? warehouse.categories.filter((category) => category?.id != null).map(normalizeCategory)
+    : []
+})
+
+const loadData = async () => {
+  if (busy.value) return
+  loading.value = true
+  loadFailed.value = false
+  try {
+    const [storeList, warehouseList] = await Promise.all([
+      request({ url: '/stores', method: 'GET' }),
+      request({ url: '/warehouses', method: 'GET' })
+    ])
+    if (!Array.isArray(storeList) || !Array.isArray(warehouseList)) {
+      throw new TypeError('门店或仓库列表格式无效')
+    }
+    if (disposed) return
+
+    const loadedWarehouses = warehouseList.map(normalizeWarehouse)
+    stores.value = storeList.filter((store) => store.status === 'active')
+    warehouses.value = loadedWarehouses
+  } catch (error) {
+    loadFailed.value = true
+    showRequestError(error)
+  } finally {
+    loading.value = false
+  }
+}
+
+const getThemeClass = (index) => `store-theme-${index % 4}`
+const countCategories = (list) => list.reduce((sum, warehouse) => sum + warehouse.categories.length, 0)
+
+const allStoreGroups = computed(() => stores.value.map((store, index) => {
+  const storeWarehouses = warehouses.value.filter((warehouse) => Number(warehouse.storeId) === Number(store.id))
+  return {
+    store,
+    themeIndex: index,
+    warehouses: storeWarehouses,
+    totalCategories: countCategories(storeWarehouses)
+  }
+}))
+
+const totalStats = computed(() => ({
+  storeCount: allStoreGroups.value.length,
+  warehouseCount: allStoreGroups.value.reduce((sum, group) => sum + group.warehouses.length, 0),
+  categoryCount: allStoreGroups.value.reduce((sum, group) => sum + group.totalCategories, 0)
+}))
 
 const groupedStores = computed(() => {
+  const storeId = selectedStoreId.value
   const keyword = searchKeyword.value.toLowerCase()
+  const groups = storeId === ''
+    ? allStoreGroups.value
+    : allStoreGroups.value.filter((group) => group.store.id === storeId)
+  if (!keyword) return groups
 
-  return stores.value
-    .map((store, index) => {
-      if (selectedStoreId.value !== '' && Number(selectedStoreId.value) !== Number(store.id)) {
-        return null
-      }
-
-      const storeWarehouses = warehouses.value
-        .filter((w) => Number(w.storeId) === Number(store.id))
-        .filter((w) => {
-          if (!keyword) return true
-          const matchWarehouse =
-            w.name.toLowerCase().includes(keyword) ||
-            (w.code && w.code.toLowerCase().includes(keyword))
-          const matchCategory = (w.categories || []).some((c) =>
-            c.name.toLowerCase().includes(keyword)
-          )
-          return matchWarehouse || matchCategory
-        })
-
-      // 搜索态下隐藏没有命中项的门店区块
-      if (keyword && storeWarehouses.length === 0) {
-        return null
-      }
-
-      const totalCategories = storeWarehouses.reduce(
-        (sum, w) => sum + (w.categories?.length || 0),
-        0
-      )
-
-      return {
-        store,
-        themeIndex: index,
-        warehouses: storeWarehouses,
-        totalCategories
-      }
-    })
-    .filter(Boolean)
+  return groups.map((group) => {
+    const matchingWarehouses = group.warehouses.filter((warehouse) =>
+      warehouse.name.toLowerCase().includes(keyword) ||
+      warehouse.code?.toLowerCase().includes(keyword) ||
+      warehouse.categories.some((category) => category.name.toLowerCase().includes(keyword))
+    )
+    return {
+      ...group,
+      warehouses: matchingWarehouses,
+      totalCategories: countCategories(matchingWarehouses)
+    }
+  }).filter((group) => group.warehouses.length > 0)
 })
-
-// =========================================================
-// 数据加载（当前使用假数据）
-// =========================================================
-const loadStores = async () => {
-  // TODO(Codex): 替换为 GET /stores 并过滤 s.status === 'active'
-  stores.value = MOCK_STORES.map((item) => ({ ...item }))
-}
-
-const loadWarehouses = async () => {
-  // TODO(Codex): 替换为 GET /warehouses
-  warehouses.value = MOCK_WAREHOUSES.map((w) => ({
-    ...w,
-    categories: (w.categories || []).map((c) => ({ ...c }))
-  }))
-}
 
 const handleStoreChange = (storeId) => {
   selectedStoreId.value = storeId
 }
 
-// =========================================================
-// 仓库增删改（当前操作本地假数据）
-// =========================================================
 const handleAddWarehouse = (presetStoreId = null) => {
+  if (busy.value || loadFailed.value) return
+  if (!stores.value.length) {
+    showToast('请先新增或启用门店', 'warning')
+    return
+  }
+
   isEditMode.value = false
   formError.value = ''
-  const defaultStoreId = presetStoreId ?? (selectedStoreId.value || (stores.value[0]?.id ?? ''))
   warehouseForm.value = {
     id: null,
     code: '',
     name: '',
-    storeId: defaultStoreId
+    storeId: presetStoreId ?? (selectedStoreId.value || stores.value[0].id)
   }
   showWarehouseModal.value = true
 }
 
 const handleEditWarehouse = (warehouse) => {
+  if (busy.value) return
+  const store = stores.value.find((store) => Number(store.id) === Number(warehouse.storeId))
   isEditMode.value = true
   formError.value = ''
   warehouseForm.value = {
     id: warehouse.id,
     code: warehouse.code || '',
     name: warehouse.name,
-    storeId: warehouse.storeId
+    storeId: store?.id ?? ''
   }
   showWarehouseModal.value = true
 }
 
 const closeWarehouseModal = () => {
+  if (savingWarehouse.value) return
   showWarehouseModal.value = false
   formError.value = ''
 }
 
 const saveWarehouse = async () => {
-  if (!warehouseForm.value.code) {
+  if (busy.value) return
+  const { id, code, name, storeId } = warehouseForm.value
+  if (!code) {
     formError.value = '请输入仓库 ID'
     return
   }
-  if (!warehouseForm.value.name) {
+  if (!name) {
     formError.value = '请输入仓库名称'
     return
   }
-  if (!warehouseForm.value.storeId) {
+  if (!stores.value.some((store) => store.id === storeId)) {
     formError.value = '请选择所属门店'
     return
   }
 
-  // TODO(Codex): 替换为 PUT /warehouses/:id 与 POST /warehouses
-  if (isEditMode.value) {
-    const target = warehouses.value.find((w) => w.id === warehouseForm.value.id)
-    if (target) {
-      target.code = warehouseForm.value.code
-      target.name = warehouseForm.value.name
-      target.storeId = Number(warehouseForm.value.storeId)
+  formError.value = ''
+  const editing = isEditMode.value
+  const data = { code, name, storeId: Number(storeId) }
+  await runMutation(savingWarehouse, async () => {
+    const saved = normalizeWarehouse(await request({
+      url: editing ? `/warehouses/${id}` : '/warehouses',
+      method: editing ? 'PUT' : 'POST',
+      data: editing ? data : { ...data, remark: '' }
+    }))
+
+    if (editing) {
+      warehouses.value = warehouses.value.map((warehouse) => warehouse.id === id ? saved : warehouse)
+    } else {
+      warehouses.value.push(saved)
     }
-    showToast('仓库信息已更新')
-  } else {
-    warehouses.value.push({
-      id: ++mockIdSeed,
-      code: warehouseForm.value.code,
-      name: warehouseForm.value.name,
-      storeId: Number(warehouseForm.value.storeId),
-      remark: '',
-      categories: []
-    })
-    showToast('新增仓库成功')
-  }
-
-  closeWarehouseModal()
+    showWarehouseModal.value = false
+    showToast(editing ? '仓库信息已更新' : '新增仓库成功')
+  })
 }
 
-const requestDeleteWarehouse = (warehouse) => {
-  const categoryCount = warehouse.categories?.length || 0
-  const productTotal = (warehouse.categories || []).reduce(
-    (sum, c) => sum + (c.productCount || 0),
-    0
-  )
-
-  confirmDialog.value = {
-    visible: true,
-    title: '删除仓库',
-    message: `确定要删除“${warehouse.name}”吗？删除后将无法恢复。`,
-    warning:
-      productTotal > 0
-        ? `注意：该仓库下包含 ${categoryCount} 个分类，当前关联约 ${productTotal} 件商品，请确认后再删除。`
-        : categoryCount > 0
-          ? `该仓库下包含 ${categoryCount} 个分类，删除后将一并移除。`
-          : '',
-    onConfirm: async () => {
-      // TODO(Codex): 替换为 DELETE /warehouses/:id
-      warehouses.value = warehouses.value.filter((w) => w.id !== warehouse.id)
-      showToast(`已删除仓库「${warehouse.name}」`)
-    }
-  }
-}
-
-// =========================================================
-// 分类行内增删改（当前操作本地假数据）
-// =========================================================
-const startAddCategory = (warehouseId) => {
-  cancelEditCategory()
-  addingCategoryWarehouseId.value = warehouseId
-  newCategoryName.value = ''
-}
-
-const cancelAddCategory = () => {
+const resetCategoryDrafts = () => {
   addingCategoryWarehouseId.value = null
   newCategoryName.value = ''
+  editingCategory.value = null
 }
 
-const confirmAddCategory = async (warehouseId) => {
-  if (!newCategoryName.value) {
+const cancelCategoryEdit = () => {
+  if (!savingCategory.value) resetCategoryDrafts()
+}
+
+const startAddCategory = async (warehouseId) => {
+  if (busy.value) return
+  resetCategoryDrafts()
+  addingCategoryWarehouseId.value = warehouseId
+  await nextTick()
+  categoryInputs.value[0]?.focus()
+}
+
+const confirmAddCategory = async (warehouse) => {
+  if (busy.value || addingCategoryWarehouseId.value !== warehouse.id) return
+  const name = newCategoryName.value
+  if (!name) {
     showToast('请输入分类名称', 'warning')
     return
   }
 
-  // TODO(Codex): 替换为 POST /warehouses/:warehouseId/categories
-  const warehouse = warehouses.value.find((w) => w.id === warehouseId)
-  if (warehouse) {
-    warehouse.categories.push({
-      id: ++mockIdSeed,
-      code: '',
-      name: newCategoryName.value,
-      productCount: 0
+  await runMutation(savingCategory, async () => {
+    const saved = await request({
+      url: `/warehouses/${warehouse.id}/categories`,
+      method: 'POST',
+      data: { name }
     })
-  }
-  showToast('新增分类成功')
-  cancelAddCategory()
+    warehouse.categories.push(normalizeCategory(saved))
+    resetCategoryDrafts()
+    showToast('新增分类成功')
+  })
 }
 
 const isEditingCategory = (warehouseId, categoryId) =>
-  editingCategory.value.warehouseId === warehouseId &&
-  editingCategory.value.categoryId === categoryId
+  editingCategory.value?.warehouseId === warehouseId &&
+  editingCategory.value?.categoryId === categoryId
 
-const startEditCategory = (warehouseId, category) => {
-  cancelAddCategory()
+const startEditCategory = async (warehouseId, category) => {
+  if (busy.value) return
+  resetCategoryDrafts()
   editingCategory.value = {
     warehouseId,
     categoryId: category.id,
     name: category.name
   }
+  await nextTick()
+  categoryInputs.value[0]?.focus()
 }
 
-const cancelEditCategory = () => {
-  editingCategory.value = {
-    warehouseId: null,
-    categoryId: null,
-    name: ''
-  }
-}
-
-const confirmEditCategory = async (warehouseId, category) => {
-  if (!editingCategory.value.name) {
+const confirmEditCategory = async (warehouse, category) => {
+  if (busy.value || !isEditingCategory(warehouse.id, category.id)) return
+  const { name } = editingCategory.value
+  if (!name) {
     showToast('分类名称不能为空', 'warning')
     return
   }
 
-  // TODO(Codex): 替换为 PUT /warehouses/:warehouseId/categories/:categoryId
-  category.name = editingCategory.value.name
-  showToast('分类名称已修改')
-  cancelEditCategory()
+  await runMutation(savingCategory, async () => {
+    const saved = normalizeCategory(await request({
+      url: `/warehouses/${warehouse.id}/categories/${category.id}`,
+      method: 'PUT',
+      data: { name, code: category.code }
+    }))
+    warehouse.categories = warehouse.categories.map((item) => item.id === category.id ? saved : item)
+    resetCategoryDrafts()
+    showToast('分类名称已修改')
+  })
+}
+
+const requestDeleteWarehouse = (warehouse) => {
+  if (busy.value) return
+  const { categories } = warehouse
+  const productTotal = categories.every((category) => typeof category.productCount === 'number')
+    ? categories.reduce((sum, category) => sum + category.productCount, 0)
+    : undefined
+  let warning = ''
+  if (productTotal > 0) {
+    warning = `注意：该仓库下包含 ${categories.length} 个分类，当前关联约 ${productTotal} 件商品，请确认后再删除。`
+  } else if (categories.length) {
+    warning = `该仓库下包含 ${categories.length} 个分类，删除后将一并移除。`
+  }
+
+  confirmDialog.value = {
+    title: '删除仓库',
+    message: `确定要删除“${warehouse.name}”吗？删除后将无法恢复。`,
+    warning,
+    onConfirm: async () => {
+      await request({ url: `/warehouses/${warehouse.id}`, method: 'DELETE' })
+      warehouses.value = warehouses.value.filter((item) => item.id !== warehouse.id)
+      if (addingCategoryWarehouseId.value === warehouse.id || editingCategory.value?.warehouseId === warehouse.id) {
+        resetCategoryDrafts()
+      }
+      showToast(`已删除仓库「${warehouse.name}」`)
+    }
+  }
 }
 
 const requestDeleteCategory = (warehouse, category) => {
+  if (busy.value) return
   confirmDialog.value = {
-    visible: true,
     title: '删除分类',
     message: `确定要删除“${warehouse.name}”下的分类“${category.name}”吗？`,
-    warning:
-      category.productCount > 0
-        ? `该分类当前关联了 ${category.productCount} 件商品，删除前请确认是否已迁移库存。`
-        : '',
+    warning: category.productCount > 0
+      ? `该分类当前关联了 ${category.productCount} 件商品，删除前请确认是否已迁移库存。`
+      : '',
     onConfirm: async () => {
-      // TODO(Codex): 替换为 DELETE /warehouses/:warehouseId/categories/:categoryId
-      warehouse.categories = warehouse.categories.filter((c) => c.id !== category.id)
+      await request({
+        url: `/warehouses/${warehouse.id}/categories/${category.id}`,
+        method: 'DELETE'
+      })
+      warehouse.categories = warehouse.categories.filter((item) => item.id !== category.id)
       showToast(`已删除分类「${category.name}」`)
     }
   }
 }
 
-// =========================================================
-// 通用确认弹窗控制
-// =========================================================
 const closeConfirmDialog = () => {
-  confirmDialog.value.visible = false
-  confirmDialog.value.onConfirm = null
+  if (!deleting.value) confirmDialog.value = null
 }
 
 const executeConfirmAction = async () => {
-  const fn = confirmDialog.value.onConfirm
-  closeConfirmDialog()
-  if (typeof fn === 'function') {
-    await fn()
-  }
+  if (!confirmDialog.value) return
+  const { onConfirm } = confirmDialog.value
+  await runMutation(deleting, async () => {
+    await onConfirm()
+    confirmDialog.value = null
+  })
 }
 
-onMounted(() => {
-  loadStores()
-  loadWarehouses()
+onMounted(loadData)
+onBeforeUnmount(() => {
+  disposed = true
+  clearTimeout(toastTimer)
 })
 </script>
 
 <style scoped>
 /* 低眩光色板变量（便于后续接入全局暗色模式变量） */
 .warehouse-manage-page {
-  --wm-bg-page: #f2f4f7;
-  --wm-bg-surface: #fbfcfd;
+  --wm-bg-page: var(--page-bg, #f2f4f7);
+  --wm-bg-surface: var(--panel-bg, #fbfcfd);
   --wm-bg-subtle: #f4f6f9;
   --wm-bg-hover: #edf2f0;
-  --wm-border: #e3e8ef;
-  --wm-border-strong: #cfd8e3;
-  --wm-text-primary: #1e293b;
-  --wm-text-secondary: #526071;
-  --wm-text-muted: #8492a6;
-  --wm-brand: #0e9f76;
-  --wm-brand-hover: #0a8562;
-  --wm-brand-soft: #e6f6f0;
+  --wm-border: var(--border, #e3e8ef);
+  --wm-border-strong: var(--border-strong, #cfd8e3);
+  --wm-text-primary: var(--text, #1e293b);
+  --wm-text-secondary: var(--text-secondary, #526071);
+  --wm-text-muted: var(--text-muted, #8492a6);
+  --wm-brand: var(--accent, #0e9f76);
+  --wm-brand-hover: var(--accent-dark, #0a8562);
+  --wm-brand-soft: var(--accent-soft, #e6f6f0);
   --wm-danger: #dc2626;
   --wm-danger-soft: #fef2f2;
   --wm-warning-bg: #fffbeb;
@@ -855,8 +859,8 @@ onMounted(() => {
 
 /* 门店语义色板（仅用于小面积强调条/标签，不污染卡片底色） */
 .store-theme-0 {
-  --store-accent: #0e9f76;
-  --store-accent-soft: #e6f6f0;
+  --store-accent: var(--wm-brand);
+  --store-accent-soft: var(--wm-brand-soft);
 }
 .store-theme-1 {
   --store-accent: #2b7de9;
@@ -1070,6 +1074,11 @@ onMounted(() => {
 
 .btn-danger-solid:hover {
   background: #b91c1c;
+}
+
+.warehouse-manage-page button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .btn-svg {
