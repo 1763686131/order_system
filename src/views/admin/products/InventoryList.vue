@@ -87,6 +87,13 @@
             </button>
           </div>
         </div>
+        <div v-if="canManageProducts" class="batch-toolbar" role="group" aria-label="批量操作">
+          <span class="selection-count" role="status" :title="`已选 ${selectedCount} 项`">已选 <strong>{{ selectedCount }}</strong> 项</span>
+          <button class="btn btn-danger" type="button" :disabled="!selectedCount || deleting || loading" @click="handleBatchDelete">
+            <Trash2 :size="15" aria-hidden="true" />批量删除
+          </button>
+          <button class="btn btn-secondary clear-selection" type="button" :disabled="!selectedCount || deleting" @click="selectedIds = []">取消选择</button>
+        </div>
         <button class="btn btn-secondary column-settings" type="button" aria-haspopup="dialog" @click="openTableColumnSettings(inventoryTable)">
           <Columns3 :size="15" aria-hidden="true" />
           调整表格列
@@ -94,13 +101,6 @@
         </button>
       </div>
 
-      <div v-if="canManageProducts && selectedCount" class="batch-toolbar">
-        <span class="selection-count" role="status">已选 <strong>{{ selectedCount }}</strong> 项</span>
-        <button class="btn btn-danger" type="button" :disabled="deleting || loading" @click="handleBatchDelete">
-          <Trash2 :size="15" aria-hidden="true" />批量删除
-        </button>
-        <button class="btn btn-secondary clear-selection" type="button" :disabled="deleting" @click="selectedIds = []">取消选择</button>
-      </div>
       <div class="table-container" :aria-busy="loading">
         <table
           ref="inventoryTable"
@@ -1012,13 +1012,18 @@ button.stat-card:hover { border-color: var(--stat-border); background: var(--inv
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--inv-brand-border);
-  background: var(--inv-brand-bg);
+  gap: 6px;
+  max-width: 100%;
 }
-.selection-count { color: var(--inv-brand); font-size: 13px; }
-.clear-selection { margin-inline-start: auto; }
+.selection-count {
+  flex: 0 0 6.25em;
+  overflow: hidden;
+  color: var(--inv-brand);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 button:disabled { opacity: 0.55; cursor: not-allowed; }
 button:focus-visible, select:focus-visible, .jump-input:focus-visible, .inventory-row:focus-visible, .product-link:focus-visible {
   outline: 2px solid var(--inv-brand);
@@ -1197,7 +1202,7 @@ th[aria-sort] .sort-icon { color: var(--inv-brand); }
   .stat-card { min-height: 70px; padding: 10px; gap: 6px; }
   .stat-icon { flex-basis: 32px; height: 32px; }
   .stat-value { font-size: 19px; }
-  .filter-row, .batch-toolbar, .pagination { padding-inline: 10px; }
+  .filter-row, .pagination { padding-inline: 10px; }
   .store-filter, .search-field { flex-basis: 100%; max-width: 100%; }
   .action-buttons { width: 100%; margin: 0; }
   .filter-field { flex: 1 1 120px; }
