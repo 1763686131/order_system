@@ -5,6 +5,8 @@ import { createTableColumnLayout } from '../utils/tableColumnLayout.js'
 
 const instances = new WeakMap()
 
+export const openTableColumnSettings = table => instances.get(table)?.open()
+
 function createTableLayout(table, binding) {
   let value = binding.value
   let host = null
@@ -64,6 +66,7 @@ function createTableLayout(table, binding) {
 
   sync(value)
   return {
+    open: order.open,
     prepareUpdate,
     sync(nextValue) {
       if (dialogVisible) {

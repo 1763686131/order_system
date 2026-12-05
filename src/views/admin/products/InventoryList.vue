@@ -1,46 +1,56 @@
 <template>
   <div class="inventory-list-page" :class="{ 'raw-material-mode': isRawMaterial }">
-    <div class="search-bar">
+    <section class="stats-cards" aria-label="库存概览">
+      <component
+        :is="stat.status ? 'button' : 'div'"
+        v-for="stat in summaryStats"
+        :key="stat.label"
+        :type="stat.status ? 'button' : undefined"
+        class="stat-card"
+        :class="[`stat-${stat.tone}`, { 'is-active': filters.status === stat.status }]"
+        :aria-pressed="stat.status ? filters.status === stat.status : undefined"
+        @click="stat.status && (filters.status = stat.status)"
+      >
+        <span class="stat-content">
+          <span class="stat-label">{{ stat.label }}</span>
+          <strong class="stat-value">{{ stat.value }}</strong>
+        </span>
+        <span class="stat-icon">
+          <component :is="stat.icon" :size="20" aria-hidden="true" />
+        </span>
+      </component>
+    </section>
+
+    <section class="table-panel" :aria-label="pageTitle">
       <div class="filter-row primary-filter-row">
         <div class="store-filter">
-          <span class="filter-label">门店</span>
-          <div class="store-tabs" aria-label="门店">
+          <div class="store-tabs" role="group" aria-label="门店筛选">
             <button type="button" class="store-tab" :class="{ active: selectedStoreId === null }" :aria-pressed="selectedStoreId === null" @click="selectedStoreId = null">
               全部门店
             </button>
-            <button v-for="store in allStores" :key="store.id" type="button" class="store-tab" :class="{ active: sameId(selectedStoreId, store.id) }" :aria-pressed="sameId(selectedStoreId, store.id)" @click="selectedStoreId = store.id">
+            <button v-for="store in allStores" :key="store.id" type="button" class="store-tab" :class="{ active: sameId(selectedStoreId, store.id) }" :aria-pressed="sameId(selectedStoreId, store.id)" :title="store.name" @click="selectedStoreId = store.id">
               {{ store.name }}
             </button>
           </div>
         </div>
 
-        <div class="status-filter" aria-label="库存状态">
-          <span class="filter-label">库存状态</span>
-          <div class="status-tabs">
-            <button v-for="status in statusOptions" :key="status.value" type="button" :class="{ active: filters.status === status.value }" :aria-pressed="filters.status === status.value" @click="filters.status = status.value">
-              {{ status.label }}
-            </button>
-          </div>
+        <div class="search-field">
+          <Search class="search-icon" :size="16" aria-hidden="true" />
+          <input ref="searchInput" v-model.trim="filters.productName" type="search" :aria-label="`搜索${entityLabel}`" placeholder="搜索名称、编号或规格" />
+          <button v-if="filters.productName" type="button" class="clear-search" aria-label="清除搜索" @click="clearSearch">
+            <X :size="15" aria-hidden="true" />
+          </button>
         </div>
 
-        <label class="search-field">
-          <span class="sr-only">搜索{{ entityLabel }}</span>
-          <Search class="search-icon" :size="16" aria-hidden="true" />
-          <input v-model.trim="filters.productName" type="search" placeholder="搜索名称、编号或规格" />
-        </label>
-
         <div class="action-buttons">
-          <button class="btn btn-secondary" type="button" @click="resetFilters">
-            <RotateCcw :size="16" aria-hidden="true" />重置筛选
-          </button>
-          <button class="btn btn-secondary icon-button" type="button" title="刷新" aria-label="刷新" :disabled="loading" @click="loadInventory">
+          <button class="btn btn-secondary icon-button" type="button" title="刷新列表" aria-label="刷新列表" :disabled="loading || deleting" @click="loadInventory">
             <RefreshCw :size="16" aria-hidden="true" />
+          </button>
+          <button class="btn btn-secondary" :class="{ 'is-filtered': hasActiveFilters }" type="button" @click="resetFilters">
+            <RotateCcw :size="16" aria-hidden="true" />重置筛选
           </button>
           <button class="btn btn-secondary" type="button" :disabled="loading || !!loadError" @click="handleExport">
             <Download :size="16" aria-hidden="true" />导出
-          </button>
-          <button v-if="canManageProducts" class="btn btn-danger" type="button" :disabled="selectedCount === 0 || deleting || loading" @click="handleBatchDelete">
-            <Trash2 :size="16" aria-hidden="true" />批量删除
           </button>
           <button v-if="canManageProducts" class="btn btn-primary" type="button" data-tutorial-target="product-add" :disabled="deleting || loading" @click="handleNew">
             <Plus :size="16" aria-hidden="true" />新增{{ entityLabel }}
@@ -63,37 +73,40 @@
             <option v-for="warehouse in allWarehouses" :key="warehouse.id" :value="warehouse.id">{{ warehouse.name }}</option>
           </select>
         </label>
-        <div class="status-filter" :aria-label="`${entityLabel}状态`">
+        <label v-if="isRawMaterial" class="filter-field">
+          <span>库存状态</span>
+          <select v-model="filters.status">
+            <option v-for="status in statusOptions" :key="status.value" :value="status.value">{{ status.label }}</option>
+          </select>
+        </label>
+        <div class="status-filter">
           <span class="filter-label">{{ entityLabel }}状态</span>
-          <div class="status-tabs">
+          <div class="status-tabs" role="group" :aria-label="`${entityLabel}状态筛选`">
             <button v-for="status in productStatusOptions" :key="status.value" type="button" :class="{ active: filters.productStatus === status.value }" :aria-pressed="filters.productStatus === status.value" @click="filters.productStatus = status.value">
               {{ status.label }}
             </button>
           </div>
         </div>
+        <button class="btn btn-secondary column-settings" type="button" aria-haspopup="dialog" @click="openTableColumnSettings(inventoryTable)">
+          <Columns3 :size="15" aria-hidden="true" />
+          调整表格列
+          <span class="column-count" :aria-label="`显示 ${visibleColumnCount} 列，共 ${columnCount} 列`">{{ visibleColumnCount }}/{{ columnCount }}</span>
+        </button>
       </div>
-    </div>
 
-    <section class="stats-cards" aria-label="库存概览">
-      <div v-for="stat in summaryStats" :key="stat.label" class="stat-card">
-        <div class="stat-icon" :class="`stat-${stat.tone}`">
-          <component :is="stat.icon" :size="22" aria-hidden="true" />
-        </div>
-        <div class="stat-content">
-          <div class="stat-label">{{ stat.label }}</div>
-          <div class="stat-value">{{ stat.value }}</div>
-        </div>
+      <div v-if="canManageProducts && selectedCount" class="batch-toolbar">
+        <span class="selection-count" role="status">已选 <strong>{{ selectedCount }}</strong> 项</span>
+        <button class="btn btn-danger" type="button" :disabled="deleting || loading" @click="handleBatchDelete">
+          <Trash2 :size="15" aria-hidden="true" />批量删除
+        </button>
+        <button class="btn btn-secondary clear-selection" type="button" :disabled="deleting" @click="selectedIds = []">取消选择</button>
       </div>
-    </section>
-
-    <section class="table-panel">
-      <div class="table-toolbar">
-        <h2>{{ pageTitle }}</h2>
-      </div>
-      <div class="table-container">
+      <div class="table-container" :aria-busy="loading">
         <table
-          v-table-layout="{ storageKey: `inventory-${mode}-list-v2`, resizeMode: 'fit', minWidth: 40 }"
+          ref="inventoryTable"
+          v-table-layout="{ storageKey: `inventory-${mode}-list-v2`, resizeMode: 'fit', minWidth: 40, onReorder: updateVisibleColumns }"
           class="inventory-table"
+          :aria-label="pageTitle"
         >
           <colgroup>
             <col data-column-key="selection" data-resizable="false" style="width: 40px" />
@@ -121,20 +134,20 @@
                 <input type="checkbox" :checked="allPageSelected" :indeterminate="somePageSelected" :disabled="!canManageProducts || loading || deleting || paginatedInventory.length === 0" :aria-label="`选择本页全部${entityLabel}`" @change="handleSelectAll($event.target.checked)" />
               </th>
               <th class="col-id" data-column-key="id">ID</th>
-              <th class="col-code sortable" data-column-key="code" @click="handleSort('code')">
-                {{ entityLabel }}编号<span class="sort-icon">{{ getSortIcon('code') }}</span>
+              <th class="col-code sortable" data-column-key="code" :data-column-label="`${entityLabel}编号`" :aria-sort="getAriaSort('code')" @click="handleSort('code')">
+                {{ entityLabel }}编号<span class="sort-icon" aria-hidden="true">{{ getSortIcon('code') }}</span>
               </th>
-              <th class="col-name sortable" data-column-key="name" @click="handleSort('name')">
-                {{ entityLabel }}名称<span class="sort-icon">{{ getSortIcon('name') }}</span>
+              <th class="col-name sortable" data-column-key="name" :data-column-label="`${entityLabel}名称`" :aria-sort="getAriaSort('name')" @click="handleSort('name')">
+                {{ entityLabel }}名称<span class="sort-icon" aria-hidden="true">{{ getSortIcon('name') }}</span>
               </th>
               <th class="col-spec" data-column-key="specification">规格型号</th>
               <th class="col-warehouse" data-column-key="warehouse">仓库</th>
               <th class="col-category" data-column-key="category">分类</th>
-              <th class="col-stock sortable" data-column-key="stock" @click="handleSort('stock')">
-                当前库存<span class="sort-icon">{{ getSortIcon('stock') }}</span>
+              <th class="col-stock sortable" data-column-key="stock" data-column-label="当前库存" :aria-sort="getAriaSort('stock')" @click="handleSort('stock')">
+                当前库存<span class="sort-icon" aria-hidden="true">{{ getSortIcon('stock') }}</span>
               </th>
-              <th v-if="isRawMaterial" class="col-amount sortable" data-column-key="inventory-amount" @click="handleSort('inventoryAmount')">
-                库存金额<span class="sort-icon">{{ getSortIcon('inventoryAmount') }}</span>
+              <th v-if="isRawMaterial" class="col-amount sortable" data-column-key="inventory-amount" data-column-label="库存金额" :aria-sort="getAriaSort('inventoryAmount')" @click="handleSort('inventoryAmount')">
+                库存金额<span class="sort-icon" aria-hidden="true">{{ getSortIcon('inventoryAmount') }}</span>
               </th>
               <th class="col-unit" data-column-key="unit">单位</th>
               <th v-if="!isRawMaterial" class="col-attributes" data-column-key="attributes">商品属性</th>
@@ -151,7 +164,7 @@
             <tr
               v-for="item in paginatedInventory"
               :key="item.id"
-              :class="{ 'row-disabled': item.enabled === false, 'inventory-row': isRawMaterial }"
+              :class="{ 'row-disabled': item.enabled === false, 'row-selected': isSelected(item), 'inventory-row': isRawMaterial }"
               :tabindex="isRawMaterial ? 0 : undefined"
               @click="openMovementDetail(item)"
               @keydown.enter.self="openMovementDetail(item)"
@@ -165,11 +178,11 @@
               <td class="col-name">
                 <a v-if="canManageProducts" href="#" class="product-link" @click.stop.prevent="handleEdit(item)" @keydown.stop>{{ item.productName }}</a>
                 <span v-else>{{ item.productName }}</span>
-                <small v-if="isRawMaterial" class="store-name">{{ item.storeName }}</small>
+                <small v-if="isRawMaterial || item.storeIds.length" class="store-name" :title="item.storeName">{{ item.storeName }}</small>
               </td>
               <td class="col-spec">{{ item.specification || '-' }}</td>
               <td class="col-warehouse">{{ item.warehouseName || '-' }}</td>
-              <td class="col-category">{{ item.categoryName || '-' }}</td>
+              <td class="col-category"><span class="category-pill" :title="item.categoryName">{{ item.categoryName || '-' }}</span></td>
               <td class="col-stock">
                 <span :class="['stock-value', getStockClass(item)]">{{ formatNumber(item.stock) }}</span>
               </td>
@@ -216,24 +229,32 @@
                 </div>
               </td>
             </tr>
-            <tr v-if="loading || loadError || filteredInventory.length === 0">
-              <td :colspan="columnCount" class="empty-state">
-                <p v-if="loading">正在加载{{ pageTitle }}...</p>
-                <div v-else-if="loadError" class="load-error" role="alert">
-                  <span>{{ loadError }}</span>
-                  <button class="btn btn-secondary" type="button" @click="loadInventory">重试</button>
-                </div>
-                <p v-else>暂无匹配的{{ entityLabel }}</p>
-              </td>
-            </tr>
           </tbody>
         </table>
+      </div>
+
+      <div v-if="loading || loadError || !totalInventory" class="table-state" :role="loadError ? 'alert' : 'status'">
+        <template v-if="loading">
+          <RefreshCw :size="24" class="state-icon loading-icon" aria-hidden="true" />
+          <span>正在加载{{ pageTitle }}…</span>
+        </template>
+        <template v-else-if="loadError">
+          <CircleAlert :size="28" class="state-icon error-icon" aria-hidden="true" />
+          <span>{{ loadError }}</span>
+          <button class="btn btn-secondary" type="button" @click="loadInventory">重试</button>
+        </template>
+        <template v-else>
+          <PackageOpen :size="30" class="state-icon" aria-hidden="true" />
+          <span>暂无匹配的{{ entityLabel }}</span>
+          <button v-if="hasActiveFilters" class="btn btn-secondary" type="button" @click="resetFilters">重置筛选</button>
+        </template>
       </div>
 
       <footer class="pagination">
         <div class="pagination-left">
           <button class="page-btn" type="button" :disabled="currentPage === 1" @click="goToPage(1)">首页</button>
           <button class="page-btn" type="button" :disabled="currentPage === 1" @click="prevPage">上一页</button>
+          <span class="current-page" :aria-label="`第 ${currentPage} 页，共 ${totalPages} 页`">{{ currentPage }} / {{ totalPages }}</span>
           <button class="page-btn" type="button" :disabled="currentPage >= totalPages" @click="nextPage">下一页</button>
           <span class="page-jump">
             到第<input v-model.number="jumpPage" type="number" min="1" :max="totalPages" class="jump-input" aria-label="跳转页码" @keyup.enter="jumpToPage" />页
@@ -241,7 +262,7 @@
           <button class="btn-jump" type="button" @click="jumpToPage">确定</button>
         </div>
         <div class="pagination-right">
-          <span class="page-info">共 {{ totalInventory }} 条</span>
+          <span class="page-info">共 <strong>{{ totalInventory }}</strong> 条</span>
           <select v-model.number="pageSize" class="page-size-select" aria-label="每页条数">
             <option v-for="size in pageSizes" :key="size" :value="size">{{ size }} 条/页</option>
           </select>
@@ -282,8 +303,8 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
-import { CircleAlert, CircleCheck, Coins, Copy, Download, Layers, List, Package, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, TriangleAlert } from '@lucide/vue'
+import { ref, computed, nextTick, watch, onBeforeUnmount } from 'vue'
+import { CircleAlert, CircleCheck, Coins, Columns3, Copy, Download, Layers, List, Package, PackageOpen, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, TriangleAlert, X } from '@lucide/vue'
 import request from '@/api/request'
 import { getMeasurementUnits } from '@/utils/unitHelper'
 import CustomModal from '@/components/CustomModal.vue'
@@ -291,6 +312,7 @@ import ProductFormModal from '@/components/admin/ProductFormModal.vue'
 import InventoryMovementModal from '@/components/admin/InventoryMovementModal.vue'
 import { useUserStore } from '@/stores/user'
 import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
+import { openTableColumnSettings } from '@/directives/tableLayout'
 
 const props = defineProps({
   mode: {
@@ -322,6 +344,8 @@ const createFilters = () => ({
 })
 const filters = ref(createFilters())
 const selectedStoreId = ref(null)
+const searchInput = ref(null)
+const inventoryTable = ref(null)
 const products = ref([])
 const stockBalances = ref([])
 const allStores = ref([])
@@ -355,7 +379,8 @@ const statusOptions = [
   { value: 'all', label: '全部' },
   { value: 'normal', label: '正常' },
   { value: 'low', label: '预警' },
-  { value: 'out', label: '缺货' }
+  { value: 'out', label: '缺货' },
+  { value: 'alert', label: '预警或缺货' }
 ]
 const productStatusOptions = [
   { value: 'all', label: '全部' },
@@ -364,6 +389,15 @@ const productStatusOptions = [
 ]
 const pageSizes = computed(() => isRawMaterial.value ? [8, 15, 30] : [30, 50, 100])
 const columnCount = computed(() => isRawMaterial.value ? 16 : 17)
+const visibleColumnCount = ref(columnCount.value)
+const hasActiveFilters = computed(() => selectedStoreId.value !== null || Object.entries(createFilters())
+  .some(([key, initial]) => filters.value[key] !== initial))
+
+const updateVisibleColumns = async () => {
+  await nextTick()
+  visibleColumnCount.value = inventoryTable.value?.tHead?.rows[0]?.cells.length ?? columnCount.value
+}
+
 const sameId = (left, right) => left !== null && left !== undefined
   && right !== null && right !== undefined && String(left) === String(right)
 const findById = (items, id) => items.find(item => sameId(item.id, id))
@@ -499,9 +533,9 @@ const getStockStatus = item => {
   return 'normal'
 }
 
-const filteredInventory = computed(() => {
+const inventoryForFilters = computed(() => {
   const keyword = filters.value.productName.toLowerCase()
-  const result = inventory.value.filter(item => {
+  return inventory.value.filter(item => {
     const matchesKeyword = !keyword || [item.productName, item.productCode, item.specification, ...(isRawMaterial.value ? [item.categoryName] : [])]
       .some(value => String(value || '').toLowerCase().includes(keyword))
     const matchesCode = !filters.value.productCode || item.productCode.toLowerCase().includes(filters.value.productCode.toLowerCase())
@@ -510,14 +544,21 @@ const filteredInventory = computed(() => {
     const matchesWarehouse = filters.value.warehouseId === null || sameId(item.warehouseId, filters.value.warehouseId)
     // 已有余额按实际位置筛选；零库存档案仍可按默认门店、仓库查到。
     const matchesLocation = matchesStore && matchesWarehouse || isRawMaterial.value && item.visibleBalanceCount > 0
-    const matchesStock = filters.value.status === 'all' || getStockStatus(item) === filters.value.status
     const matchesEnabled = filters.value.productStatus === 'all'
       || (filters.value.productStatus === 'disabled' ? item.enabled === false : item.enabled !== false)
-    return matchesKeyword && matchesCode && matchesCategory && matchesLocation && matchesStock && matchesEnabled
+    return matchesKeyword && matchesCode && matchesCategory && matchesLocation && matchesEnabled
       && (!filters.value.lowStockOnly || item.stock < item.minStock)
   })
+})
+
+const filteredInventory = computed(() => {
+  const status = filters.value.status
+  const result = status === 'all' ? inventoryForFilters.value : inventoryForFilters.value.filter(item => {
+    const stockStatus = getStockStatus(item)
+    return status === 'alert' ? stockStatus !== 'normal' : stockStatus === status
+  })
   if (!sortKey.value) return result
-  return result.sort((left, right) => {
+  return result.slice().sort((left, right) => {
     const field = { name: 'productName', code: 'productCode' }[sortKey.value] || sortKey.value
     const a = left[field]
     const b = right[field]
@@ -536,24 +577,31 @@ const isSelected = item => selectedIds.value.includes(String(item.id))
 const selectedCount = computed(() => selectedIds.value.length)
 const allPageSelected = computed(() => paginatedInventory.value.length > 0 && paginatedInventory.value.every(isSelected))
 const somePageSelected = computed(() => !allPageSelected.value && paginatedInventory.value.some(isSelected))
-const normalStockCount = computed(() => filteredInventory.value.filter(item => getStockStatus(item) === 'normal').length)
-const lowStockCount = computed(() => filteredInventory.value.filter(item => getStockStatus(item) === 'low').length)
-const outOfStockCount = computed(() => filteredInventory.value.filter(item => getStockStatus(item) === 'out').length)
-const totalStock = computed(() => filteredInventory.value.reduce((sum, item) => sum + item.stock, 0))
-const totalValue = computed(() => filteredInventory.value.reduce((sum, item) => sum + toFiniteNumber(item.inventoryAmount), 0))
 const formatNumber = value => toFiniteNumber(value).toLocaleString('zh-CN', { maximumFractionDigits: 3 })
 const formatPrice = value => toFiniteNumber(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const summaryStats = computed(() => isRawMaterial.value ? [
-  { label: '材料品种', value: totalInventory.value, icon: Package, tone: 'blue' },
-  { label: '库存总量', value: formatNumber(totalStock.value), icon: Layers, tone: 'green' },
-  { label: '库存预警', value: lowStockCount.value + outOfStockCount.value, icon: TriangleAlert, tone: 'amber' },
-  { label: '库存金额', value: `¥${formatPrice(totalValue.value)}`, icon: Coins, tone: 'red' }
-] : [
-  { label: '商品总数', value: totalInventory.value, icon: Package, tone: 'blue' },
-  { label: '库存正常', value: normalStockCount.value, icon: CircleCheck, tone: 'green' },
-  { label: '库存预警', value: lowStockCount.value, icon: TriangleAlert, tone: 'amber' },
-  { label: '库存不足', value: outOfStockCount.value, icon: CircleAlert, tone: 'red' }
-])
+const summaryStats = computed(() => {
+  const items = inventoryForFilters.value
+  const counts = { normal: 0, low: 0, out: 0 }
+  for (const item of items) counts[getStockStatus(item)]++
+
+  if (isRawMaterial.value) {
+    const totalStock = items.reduce((sum, item) => sum + item.stock, 0)
+    const totalValue = items.reduce((sum, item) => sum + item.inventoryAmount, 0)
+    return [
+      { label: '材料品种', value: items.length, icon: Package, tone: 'brand', status: 'all' },
+      { label: '库存总量', value: formatNumber(totalStock), icon: Layers, tone: 'green' },
+      { label: '库存预警', value: counts.low + counts.out, icon: TriangleAlert, tone: 'amber', status: 'alert' },
+      { label: '库存金额', value: `¥${formatPrice(totalValue)}`, icon: Coins, tone: 'blue' }
+    ]
+  }
+
+  return [
+    { label: '商品总数', value: items.length, icon: Package, tone: 'brand', status: 'all' },
+    { label: '库存正常', value: counts.normal, icon: CircleCheck, tone: 'green', status: 'normal' },
+    { label: '库存预警', value: counts.low, icon: TriangleAlert, tone: 'amber', status: 'low' },
+    { label: '缺货', value: counts.out, icon: CircleAlert, tone: 'red', status: 'out' }
+  ]
+})
 
 const getStockClass = item => {
   const status = getStockStatus(item)
@@ -577,6 +625,10 @@ const resetFilters = () => {
   selectedStoreId.value = null
   sortKey.value = isRawMaterial.value ? 'name' : ''
   sortDirection.value = 'asc'
+}
+const clearSearch = () => {
+  filters.value.productName = ''
+  searchInput.value?.focus()
 }
 const handleSelect = (item, selected) => {
   if (!canManageProducts.value || loading.value || deleting.value) return
@@ -644,6 +696,7 @@ const handleSort = field => {
   sortKey.value = field
 }
 const getSortIcon = field => sortKey.value !== field ? '⇅' : sortDirection.value === 'asc' ? '↑' : '↓'
+const getAriaSort = field => sortKey.value === field ? sortDirection.value === 'asc' ? 'ascending' : 'descending' : undefined
 const goToPage = page => { currentPage.value = Math.max(1, Math.min(totalPages.value, page)) }
 const prevPage = () => goToPage(currentPage.value - 1)
 const nextPage = () => goToPage(currentPage.value + 1)
@@ -712,6 +765,7 @@ watch([filters, selectedStoreId, pageSize], () => {
   jumpPage.value = 1
 }, { deep: true })
 watch(totalPages, pages => { currentPage.value = Math.min(currentPage.value, pages) })
+watch([inventoryTable, () => props.mode], updateVisibleColumns, { flush: 'post' })
 watch(() => props.mode, () => {
   modeVersion++
   resetFilters()
@@ -737,239 +791,420 @@ defineExpose({ reload: loadInventory })
 
 <style scoped>
 .inventory-list-page {
-  padding: 0;
+  --inv-brand: #08765a;
+  --inv-brand-bg: #e9f7f1;
+  --inv-brand-border: #a8dcca;
+  --inv-text: #172033;
+  --inv-muted: #5b6c80;
+  --inv-surface: #fff;
+  --inv-soft: #f7f9fc;
+  --inv-hover: #f1f5f9;
+  --inv-border: #e1e8ef;
+  --inv-border-strong: #cbd7e2;
+  --inv-shadow: 0 2px 5px rgba(16, 34, 56, 0.04);
+
+  container: inventory / inline-size;
+  display: grid;
+  align-content: start;
+  gap: 16px;
   min-width: 0;
   width: 100%;
-  background: #f5f5f5;
-  min-height: 100vh;
-  color: #1f2937;
+  color: var(--inv-text);
 }
-.search-bar {
+
+.stats-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.stat-brand { --stat-color: var(--inv-brand); --stat-bg: var(--inv-brand-bg); --stat-border: var(--inv-brand-border); }
+.stat-green { --stat-color: #166846; --stat-bg: #e7f7ee; --stat-border: #addbc1; }
+.stat-amber { --stat-color: #955000; --stat-bg: #fff4dc; --stat-border: #ecd19a; }
+.stat-red { --stat-color: #b42349; --stat-bg: #fcecf1; --stat-border: #efbac9; }
+.stat-blue { --stat-color: #215e9e; --stat-bg: #eaf2fd; --stat-border: #c5daf4; }
+.stat-card {
+  position: relative;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 12px;
-  padding: 16px 20px;
-  background: white;
-  border-bottom: 1px solid #e5e7eb;
+  justify-content: space-between;
+  min-width: 0;
+  min-height: 84px;
+  gap: 10px;
+  padding: 13px 15px;
+  overflow: hidden;
+  border: 1px solid var(--inv-border);
+  border-radius: 12px;
+  background: var(--inv-surface);
+  box-shadow: var(--inv-shadow);
+  text-align: left;
+  font: inherit;
+}
+button.stat-card { cursor: pointer; transition: border-color 0.15s, background-color 0.15s; }
+button.stat-card:hover { border-color: var(--stat-border); background: var(--inv-soft); }
+.stat-card.is-active { border-color: var(--stat-border); }
+.stat-card.is-active::after {
+  position: absolute;
+  content: '';
+  inset: auto 0 0;
+  height: 3px;
+  background: var(--stat-color);
+}
+.stat-label, .stat-value { display: block; }
+.stat-content { min-width: 0; }
+.stat-label { color: var(--inv-muted); font-size: 12px; font-weight: 600; }
+.stat-value {
+  margin-top: 4px;
+  font-size: 24px;
+  font-weight: 650;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  color: var(--inv-text);
+}
+.stat-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--stat-bg);
+  color: var(--stat-color);
+}
+
+.table-panel {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--inv-border);
+  border-radius: 12px;
+  background: var(--inv-surface);
+  box-shadow: var(--inv-shadow);
 }
 .filter-row {
   display: flex;
   align-items: center;
-  width: 100%;
-  gap: 12px;
   flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--inv-border);
 }
-.secondary-filter-row {
-  padding-top: 12px;
-  border-top: 1px solid #f1f5f9;
-}
-.store-filter {
+.secondary-filter-row { padding-block: 8px; background: var(--inv-soft); }
+.store-filter { min-width: 0; max-width: 100%; }
+.store-tabs, .status-tabs {
   display: flex;
   align-items: center;
+  gap: 2px;
   min-width: 0;
-  max-width: 100%;
-  gap: 10px;
+  padding: 2px;
+  border: 1px solid var(--inv-border);
+  border-radius: 8px;
+  background: var(--inv-soft);
+}
+.store-tabs { overflow-x: auto; scrollbar-width: thin; }
+.store-tab, .status-tabs button {
+  flex-shrink: 0;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--inv-muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.store-tab { max-width: 135px; overflow: hidden; text-overflow: ellipsis; }
+.store-tab:hover, .status-tabs button:hover { color: var(--inv-text); }
+.store-tab.active, .status-tabs button.active {
+  background: var(--inv-surface);
+  color: var(--inv-brand);
+  border-color: var(--inv-border);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 34, 56, 0.07);
 }
 .search-field {
   display: flex;
   align-items: center;
-  min-width: 0;
-  min-height: 34px;
-  max-width: 200px;
-  flex: 1 1 140px;
-  border: 1px solid #d1d5db;
-  border-radius: 4px;
-  background: #fff;
-  position: relative;
-  padding-left: 34px;
-}
-.search-field input {
-  width: 100%;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: #1f2937;
-  font-size: 14px;
-}
-.search-icon { position: absolute; left: 13px; color: #94a3b8; }
-.filter-label { color: #6b7280; font-size: 14px; font-weight: 500; white-space: nowrap; }
-.store-tabs, .status-tabs {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  background: #f3f4f6;
-  padding: 3px;
-  border-radius: 6px;
-}
-.store-tabs { min-width: 0; flex-wrap: wrap; }
-.store-tab, .status-tabs button {
-  padding: 6px 8px;
-  font-size: 13px;
-  font-weight: 500;
-  color: #6b7280;
-  cursor: pointer;
-  border-radius: 6px;
-  white-space: nowrap;
-  background: transparent;
-  border: 1px solid transparent;
-}
-.store-tab:hover, .status-tabs button:hover { background: #e5e7eb; color: #374151; }
-.store-tab.active, .status-tabs button.active { background: #10b981; color: #fff; }
-.filter-field {
-  display: flex;
-  align-items: center;
-  min-height: 34px;
-  padding: 0 10px;
+  flex: 1 1 190px;
+  min-width: min(166px, 100%);
+  max-width: 270px;
+  height: 34px;
   gap: 8px;
-  border: 1px solid #d1d5db;
-  border-radius: 4px;
-  background: #fff;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--inv-border-strong);
+  border-radius: 7px;
 }
-.filter-field span { color: #6b7280; font-size: 14px; white-space: nowrap; }
-.filter-field select {
+.search-icon { flex-shrink: 0; color: var(--inv-muted); pointer-events: none; }
+.search-field input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
   border: 0;
-  outline: 0;
-  color: #1f2937;
+  outline: none;
   background: transparent;
+  color: var(--inv-text);
+  font: inherit;
   font-size: 13px;
-  min-width: 100px;
-  height: 32px;
 }
-.status-filter { display: flex; align-items: center; gap: 8px; }
-.action-buttons { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
-.search-bar .btn { min-height: 34px; padding: 0 10px; font-size: 13px; }
-.search-bar .icon-button { width: 34px; height: 34px; padding: 0; }
-.btn {
-  min-height: 38px;
-  padding: 0 16px;
-  border-radius: 4px;
-  font-size: 14px;
-  font-weight: 600;
+.search-field input::placeholder { color: var(--inv-muted); }
+.search-field input::-webkit-search-cancel-button { appearance: none; }
+.search-field:focus-within { border-color: var(--inv-brand); box-shadow: 0 0 0 2px var(--inv-brand-bg); }
+.clear-search {
+  display: grid;
+  flex: 0 0 23px;
+  place-items: center;
+  height: 23px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--inv-muted);
   cursor: pointer;
+}
+.clear-search:hover { background: var(--inv-hover); color: var(--inv-text); }
+.filter-field, .status-filter { display: flex; align-items: center; gap: 7px; }
+.filter-field > span, .filter-label { color: var(--inv-muted); font-size: 12px; white-space: nowrap; }
+.filter-field select, .page-size-select, .jump-input {
+  height: 31px;
+  padding: 0 8px;
+  border: 1px solid var(--inv-border-strong);
+  border-radius: 6px;
+  background: var(--inv-surface);
+  color: var(--inv-text);
+  font: inherit;
+  font-size: 12px;
+}
+.filter-field select { max-width: 144px; cursor: pointer; }
+.action-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
+.btn, .page-btn, .btn-jump {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
   white-space: nowrap;
+  cursor: pointer;
 }
 .btn svg { flex-shrink: 0; }
-.btn-secondary { color: #374151; background: #fff; border: 1px solid #d1d5db; }
-.btn-secondary:hover { border-color: #3b82f6; color: #3b82f6; background: #f3f4f6; }
-.btn-primary { color: #fff; background: #10b981; border: 1px solid #10b981; }
-.btn-primary:hover { background: #059669; border-color: #059669; }
-.icon-button { width: 38px; height: 38px; padding: 0; }
-.btn-danger { color: #fff; background: #ef4444; border: 1px solid #ef4444; }
-.btn-danger:hover:not(:disabled) { background: #dc2626; }
+.btn-secondary, .page-btn, .btn-jump { background: var(--inv-surface); color: var(--inv-muted); border-color: var(--inv-border-strong); }
+.btn-secondary:hover:not(:disabled), .page-btn:hover:not(:disabled), .btn-jump:hover {
+  background: var(--inv-hover);
+  color: var(--inv-text);
+}
+.btn-primary { color: #fff; background: var(--inv-brand); border-color: var(--inv-brand); }
+.btn-primary:hover:not(:disabled) { background: #086248; }
+.btn-danger { color: #a51d3e; background: #fff; border-color: #efbac9; }
+.btn-danger:hover:not(:disabled) { background: #fcecf1; }
+.icon-button { width: 32px; padding: 0; }
+.btn-secondary.is-filtered { color: var(--inv-brand); border-color: var(--inv-brand-border); }
+.column-settings { margin-inline-start: auto; }
+.column-count, .current-page {
+  border-radius: 5px;
+  background: var(--inv-brand-bg);
+  color: var(--inv-brand);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.column-count { padding: 2px 5px; }
+.batch-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--inv-brand-border);
+  background: var(--inv-brand-bg);
+}
+.selection-count { color: var(--inv-brand); font-size: 13px; }
+.clear-selection { margin-inline-start: auto; }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
-button:focus-visible, input:focus-visible, select:focus-visible, .inventory-row:focus-visible {
-  outline: 2px solid #0f9f78;
-  outline-offset: 2px;
+button:focus-visible, select:focus-visible, .jump-input:focus-visible, .inventory-row:focus-visible, .product-link:focus-visible {
+  outline: 2px solid var(--inv-brand);
+  outline-offset: -2px;
 }
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-.stats-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: #fff; }
-.stat-card { padding: 20px; display: flex; align-items: center; gap: 16px; min-width: 0; border-bottom: 1px solid #e5e7eb; }
-.stat-icon { width: 44px; height: 44px; flex-shrink: 0; border-radius: 6px; display: flex; align-items: center; justify-content: center; }
-.stat-blue { color: #2563eb; background: #dbeafe; }
-.stat-green { color: #059669; background: #d1fae5; }
-.stat-amber { color: #d97706; background: #fef3c7; }
-.stat-red { color: #dc2626; background: #fee2e2; }
-.stat-content { min-width: 0; }
-.stat-label { font-size: 13px; color: #6b7280; margin-bottom: 4px; }
-.stat-value { font-size: 24px; font-weight: 600; overflow-wrap: anywhere; color: #111827; font-variant-numeric: tabular-nums; }
-.table-panel { min-width: 0; max-width: 100%; background: white; }
-.table-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 20px; border-bottom: 1px solid #e5e7eb; }
-.table-toolbar h2 { font-size: 16px; font-weight: 600; margin: 0; }
-.table-container { width: 100%; overflow-x: auto; container-type: inline-size; }
-.inventory-table {
-  --inventory-actions-width: 120px;
-  /* Flexible columns share the space left by selection and action columns. */
-  --inventory-column-unit: calc((max(1040px, 100cqw) - 40px - var(--inventory-actions-width)) / 1386);
+
+.table-container {
+  container-type: inline-size;
   width: 100%;
-  min-width: 1040px;
-  border-collapse: collapse;
+  overflow-x: auto;
+  scrollbar-color: var(--inv-border-strong) var(--inv-soft);
+}
+.inventory-table {
+  --inventory-table-min-width: 1400px;
+  --inventory-actions-width: 112px;
+  --inventory-column-weight: 1386;
+  /* Flexible columns share the width after the two fixed columns. */
+  --inventory-column-unit: calc((max(var(--inventory-table-min-width), 100cqw) - 40px - var(--inventory-actions-width)) / var(--inventory-column-weight));
+
+  width: 100%;
+  min-width: var(--inventory-table-min-width);
+  border-collapse: separate;
+  border-spacing: 0;
   table-layout: fixed;
   font-size: 13px;
 }
 .raw-material-mode .inventory-table {
-  --inventory-actions-width: 156px;
-  --inventory-column-unit: calc((max(1000px, 100cqw) - 40px - var(--inventory-actions-width)) / 1286);
-  min-width: 1000px;
+  --inventory-table-min-width: 1350px;
+  --inventory-actions-width: 144px;
+  --inventory-column-weight: 1286;
 }
-.inventory-table th, .inventory-table td { overflow: hidden; text-overflow: ellipsis; }
-.inventory-table thead { background: #f9fafb; border-bottom: 2px solid #e5e7eb; }
-.inventory-table th { padding: 12px 8px; text-align: left; font-weight: 600; color: #374151; white-space: nowrap; }
+.inventory-table th, .inventory-table td { padding: 10px 8px; overflow: hidden; text-overflow: ellipsis; }
+.inventory-table th {
+  border-bottom: 1px solid var(--inv-border);
+  background: var(--inv-soft);
+  color: var(--inv-muted);
+  text-align: left;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 650;
+}
 .inventory-table th.sortable { cursor: pointer; user-select: none; }
-.inventory-table th.sortable:hover { background: #f3f4f6; }
-.sort-icon { margin-left: 4px; color: #9ca3af; font-size: 12px; }
-.inventory-table td { padding: 12px 8px; border-bottom: 1px solid #e5e7eb; color: #1f2937; }
-.inventory-table tbody tr:hover { background: #f9fafb; }
-.inventory-table tbody tr.row-disabled { background: #f3f4f6; }
+.inventory-table th.sortable:hover { background: var(--inv-hover); color: var(--inv-text); }
+.sort-icon { margin-left: 3px; color: var(--inv-muted); font-size: 11px; }
+th[aria-sort] .sort-icon { color: var(--inv-brand); }
+.inventory-table tbody tr { --inventory-row-bg: var(--inv-surface); }
+.inventory-table tbody tr.row-disabled { --inventory-row-bg: #f8fafc; }
+.inventory-table tbody tr:hover { --inventory-row-bg: var(--inv-hover); }
+.inventory-table tbody tr.row-selected { --inventory-row-bg: var(--inv-brand-bg); }
+.inventory-table td {
+  border-bottom: 1px solid var(--inv-border);
+  background: var(--inventory-row-bg);
+  vertical-align: middle;
+}
 .inventory-row { cursor: pointer; }
-.col-checkbox { text-align: center; }
-.col-name, .col-notes { overflow-wrap: anywhere; }
-.col-status, .col-product-status { white-space: nowrap; }
-.col-stock, .col-min-stock, .col-max-stock, .col-price, .col-amount { text-align: right !important; font-variant-numeric: tabular-nums; }
-.attribute-row { padding: 4px 0; }
-.product-link { color: #3b82f6; text-decoration: none; }
-.product-link:hover { text-decoration: underline; }
-.store-name { display: block; margin-top: 4px; font-size: 12px; color: #9ca3af; }
-.stock-value { font-weight: 600; padding: 4px 8px; border-radius: 4px; white-space: nowrap; }
-.stock-value.normal-stock, .status-badge.status-success { color: #059669; background: #d1fae5; }
-.stock-value.low-stock, .status-badge.status-warning { color: #d97706; background: #fef3c7; }
-.stock-value.out-of-stock, .status-badge.status-danger { color: #dc2626; background: #fee2e2; }
-.stock-value.over-stock, .status-badge.status-info { color: #3b82f6; background: #dbeafe; }
-.status-badge { display: inline-block; box-sizing: border-box; max-width: 100%; padding: 4px 6px; border-radius: 5px; font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
-.status-badge.status-disabled { color: #6b7280; background: #e5e7eb; }
-.empty-state { padding: 60px 20px !important; text-align: center; color: #6b7280; }
-.empty-state p { margin: 0; }
-.load-error { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px; color: #dc2626; }
-.pagination { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; flex-wrap: wrap; gap: 12px; }
-.pagination-left, .pagination-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.page-btn, .btn-jump, .page-size-select { padding: 6px 12px; background: white; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; cursor: pointer; }
-.page-btn:hover:not(:disabled), .btn-jump:hover { border-color: #3b82f6; color: #3b82f6; }
-.page-jump { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #6b7280; }
-.jump-input { width: 50px; padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; text-align: center; }
-.page-info { font-size: 13px; color: #6b7280; }
+.inventory-table .col-checkbox {
+  position: sticky;
+  z-index: 2;
+  left: 0;
+  box-shadow: 4px 0 6px -5px #9caabd;
+  text-align: center;
+}
+.col-checkbox input { width: 15px; height: 15px; vertical-align: middle; accent-color: var(--inv-brand); }
 .inventory-table .col-actions {
   position: sticky;
+  z-index: 2;
   right: 0;
-  z-index: 3;
-  background: #fff;
-  box-shadow: -6px 0 8px -6px #9ca3af;
+  box-shadow: -4px 0 6px -5px #9caabd;
+  text-align: right;
 }
-.inventory-table th.col-actions { z-index: 4; background: #f9fafb; }
-.inventory-table tbody tr:hover .col-actions { background: #f9fafb; }
-.inventory-table tbody tr.row-disabled .col-actions { background: #f3f4f6; }
-.row-actions { display: flex; justify-content: flex-end; gap: 6px; white-space: nowrap; }
-.btn-action { display: inline-flex; flex: 0 0 30px; width: 30px; height: 30px; align-items: center; justify-content: center; padding: 0; border: 1px solid #d1d5db; border-radius: 3px; cursor: pointer; background: white; }
-.btn-action.btn-edit { color: #3b82f6; border-color: #3b82f6; }
-.btn-action.btn-edit:hover { background: #3b82f6; color: white; }
-.btn-action.btn-delete { color: #dc2626; border-color: #fecaca; }
-.btn-action.btn-delete:hover:not(:disabled) { background: #fef2f2; }
-@media (max-width: 1000px) {
+.inventory-table thead :is(.col-checkbox, .col-actions) { z-index: 3; }
+.col-name, .col-spec, .col-warehouse { overflow-wrap: anywhere; }
+.col-status, .col-product-status, .col-code, .col-notes { white-space: nowrap; }
+.inventory-table :is(.col-stock, .col-min-stock, .col-max-stock, .col-price, .col-amount) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.product-link { color: var(--inv-brand); font-weight: 600; text-decoration: none; }
+.product-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.store-name {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--inv-muted);
+  font-size: 11px;
+}
+.category-pill {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--inv-border);
+  border-radius: 5px;
+  background: var(--inv-soft);
+  color: var(--inv-muted);
+  font-size: 12px;
+  vertical-align: middle;
+}
+.attribute-row { height: 27px; line-height: 26px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attribute-row + .attribute-row { border-top: 1px dashed var(--inv-border); }
+.stock-value { font-weight: 650; padding: 3px 6px; border-radius: 5px; white-space: nowrap; }
+.status-badge {
+  display: inline-block;
+  max-width: 100%;
+  padding: 3px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 550;
+}
+.stock-value.normal-stock, .status-badge.status-success { color: #166846; background: #e7f7ee; }
+.stock-value.low-stock, .status-badge.status-warning { color: #955000; background: #fff4dc; }
+.stock-value.out-of-stock, .status-badge.status-danger { color: #b42349; background: #fcecf1; }
+.stock-value.over-stock, .status-badge.status-info { color: #215e9e; background: #eaf2fd; }
+.status-badge.status-disabled { color: var(--inv-muted); background: #eef2f6; }
+.row-actions { display: flex; justify-content: flex-end; gap: 4px; }
+.btn-action {
+  display: grid;
+  flex: 0 0 27px;
+  place-items: center;
+  height: 29px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--inv-muted);
+  cursor: pointer;
+}
+.btn-action.btn-edit:hover:not(:disabled) { color: var(--inv-brand); background: var(--inv-brand-bg); }
+.btn-action.btn-delete:hover:not(:disabled) { color: #a51d3e; background: #fcecf1; }
+
+.table-state {
+  display: grid;
+  min-height: 156px;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 24px 12px;
+  color: var(--inv-muted);
+  font-size: 13px;
+  text-align: center;
+}
+.state-icon { color: #8193a8; }
+.error-icon { color: #b42349; }
+.loading-icon { animation: inventory-spin 0.9s linear infinite; }
+@keyframes inventory-spin { to { transform: rotate(360deg); } }
+
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--inv-border);
+  color: var(--inv-muted);
+  font-size: 12px;
+}
+.pagination-left, .pagination-right, .page-jump { display: flex; align-items: center; gap: 6px; }
+.pagination-left, .pagination-right { flex-wrap: wrap; }
+.current-page { padding: 6px 8px; }
+.jump-input { width: 48px; text-align: center; }
+.page-info strong { color: var(--inv-text); }
+
+@container inventory (max-width: 860px) {
   .stats-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (max-width: 700px) {
-  .search-bar, .table-toolbar, .pagination { padding: 12px; }
-  .search-field { flex: 1 1 200px; max-width: 100%; }
-  .filter-row { align-items: stretch; }
-  .store-filter, .status-filter { width: 100%; flex-wrap: wrap; }
-  .store-tabs, .status-tabs { max-width: 100%; flex-wrap: wrap; }
-  .action-buttons { width: 100%; margin-left: 0; }
-  .stat-card { padding: 12px; gap: 8px; }
-  .stat-icon { width: 32px; height: 32px; }
-  .stat-value { font-size: 20px; }
+@container inventory (max-width: 620px) {
+  .stats-cards { gap: 8px; }
+  .stat-card { min-height: 70px; padding: 10px; gap: 6px; }
+  .stat-icon { flex-basis: 32px; height: 32px; }
+  .stat-value { font-size: 19px; }
+  .filter-row, .batch-toolbar, .pagination { padding-inline: 10px; }
+  .store-filter, .search-field { flex-basis: 100%; max-width: 100%; }
+  .action-buttons { width: 100%; margin: 0; }
+  .filter-field { flex: 1 1 120px; }
+  .filter-field select { flex: 1; min-width: 0; }
+  .column-settings { margin-inline-start: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  button.stat-card, .loading-icon { transition: none; animation: none; }
 }
 </style>

@@ -42,7 +42,7 @@ export function readLayoutColumns(table) {
   const occurrences = new Map()
   return Array.from(table.tHead?.rows[0]?.cells || []).map((header, index) => {
     const col = cols[index]
-    const text = header.textContent.replace(/\*/g, '').trim().replace(/\s+/g, ' ')
+    const text = header.dataset.columnLabel || header.textContent.replace(/\*/g, '').trim().replace(/\s+/g, ' ')
     const baseKey = header.dataset.columnKey || col?.dataset.columnKey || text || String(index)
     const count = occurrences.get(baseKey) || 0
     occurrences.set(baseKey, count + 1)
@@ -161,10 +161,8 @@ export function createTableColumnLayout(table, { openDialog, onChange } = {}) {
     ...(column.fixed ? { fixed: column.fixed } : {})
   })
 
-  const open = event => {
-    if (!enabled || !activeHeader?.contains(event.target) ||
-      event.target.closest(`${HANDLE_SELECTOR}, ${INPUT_SELECTOR}`)) return
-    event.preventDefault()
+  const showDialog = () => {
+    if (!enabled) return
     cancelClick()
     openDialog?.({
       columns: orderedColumns().map(dialogColumn),
@@ -172,6 +170,13 @@ export function createTableColumnLayout(table, { openDialog, onChange } = {}) {
       hiddenKeys: normalizeHiddenColumnKeys(columns, savedHiddenKeys),
       apply
     })
+  }
+
+  const open = event => {
+    if (!activeHeader?.contains(event.target) ||
+      event.target.closest(`${HANDLE_SELECTOR}, ${INPUT_SELECTOR}`)) return
+    event.preventDefault()
+    showDialog()
   }
 
   const keydown = event => {
@@ -345,6 +350,7 @@ export function createTableColumnLayout(table, { openDialog, onChange } = {}) {
   window.addEventListener('blur', cancelClick)
 
   return {
+    open: showDialog,
     sync,
     restore,
     destroy() {
