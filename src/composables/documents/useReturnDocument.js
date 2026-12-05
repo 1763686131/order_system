@@ -504,7 +504,7 @@ export function useReturnDocument(props) {
   const updateProductDropdownPosition = () => {
     const input = productInputRefs.get(focusedRow.value)
     const item = activeProductItem.value
-    if (!input || !item || !item.filteredProducts.length) {
+    if (!input || !item) {
       productDropdownStyle.value = {}
       return
     }
@@ -518,9 +518,11 @@ export function useReturnDocument(props) {
     )
     const rowHeight = 38
     const headerHeight = 38
+    const resultsHeight = item.filteredProducts.length ? item.filteredProducts.length * rowHeight : 58
+    const createActionHeight = 40
     const desiredHeight = Math.min(
       360,
-      headerHeight + item.filteredProducts.length * rowHeight
+      headerHeight + resultsHeight + createActionHeight + 2
     )
     const spaceBelow = Math.max(120, window.innerHeight - rect.bottom - viewportPadding)
     const spaceAbove = Math.max(120, rect.top - viewportPadding)

@@ -184,9 +184,11 @@ export function usePurchaseOrderDocument(props) {
     const viewportPadding = 12
     const gap = 4
     const dropdownWidth = Math.min(720, Math.max(280, window.innerWidth - viewportPadding * 2))
-    const estimatedHeight = Math.min(300, Math.max(42, item.filteredProducts.length * 42 + 42))
-    const availableBelow = Math.max(80, window.innerHeight - rect.bottom - viewportPadding)
-    const availableAbove = Math.max(80, rect.top - viewportPadding)
+    const resultsHeight = item.filteredProducts.length ? item.filteredProducts.length * 42 : 58
+    const createActionHeight = 40
+    const estimatedHeight = Math.min(300, 42 + resultsHeight + createActionHeight)
+    const availableBelow = Math.max(120, window.innerHeight - rect.bottom - viewportPadding)
+    const availableAbove = Math.max(120, rect.top - viewportPadding)
     const shouldOpenAbove = availableBelow < Math.min(estimatedHeight, 220) && availableAbove > availableBelow
     const maxHeight = Math.min(300, shouldOpenAbove ? availableAbove : availableBelow)
     const top = shouldOpenAbove

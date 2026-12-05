@@ -1,7 +1,7 @@
 <template>
-  <div class="admin-container" :class="{ 'sidebar-collapsed': isSidebarCollapsed }">
+  <div class="admin-container" :class="{ 'sidebar-collapsed': isSidebarCollapsed, 'sidebar-rail': isSidebarRail }">
     <!-- 左侧边栏 -->
-    <aside id="admin-sidebar" class="sidebar">
+    <aside id="admin-sidebar" class="sidebar" :inert="isMobileViewport && isSidebarCollapsed">
       <div class="sidebar-header">
         <span class="system-logo" aria-hidden="true">
           <Boxes :size="17" :stroke-width="2" />
@@ -9,34 +9,50 @@
         <div class="system-name">后台管理系统</div>
       </div>
 
-      <nav class="sidebar-nav">
+      <nav class="sidebar-nav" aria-label="后台导航" @scroll.passive="closeSidebarFlyout">
         <div class="nav-section">
           <ul class="nav-list">
-            <template v-for="(item, index) in menuItems" :key="index">
+            <template v-for="(item, index) in menuItems" :key="item.label">
               <!-- 没有子菜单的项 -->
-              <li
-                v-if="!item.children"
-                :class="['nav-item', { active: currentPath === item.path }]"
-                @click="navigateTo(item.path)"
-              >
-                <span class="nav-icon" v-html="item.icon"></span>
-                <span class="nav-label">{{ item.label }}</span>
+              <li v-if="!item.children">
+                <button
+                  type="button"
+                  :class="['nav-item', { active: currentPath === item.path }]"
+                  :aria-label="item.label"
+                  :aria-current="currentPath === item.path ? 'page' : undefined"
+                  :title="isSidebarRail ? item.label : undefined"
+                  @click="navigateTo(item.path)"
+                >
+                  <span class="nav-icon" aria-hidden="true" v-html="item.icon"></span>
+                  <span class="nav-label">{{ item.label }}</span>
+                </button>
               </li>
 
               <!-- 有子菜单的项 -->
-              <li v-else class="nav-item-group">
-                <div
+              <li
+                v-else
+                class="nav-item-group"
+                @pointerenter="handleSidebarGroupEnter(item.label, $event)"
+                @pointerleave="handleSidebarGroupExit(item.label, $event)"
+                @focusout="handleSidebarGroupExit(item.label, $event)"
+                @keydown.esc="handleSidebarGroupEscape(item.label, $event)"
+              >
+                <button
+                  type="button"
                   :class="['nav-item', 'has-children', {
-                    expanded: isMenuExpanded(index),
+                    expanded: isMenuExpanded(item.label),
                     active: isChildActive(item.children)
                   }]"
-                  @click="toggleMenu(index)"
+                  :aria-label="item.label"
+                  :aria-expanded="isMenuExpanded(item.label)"
+                  :aria-controls="`admin-submenu-${index}`"
+                  @click="toggleMenu(item.label, $event)"
                 >
-                  <span class="nav-icon" v-html="item.icon"></span>
+                  <span class="nav-icon" aria-hidden="true" v-html="item.icon"></span>
                   <span class="nav-label">{{ item.label }}</span>
-                  <span class="nav-arrow">
+                  <span class="nav-arrow" aria-hidden="true">
                     <svg
-                      :class="{ rotated: isMenuExpanded(index) }"
+                      :class="{ rotated: isMenuExpanded(item.label) }"
                       width="16"
                       height="16"
                       viewBox="0 0 16 16"
@@ -45,21 +61,26 @@
                       <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="2" fill="none"/>
                     </svg>
                   </span>
-                </div>
+                </button>
 
                 <!-- 子菜单 -->
                 <ul
-                  v-show="isMenuExpanded(index)"
+                  v-show="isMenuExpanded(item.label)"
+                  :id="`admin-submenu-${index}`"
                   class="nav-submenu"
+                  :class="{ 'nav-submenu-flyout': isSidebarRail }"
+                  :style="sidebarFlyout?.label === item.label ? { '--flyout-top': `${sidebarFlyout.top}px`, '--flyout-count': item.children.length } : undefined"
                 >
-                  <li
-                    v-for="child in item.children"
-                    :key="child.path"
-                    :class="['nav-subitem', { active: currentPath === child.path }]"
-                    @click="navigateTo(child.path)"
-                  >
-                    <span v-if="child.icon" class="nav-subicon" v-html="child.icon"></span>
-                    <span class="nav-sublabel">{{ child.label }}</span>
+                  <li v-for="child in item.children" :key="child.path">
+                    <button
+                      type="button"
+                      :class="['nav-subitem', { active: currentPath === child.path }]"
+                      :aria-current="currentPath === child.path ? 'page' : undefined"
+                      @click="navigateTo(child.path)"
+                    >
+                      <span v-if="child.icon" class="nav-subicon" aria-hidden="true" v-html="child.icon"></span>
+                      <span class="nav-sublabel">{{ child.label }}</span>
+                    </button>
                   </li>
                 </ul>
               </li>
@@ -72,12 +93,17 @@
         <button
           class="sidebar-collapse-btn"
           type="button"
-          title="收起菜单"
-          aria-label="收起菜单"
-          @click="closeSidebar"
+          aria-controls="admin-sidebar"
+          :aria-expanded="!isSidebarCollapsed"
+          :title="sidebarActionLabel"
+          :aria-label="sidebarActionLabel"
+          @click="toggleSidebar"
         >
-          <ChevronsLeft :size="16" :stroke-width="1.8" aria-hidden="true" />
-          <span>收起菜单</span>
+          <ChevronsRight v-if="isSidebarRail" :size="16" :stroke-width="1.8" aria-hidden="true" />
+          <template v-else>
+            <ChevronsLeft :size="16" :stroke-width="1.8" aria-hidden="true" />
+            <span>收起菜单</span>
+          </template>
         </button>
       </div>
     </aside>
@@ -105,7 +131,8 @@
             aria-controls="admin-sidebar"
             :aria-expanded="!isSidebarCollapsed"
             @click="toggleSidebar"
-            :title="isSidebarCollapsed ? '展开菜单' : '收起菜单'"
+            :title="sidebarActionLabel"
+            :aria-label="sidebarActionLabel"
           >
             <span v-if="!isSidebarCollapsed" class="hamburger-icon">
               <span class="line"></span>
@@ -411,7 +438,7 @@
 
 <script setup>
 import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
-import { BookOpen, Boxes, ChevronDown, ChevronsLeft, FilePenLine, FilePlus2, PackageCheck, RotateCcw } from '@lucide/vue'
+import { BookOpen, Boxes, ChevronDown, ChevronsLeft, ChevronsRight, FilePenLine, FilePlus2, PackageCheck, RotateCcw } from '@lucide/vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { useOrderDraftStore } from '@/stores/orderDraft'
@@ -649,7 +676,13 @@ const isMobileViewport = ref(
   typeof window !== 'undefined' && window.matchMedia(sidebarMediaQuery).matches
 )
 const isSidebarCollapsed = ref(isMobileViewport.value)
+const isSidebarRail = computed(() => isSidebarCollapsed.value && !isMobileViewport.value)
+const sidebarActionLabel = computed(() => isSidebarCollapsed.value ? '展开菜单' : '收起菜单')
+const sidebarFlyout = ref(null)
 let sidebarMediaQueryList = null
+
+const closeSidebarFlyout = () => { sidebarFlyout.value = null }
+watch([isSidebarRail, () => route.fullPath], closeSidebarFlyout)
 
 // 切换侧边栏
 const toggleSidebar = () => {
@@ -764,7 +797,6 @@ const icons = {
   home: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>',
   package: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>',
   cart: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>',
-  chart: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/></svg>',
   trending: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>',
   users: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
   dollar: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>',
@@ -808,7 +840,7 @@ const allMenuItems = [
   },
   {
     label: '库存',
-    icon: icons.chart,
+    icon: icons.package,
     children: [
       {
         label: '成品库存',
@@ -990,17 +1022,45 @@ const menuItems = computed(() =>
 
 const expandedMenus = ref([])
 
-const toggleMenu = (index) => {
-  const idx = expandedMenus.value.indexOf(index)
-  if (idx > -1) {
-    expandedMenus.value.splice(idx, 1)
-  } else {
-    expandedMenus.value.push(index)
-  }
+const openSidebarFlyout = (label, anchor) => {
+  sidebarFlyout.value = { label, top: anchor.getBoundingClientRect().top }
 }
 
-const isMenuExpanded = (index) => {
-  return expandedMenus.value.includes(index)
+const handleSidebarGroupEnter = (label, event) => {
+  if (isSidebarRail.value && event.pointerType !== 'touch') openSidebarFlyout(label, event.currentTarget)
+}
+
+const handleSidebarGroupExit = (label, event) => {
+  if (sidebarFlyout.value?.label !== label || event.currentTarget.contains(event.relatedTarget)) return
+  if (event.type === 'pointerleave' && event.currentTarget.querySelector(':focus-visible')) return
+  closeSidebarFlyout()
+}
+
+const handleSidebarGroupEscape = (label, event) => {
+  if (sidebarFlyout.value?.label !== label) return
+  event.preventDefault()
+  event.stopPropagation()
+  event.currentTarget.querySelector('.nav-item')?.focus()
+  closeSidebarFlyout()
+}
+
+const toggleMenu = (label, event) => {
+  if (isSidebarRail.value) {
+    if (sidebarFlyout.value?.label === label && (event.detail === 0 || event.pointerType === 'touch')) {
+      closeSidebarFlyout()
+    } else {
+      openSidebarFlyout(label, event.currentTarget)
+    }
+    return
+  }
+
+  const index = expandedMenus.value.indexOf(label)
+  if (index >= 0) expandedMenus.value.splice(index, 1)
+  else expandedMenus.value.push(label)
+}
+
+const isMenuExpanded = (label) => {
+  return isSidebarRail.value ? sidebarFlyout.value?.label === label : expandedMenus.value.includes(label)
 }
 
 const isChildActive = (children) => {
@@ -1164,6 +1224,7 @@ removeDocumentDockAfterHook = router.afterEach(async (to, from, failure) => {
 })
 
 const navigateTo = (path) => {
+  closeSidebarFlyout()
   if (isMobileViewport.value) closeSidebar()
   return router.push(path)
 }
@@ -1237,16 +1298,6 @@ const logout = async () => {
   bottom: 0;
   color: var(--text);
   font-size: 14px;
-}
-
-/* 侧边栏折叠状态 */
-.admin-container.sidebar-collapsed .sidebar {
-  width: 0;
-  overflow: hidden;
-}
-
-.admin-container.sidebar-collapsed .main-wrapper {
-  margin-left: 0;
 }
 
 /* 移动端侧边栏展开时的遮罩 */
@@ -1357,11 +1408,15 @@ const logout = async () => {
 }
 
 .nav-item {
+  width: 100%;
   height: 40px;
   padding: 0 12px;
+  border: 0;
+  background: transparent;
   cursor: pointer;
   transition: background 0.18s ease, color 0.18s ease;
   color: var(--nav-text);
+  font-family: inherit;
   font-size: 13.5px;
   font-weight: 500;
   border-radius: 8px;
@@ -1487,12 +1542,16 @@ const logout = async () => {
 
 .nav-subitem {
   position: relative;
+  width: calc(100% - 10px);
   height: 36px;
   padding: 0 12px 0 14px;
   margin: 0 0 3px 10px;
+  border: 0;
+  background: transparent;
   cursor: pointer;
   transition: background 0.18s ease, color 0.18s ease;
   color: var(--nav-text);
+  font-family: inherit;
   font-size: 13px;
   font-weight: 500;
   border-radius: 8px;
@@ -1537,6 +1596,115 @@ const logout = async () => {
   color: #ffffff;
   font-weight: 600;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.sidebar-rail .sidebar {
+  --rail-width: 60px;
+  --nav-bg: #111827;
+  width: var(--rail-width);
+  border-right: 0;
+}
+
+.sidebar-rail .system-name,
+.sidebar-rail .nav-label,
+.sidebar-rail .nav-arrow {
+  display: none;
+}
+
+.sidebar-rail .sidebar-header {
+  justify-content: center;
+  padding: 12px 0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.sidebar-rail .sidebar-footer {
+  padding: 0;
+}
+
+.sidebar-rail .sidebar-collapse-btn {
+  height: 46px;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.sidebar-rail .sidebar-collapse-btn:hover {
+  background: var(--nav-hover);
+}
+
+.sidebar-rail .sidebar-nav {
+  padding: 12px 0;
+  scrollbar-width: none;
+}
+
+.sidebar-rail .nav-item-group {
+  margin: 0;
+}
+
+.sidebar-rail .nav-item {
+  justify-content: center;
+  height: 36px;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+}
+
+.sidebar-rail .nav-icon :deep(svg) {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.55;
+}
+
+.sidebar-rail .nav-item.active {
+  background: transparent;
+  color: #19c39a;
+  box-shadow: none;
+}
+
+.sidebar-rail .nav-item.expanded,
+.sidebar-rail .nav-item.active:hover {
+  background: var(--nav-hover);
+}
+
+.sidebar-rail .nav-item:focus-visible,
+.sidebar-rail .sidebar-collapse-btn:focus-visible {
+  outline-offset: -3px;
+}
+
+/* 脱离滚动栏的裁切，让鼠标直接从图标移入子菜单。 */
+.nav-submenu-flyout {
+  --flyout-row-height: 34px;
+  --flyout-padding: 6px;
+  --flyout-height: calc(var(--flyout-count) * var(--flyout-row-height) + 2 * var(--flyout-padding) + 2px);
+  position: fixed;
+  z-index: 800;
+  top: clamp(8px, var(--flyout-top), calc(100dvh - var(--flyout-height) - 8px));
+  left: var(--rail-width);
+  width: 168px;
+  max-height: calc(100dvh - 16px);
+  margin: 0;
+  padding: var(--flyout-padding);
+  overflow-y: auto;
+  border: 1px solid var(--nav-line);
+  border-radius: 0 8px 8px 0;
+  background: var(--nav-bg);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25);
+  animation: none;
+}
+
+.nav-submenu-flyout::before,
+.nav-submenu-flyout .nav-subitem::before {
+  display: none;
+}
+
+.nav-submenu-flyout .nav-subitem {
+  width: 100%;
+  height: var(--flyout-row-height);
+  margin: 0;
+  padding: 0 10px;
+  border-radius: 5px;
 }
 
 /* 右侧主体区域 */

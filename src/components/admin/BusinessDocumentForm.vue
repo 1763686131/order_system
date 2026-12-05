@@ -168,10 +168,11 @@
                 </td>
                 <td :data-tutorial-target="isTutorialCreate && index === 0 ? 'document-product' : undefined">
                   <input v-if="isPurchaseOrder" v-model="item.goodsName" :readonly="ui.lockRequestedItems" class="purchase-cell-input" :ref="element => setProductInputRef(index, element)" type="text" autocomplete="off" aria-label="商品" :placeholder="purchaseProductPlaceholder(item)" @focus="activatePurchaseCell(item, 'product'); ui.showProductDropdown(index)" @blur="activePurchaseCell = ''; ui.hideProductDropdown(index)" @input="ui.onProductInput(index); dismissHint(`item-product-${index}`)" @keydown.escape.prevent="ui.closeProductDropdown?.()" />
-                  <select v-else-if="isPurchase" v-model="item.productId" class="purchase-cell-select" :ref="element => setProductInputRef(index, element)" :aria-label="isMaterial ? '物料' : '商品'" @focus="activatePurchaseCell(item, 'product')" @blur="activePurchaseCell = ''" @change="ui.onProductChange(item); dismissHint(`item-product-${index}`)">
+                  <select v-else-if="isPurchase" :value="item.productId" class="purchase-cell-select" :ref="element => setProductInputRef(index, element)" :aria-label="isMaterial ? '物料' : '商品'" @focus="activatePurchaseCell(item, 'product')" @blur="activePurchaseCell = ''" @change="handleProductSelectChange(item, $event, `item-product-${index}`)">
                     <option value="">{{ purchaseCellPlaceholder(item, 'product', ui.form.storeId ? `请选择${isMaterial ? '物料' : '商品'}` : '请先选择门店') }}</option>
                     <option v-if="item.productId && !ui.products.some(product => String(product.id) === String(item.productId))" :value="item.productId">{{ item.goodsName }}</option>
                     <option v-for="product in ui.productsForItem(item)" :key="product.id" :value="String(product.id)">{{ product.code ? `${product.code} · ` : '' }}{{ product.name }}</option>
+                    <option class="create-select-option" :value="CREATE_PRODUCT_OPTION">+新增商品</option>
                   </select>
                   <input v-else v-model="item.goodsName" :ref="element => setProductInputRef(index, element)" type="text" aria-label="商品" autocomplete="off" @focus="ui.showProductDropdown(index)" @blur="ui.hideProductDropdown(index)" @input="ui.onProductInput(index)" />
                 </td>
@@ -331,20 +332,23 @@
     <Teleport to="body">
       <div v-if="(isSalesDocument || isPurchaseOrder) && ui.activeProductRow && !ui.readOnly" :ref="ui.setProductDropdownRef" class="document-dropdown product-dropdown" :style="ui.productDropdownStyle" @pointerdown.stop @mousedown.prevent>
         <div class="product-option dropdown-heading"><span>编号</span><span>名称</span><span>规格</span><span>单位</span><span>库存</span><span>备注</span></div>
-        <button v-for="product in ui.activeProductRow.filteredProducts" :key="product.id" type="button" class="product-option" @click="ui.selectProduct(ui.focusedRow, product)"><span>{{ product.code || '-' }}</span><span>{{ product.name }}</span><span>{{ product.specification || '-' }}</span><span>{{ ui.getUnitName(product.unitId) || product.unit || '-' }}</span><span>{{ money(ui.getProductStock(product, ui.activeProductRow)) }}</span><span :title="product.notes || product.remark">{{ product.notes || product.remark || '-' }}</span></button>
-        <div v-if="!ui.activeProductRow.filteredProducts.length" class="dropdown-empty">暂无匹配商品</div>
+        <div class="product-dropdown-results">
+          <button v-for="product in ui.activeProductRow.filteredProducts" :key="product.id" type="button" class="product-option" @click="ui.selectProduct(ui.focusedRow, product)"><span>{{ product.code || '-' }}</span><span>{{ product.name }}</span><span>{{ product.specification || '-' }}</span><span>{{ ui.getUnitName(product.unitId) || product.unit || '-' }}</span><span>{{ money(ui.getProductStock(product, ui.activeProductRow)) }}</span><span :title="product.notes || product.remark">{{ product.notes || product.remark || '-' }}</span></button>
+          <div v-if="!ui.activeProductRow.filteredProducts.length" class="dropdown-empty">暂无匹配商品</div>
+        </div>
+        <button type="button" class="dropdown-create-option" @click="openProductManagement(ui.activeProductRow)">+新增商品</button>
       </div>
       <div v-if="isSalesDocument && ui.customerDropdownOpen && !ui.readOnly" :ref="ui.setCustomerDropdownRef" class="document-dropdown customer-dropdown" :style="ui.customerDropdownStyle" @pointerdown.stop @mousedown.prevent>
         <button v-for="customer in ui.paginatedCustomers" :key="customer.id" type="button" class="customer-option" @click="handleCustomerSelection(customer)"><strong>{{ customer.customerName || customer.name }}</strong><span>{{ customer.contactPerson || '-' }}</span><span>{{ customer.phone || '-' }}</span></button>
         <div v-if="!ui.paginatedCustomers.length" class="dropdown-empty">暂无匹配客户</div>
         <div v-if="ui.customerTotalPages > 1" class="dropdown-pagination"><button type="button" aria-label="上一页客户" :disabled="ui.customerPage <= 1" @click="ui.changeCustomerPage(ui.customerPage - 1)">&lsaquo;</button><span>{{ ui.customerPage }} / {{ ui.customerTotalPages }}</span><button type="button" aria-label="下一页客户" :disabled="ui.customerPage >= ui.customerTotalPages" @click="ui.changeCustomerPage(ui.customerPage + 1)">&rsaquo;</button></div>
-        <button type="button" class="party-create-option" @click="openPartyManagement('admin-customers', 'customers')">+新增客户</button>
+        <button type="button" class="dropdown-create-option" @click="openPartyManagement('admin-customers', 'customers')">+新增客户</button>
       </div>
       <div v-if="isPurchaseOrder && ui.supplierDropdownOpen && !ui.readOnly" :ref="ui.setSupplierDropdownRef" class="document-dropdown customer-dropdown" :style="ui.supplierDropdownStyle" @pointerdown.stop @mousedown.prevent>
         <button v-for="supplier in ui.paginatedSuppliers" :key="supplier.id" type="button" class="customer-option" @click="handleSupplierSelection(supplier)"><strong>{{ supplier.supplierName || supplier.name }}</strong><span>{{ supplier.contactPerson || '-' }}</span><span>{{ supplier.phone || '-' }}</span></button>
         <div v-if="!ui.paginatedSuppliers.length" class="dropdown-empty">暂无匹配供应商</div>
         <div v-if="ui.supplierTotalPages > 1" class="dropdown-pagination"><button type="button" aria-label="上一页供应商" :disabled="ui.supplierPage <= 1" @click="ui.changeSupplierPage(ui.supplierPage - 1)">&lsaquo;</button><span>{{ ui.supplierPage }} / {{ ui.supplierTotalPages }}</span><button type="button" aria-label="下一页供应商" :disabled="ui.supplierPage >= ui.supplierTotalPages" @click="ui.changeSupplierPage(ui.supplierPage + 1)">&rsaquo;</button></div>
-        <button type="button" class="party-create-option" @click="openPartyManagement('admin-purchase-suppliers', 'suppliers')">+新增供应商</button>
+        <button type="button" class="dropdown-create-option" @click="openPartyManagement('admin-purchase-suppliers', 'suppliers')">+新增供应商</button>
       </div>
       <div v-if="ui.validationHint?.key" :ref="ui.setValidationHintRef" class="validation-hint" :class="ui.validationHintPlacement" :style="ui.validationHintStyle" role="alert"><TriangleAlert :size="18" aria-hidden="true" /><span><template v-for="(part, index) in validationMessageParts" :key="index"><strong v-if="part.important">{{ part.text }}</strong><template v-else>{{ part.text }}</template></template></span></div>
       <div v-if="ui.notice?.visible" class="page-notice" :class="{ error: ui.notice.type === 'error', 'purchase-order-notice': isPurchaseOrder || isPurchaseReturn }" :role="ui.notice.type === 'error' ? 'alert' : 'status'"><template v-if="isPurchaseOrder || isPurchaseReturn"><CircleAlert v-if="ui.notice.type === 'error'" :size="19" aria-hidden="true" /><CircleCheck v-else :size="19" aria-hidden="true" /></template>{{ ui.notice.message }}</div>
@@ -379,6 +383,7 @@ const props = defineProps({
 const emit = defineEmits(['close'])
 const router = useRouter()
 const ui = useBusinessDocument(props)
+const CREATE_PRODUCT_OPTION = '__create_product__'
 const isSale = computed(() => props.documentType === 'sale')
 const isReturn = computed(() => props.documentType === 'sale-return')
 const isPurchase = computed(() => props.documentType === 'purchase')
@@ -484,6 +489,27 @@ const handleItemWarehouseChange = (item, event, hintKey) => {
   }
   item.warehouseId = event.target.value
   ui.onItemWarehouseChange?.(item)
+  dismissHint(hintKey)
+}
+const openProductManagement = item => {
+  let productType = 'finished-product'
+  if (isReturn.value) productType = ui.productType
+  else if (isPurchase.value) productType = item.productType || ui.inboundType
+  else if (isPurchaseOrder.value) productType = item.productType || 'raw-material'
+
+  if (ui.activeProductRow === item) item.showDropdown = false
+  const routeName = productType === 'raw-material' ? 'admin-inventory-materials' : 'admin-inventory'
+  void router.push({ name: routeName })
+}
+const handleProductSelectChange = (item, event, hintKey) => {
+  const select = event.currentTarget
+  if (select.value === CREATE_PRODUCT_OPTION) {
+    select.value = String(item.productId ?? '')
+    openProductManagement(item)
+    return
+  }
+  item.productId = select.value
+  ui.onProductChange(item)
   dismissHint(hintKey)
 }
 const handleCustomerSelection = customer => {
@@ -626,14 +652,17 @@ button:disabled { cursor: default; opacity: .5; }
 .document-footer > span { margin-right: auto; color: #65727e; }
 fieldset:disabled .save-button, fieldset:disabled .btn-icon, fieldset:disabled .btn-danger { visibility: hidden; }
 .document-dropdown { position: fixed; z-index: 3200; overflow: auto; max-width: calc(100vw - 24px); border: 1px solid #cdd9df; border-radius: 5px; background: #fff; box-shadow: 0 8px 25px #17212b24; color: #17212b; font-size: 12px; box-sizing: border-box; }
+.product-dropdown { display: flex; flex-direction: column; overflow: hidden; }
+.product-dropdown-results { min-height: 0; overflow-y: auto; }
+.product-dropdown > .dropdown-heading, .product-dropdown > .dropdown-create-option { flex: none; }
 .product-option { display: grid; grid-template-columns: 70px 1.6fr 1fr 50px 60px 1fr; align-items: center; width: 100%; min-height: 38px; padding: 7px 10px; border: 0; border-bottom: 1px solid #eef1f3; background: #fff; text-align: left; gap: 8px; cursor: pointer; font: inherit; }
 .product-option > span, .customer-option > span, .customer-option > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .product-option:hover, .customer-option:hover { background: #eaf7f2; }
-.dropdown-heading { position: sticky; top: 0; background: #f6f9fa; color: #6c7a85; font-weight: 600; cursor: default; }
+.dropdown-heading { background: #f6f9fa; color: #6c7a85; font-weight: 600; cursor: default; }
 .customer-option { display: grid; grid-template-columns: 1.2fr 1fr 1fr; width: 100%; min-height: 38px; padding: 8px 10px; gap: 8px; border: 0; border-bottom: 1px solid #eef1f3; background: #fff; text-align: left; cursor: pointer; font: inherit; }
-.create-select-option, .party-create-option { color: #08755e; }
-.party-create-option { display: block; width: 100%; min-height: 40px; padding: 8px 10px; border: 0; border-top: 1px solid #dce8e3; background: #f5faf8; text-align: left; cursor: pointer; font: inherit; font-weight: 600; }
-.party-create-option:hover { background: #eaf7f2; }
+.create-select-option, .dropdown-create-option { color: #08755e; }
+.dropdown-create-option { display: block; width: 100%; min-height: 40px; padding: 8px 10px; border: 0; border-top: 1px solid #dce8e3; background: #f5faf8; text-align: left; cursor: pointer; font: inherit; font-weight: 600; }
+.dropdown-create-option:hover { background: #eaf7f2; }
 .dropdown-empty { padding: 20px; color: #7b8892; text-align: center; }
 .dropdown-pagination { display: flex; justify-content: center; align-items: center; gap: 14px; padding: 7px; }
 .dropdown-pagination button { width: 28px; height: 28px; border: 1px solid #d4dde3; border-radius: 4px; background: #fff; cursor: pointer; }
