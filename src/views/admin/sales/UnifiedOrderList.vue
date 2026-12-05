@@ -1126,25 +1126,21 @@
                     <dt>订单日期</dt>
                     <dd>{{ formatDate(selectedOrder) }}</dd>
                   </div>
-                  <div>
-                    <dt>客户名称</dt>
-                    <dd>{{ selectedOrder.order_client || '-' }}</dd>
-                  </div>
-                  <div>
-                    <dt>收货人</dt>
-                    <dd>{{ getContactPerson(selectedOrder) }}</dd>
-                  </div>
-                  <div>
-                    <dt>联系电话</dt>
-                    <dd>{{ getContactPhone(selectedOrder) }}</dd>
-                  </div>
-                  <div v-if="selectedOrder.project_name">
-                    <dt>工程项目</dt>
-                    <dd>{{ selectedOrder.project_name }}</dd>
-                  </div>
-                  <div>
-                    <dt>收货地址</dt>
-                    <dd>{{ getContactAddress(selectedOrder) }}</dd>
+                  <div v-for="field in orderDetailContactFields" :key="field.label">
+                    <dt>{{ field.label }}</dt>
+                    <dd>
+                      <button
+                        v-if="field.copyable"
+                        class="detail-field-copy"
+                        type="button"
+                        :title="field.maxLength ? `双击复制前 ${field.maxLength} 个字符` : '双击复制'"
+                        @click.stop="copyOrderDetailValue($event, field.maxLength)"
+                        @dblclick.stop="copyOrderDetailValue($event, field.maxLength)"
+                      >
+                        {{ field.value }}
+                      </button>
+                      <template v-else>{{ field.value }}</template>
+                    </dd>
                   </div>
                   <div v-if="isOrderAudited(selectedOrder)">
                     <dt>审核人</dt>
@@ -1211,7 +1207,17 @@
                       <tr v-for="(item, index) in selectedOrder.order_goods" :key="index">
                         <td>{{ index + 1 }}</td>
                         <td>
-                          <strong>{{ getGoodsItemName(item) }}</strong>
+                          <strong>
+                            <button
+                              class="detail-field-copy"
+                              type="button"
+                              title="双击复制商品名称"
+                              @click.stop="copyOrderDetailValue"
+                              @dblclick.stop="copyOrderDetailValue"
+                            >
+                              {{ getGoodsItemName(item) }}
+                            </button>
+                          </strong>
                         </td>
                         <td>{{ item.spec || '-' }}</td>
                         <td>{{ item.unit || '-' }}</td>
@@ -1231,7 +1237,17 @@
                       <tr class="detail-total-row">
                         <td colspan="4" class="detail-total-label">合计</td>
                         <td class="number-column numeric">{{ calculateTotalPackages(selectedOrder) }}</td>
-                        <td class="number-column numeric">{{ calculateTotalQuantity(selectedOrder) }}</td>
+                        <td class="number-column numeric">
+                          <button
+                            class="detail-field-copy"
+                            type="button"
+                            title="双击复制合计数量"
+                            @click.stop="copyOrderDetailValue"
+                            @dblclick.stop="copyOrderDetailValue"
+                          >
+                            {{ calculateTotalQuantity(selectedOrder) }}
+                          </button>
+                        </td>
                         <td></td>
                         <td class="money-column item-amount">¥{{ calculateSubtotal(selectedOrder) }}</td>
                         <td></td>
@@ -2397,6 +2413,26 @@ const getContactAddress = (order) => {
   return order.contact_address || order.receiver_address || '-'
 }
 
+const orderDetailContactFields = computed(() => {
+  const order = selectedOrder.value
+  if (!order) return []
+
+  const fields = [
+    { label: '客户名称', value: order.order_client || '-' },
+    { label: '收货人', value: getContactPerson(order) },
+    { label: '联系电话', value: getContactPhone(order) }
+  ]
+  if (order.project_name) {
+    fields.push({ label: '工程项目', value: order.project_name, copyable: false })
+  }
+  fields.push({ label: '收货地址', value: getContactAddress(order), maxLength: 6 })
+
+  return fields.map(field => ({
+    ...field,
+    copyable: field.copyable !== false && !['', '-'].includes(String(field.value).trim())
+  }))
+})
+
 // 手机号可点击拨打；占位符或带分机等非常规号码不生成链接
 const getMobilePhoneHref = (order) => {
   const phone = String(getContactPhone(order)).replace(/[\s-]/g, '')
@@ -3243,6 +3279,26 @@ const copyTextWithExecCommand = text => {
     window.scrollTo(window.scrollX, previousScrollY)
   }
   return copied
+}
+
+const copyOrderDetailValue = async (event, maxLength) => {
+  // 点击由键盘或辅助技术触发时，detail 为 0。
+  if (event.type === 'click' && event.detail !== 0) return
+
+  const text = event.currentTarget.textContent.trim()
+  if (!text || text === '-') return
+
+  const copiedText = maxLength ? Array.from(text).slice(0, maxLength).join('') : text
+  try {
+    await navigator.clipboard.writeText(copiedText)
+    showCopyMessage('复制成功')
+  } catch {
+    if (copyTextWithExecCommand(copiedText)) {
+      showCopyMessage('复制成功')
+    } else {
+      showCopyMessage('复制失败，请手动复制', 'error')
+    }
+  }
 }
 
 // 复制字段配置异步读取，剪贴板写入必须在点击事件同步阶段发起，以兼容 iOS Safari。
@@ -6175,6 +6231,32 @@ textarea.mobile-order-inline-input {
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.detail-field-copy {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+  cursor: copy;
+  touch-action: manipulation;
+}
+
+.detail-field-copy:hover {
+  color: #08745a;
+}
+
+.detail-field-copy:focus-visible {
+  outline: 1px solid #08745a;
+  outline-offset: -1px;
 }
 
 .summary-strip {
