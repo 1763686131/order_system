@@ -44,6 +44,7 @@
               class="modal-close-button"
               title="关闭"
               aria-label="关闭弹窗"
+              :disabled="receiptBusy"
               @mousedown.stop
               @click="closeShippedActionModal"
             >
@@ -328,23 +329,30 @@
                 <div
                   id="receiptContent"
                   class="receipt-uploader"
+                  :class="{ 'is-drag-over': receiptDragOver }"
+                  :style="{ '--receipt-rotation': receiptRotation + 'deg' }"
                   @dragenter.prevent="handleDragEnter"
-                  @dragover.prevent="handleDragOver"
-                  @dragleave.prevent="handleDragLeave"
+                  @dragover.prevent="handleDragEnter"
+                  @dragleave.prevent="receiptDragOver = false"
                   @drop.prevent="handleDrop"
                 >
                   <input
+                    v-if="currentMode === 'receipt'"
                     id="receiptImageInput"
+                    ref="receiptInput"
                     type="file"
                     accept="image/*"
                     class="visually-hidden"
+                    :disabled="receiptBusy"
                     @change="previewReceiptImage"
                   />
 
                   <button
+                    v-if="currentMode === 'receipt' && !receiptPreviewSrc"
                     id="receiptUploadPrompt"
                     type="button"
                     class="receipt-upload-prompt"
+                    :disabled="receiptBusy"
                     @click="triggerFileInput"
                   >
                     <span class="upload-icon" aria-hidden="true">
@@ -358,19 +366,34 @@
                   </button>
 
                   <img
+                    v-if="receiptPreviewSrc"
+                    :key="receiptPreviewSrc"
                     id="receiptImagePreview"
-                    src=""
+                    ref="receiptPreviewImageRef"
+                    :src="receiptPreviewSrc"
                     class="receipt-image-preview"
+                    :class="{ 'is-quarter-turn': receiptRotation % 180 !== 0 }"
                     alt="回单图片预览"
+                    decoding="async"
+                    @load="receiptPreviewStatus = 'loaded'"
+                    @error="handleReceiptPreviewError"
                     @click="openLargeImagePreview"
                   />
+                  <p v-if="receiptPreviewStatus === 'loading'" class="receipt-preview-status" role="status">
+                    图片加载中…
+                  </p>
+                  <p v-else-if="receiptPreviewStatus === 'error'" class="receipt-preview-status" role="status">
+                    回单图片加载失败
+                  </p>
 
                   <button
+                    v-if="selectedReceiptFile && receiptPreviewStatus === 'loaded'"
                     id="receiptRotateBtn"
                     type="button"
                     class="receipt-rotate-button"
                     title="顺时针旋转图片"
                     aria-label="顺时针旋转图片"
+                    :disabled="receiptBusy"
                     @click.stop="rotateReceiptImage"
                   >
                     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -387,6 +410,7 @@
             <button
               type="button"
               class="button button-secondary"
+              :disabled="receiptBusy"
               @click="closeShippedActionModal"
             >
               关闭
@@ -424,6 +448,7 @@
                 id="btnReceiptDelete"
                 type="button"
                 class="button button-secondary"
+                :disabled="receiptBusy || !receiptPreviewSrc"
                 @click="clearReceiptImage"
               >
                 清除图片
@@ -433,24 +458,27 @@
                 id="btnReceiptUpload"
                 type="button"
                 class="button button-primary"
+                :disabled="receiptBusy || !selectedReceiptFile || receiptPreviewStatus !== 'loaded'"
                 @click="submitReceiptImage"
               >
-                确认上传
+                {{ receiptUploading ? receiptUploadLabel : '确认上传' }}
               </button>
               <button
                 v-if="canDeleteReceipt"
                 id="btnRealDeleteReceipt"
                 type="button"
                 class="button button-danger"
+                :disabled="receiptBusy"
                 @click="deleteRealReceiptImage"
               >
-                删除凭证
+                {{ receiptDeleting ? '删除中…' : '删除凭证' }}
               </button>
               <button
                 v-if="currentMode === 'view_receipt'"
                 id="btnDownloadReceipt"
                 type="button"
                 class="button button-primary"
+                :disabled="receiptBusy || !receiptOriginalUrl"
                 @click="downloadReceiptImage"
               >
                 下载凭证
@@ -479,7 +507,10 @@
       </button>
       <img
         :src="largePreviewSrc"
+        :class="{ 'is-quarter-turn': receiptRotation % 180 !== 0 }"
+        :style="{ transform: 'rotate(' + receiptRotation + 'deg)' }"
         alt="回单图片大图预览"
+        decoding="async"
         @click.stop
       />
     </div>
@@ -516,7 +547,7 @@
 </template>
 
 <script setup>
-import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useUserStore } from '@/stores/user'
 import { useOrderStore } from '@/stores/order'
 import request from '@/api/request'
@@ -525,7 +556,7 @@ import CustomModal from '@/components/CustomModal.vue'
 const userStore = useUserStore()
 const orderStore = useOrderStore()
 
-const emit = defineEmits(['refresh'])
+const emit = defineEmits(['refresh', 'receipt-changed'])
 
 const visible = ref(false)
 const targetOrderId = ref(null)
@@ -710,10 +741,21 @@ const totalCost = computed(() => {
 })
 
 // 回单相关
+const receiptInput = ref(null)
+const receiptPreviewImageRef = ref(null)
+const receiptOriginalUrl = ref('')
+const receiptPreviewSrc = ref('')
+const receiptPreviewStatus = ref('')
+const selectedReceiptFile = ref(null)
+const receiptDragOver = ref(false)
+const receiptUploading = ref(false)
+const receiptDeleting = ref(false)
+const receiptRotation = ref(0)
+const receiptUploadLabel = ref('')
+const receiptBusy = computed(() => receiptUploading.value || receiptDeleting.value)
 const showLargePreview = ref(false)
 const largePreviewSrc = ref('')
-const originalReceiptImg = new Image()
-let currentReceiptRotation = 0
+let originalReceiptBlobUrl = ''
 
 // 全局变量，用于存储当前所有订单（照搬原生）
 let allOrdersLocal = []
@@ -767,20 +809,17 @@ const fetchCarrierTags = async () => {
 
 // 清除回单图片
 const clearReceiptImage = () => {
-  const input = document.getElementById('receiptImageInput')
-  const preview = document.getElementById('receiptImagePreview')
-  const prompt = document.getElementById('receiptUploadPrompt')
-  const rotateBtn = document.getElementById('receiptRotateBtn')
+  if (receiptInput.value) receiptInput.value.value = ''
+  if (originalReceiptBlobUrl) URL.revokeObjectURL(originalReceiptBlobUrl)
 
-  if (input) input.value = ''
-  if (preview) {
-    preview.src = ''
-    preview.style.display = 'none'
-  }
-  if (prompt) prompt.style.display = 'flex'
-  if (rotateBtn) rotateBtn.style.display = 'none'
-
-  currentReceiptRotation = 0
+  originalReceiptBlobUrl = ''
+  receiptRotation.value = 0
+  selectedReceiptFile.value = null
+  receiptPreviewSrc.value = ''
+  receiptPreviewStatus.value = ''
+  receiptDragOver.value = false
+  showLargePreview.value = false
+  largePreviewSrc.value = ''
 }
 
 const loadOrderLogistics = (order) => {
@@ -814,32 +853,32 @@ const loadOrderLogistics = (order) => {
   })
 }
 
-const renderReceiptImage = (order) => {
-  const preview = document.getElementById('receiptImagePreview')
-  const prompt = document.getElementById('receiptUploadPrompt')
-  const rotateBtn = document.getElementById('receiptRotateBtn')
-
-  if (!order?.receipt_img_url) {
-    clearReceiptImage()
-    return
-  }
-
-  if (preview) {
-    preview.src = order.receipt_img_url
-    preview.style.display = 'block'
-  }
-  if (prompt) prompt.style.display = 'none'
-  if (rotateBtn) rotateBtn.style.display = 'none'
-}
-
 // 打开弹窗
-const open = (orderId, mode) => {
+const open = (orderId, mode, selectedOrder) => {
+  if (receiptBusy.value) return
+  clearReceiptImage()
+  receiptOriginalUrl.value = ''
   targetOrderId.value = orderId
   currentMode.value = mode
   deleteConfirmVisible.value = false
 
   allOrdersLocal = orderStore.allOrders
-  const order = allOrdersLocal.find(o => String(o.id) === String(orderId))
+  const order = selectedOrder ?? allOrdersLocal.find(o => String(o.id) === String(orderId))
+
+  if (isReceiptMode.value) {
+    const viewing = mode === 'view_receipt'
+    modalTitle.value = viewing ? '回单凭证详情' : '回单凭证管理'
+    modalSubtitle.value = viewing
+      ? '查看、下载或删除该订单的回单凭证'
+      : '上传或替换该订单的发货回单图片'
+    receiptOriginalUrl.value = String(order?.receipt_img_url || '').trim()
+    receiptPreviewSrc.value = receiptOriginalUrl.value
+    if (receiptPreviewSrc.value) receiptPreviewStatus.value = 'loading'
+
+    loadModalPosition()
+    visible.value = true
+    return
+  }
 
   carrierName.value = ''
   logisticsNo.value = ''
@@ -879,12 +918,6 @@ const open = (orderId, mode) => {
       ? '补充承运、单号与费用信息'
       : '更新该订单已有的物流与费用信息'
     logisticsSubmitText.value = isEntryMode ? '录入完成' : '修改完成'
-  } else if (mode === 'receipt') {
-    modalTitle.value = '回单凭证管理'
-    modalSubtitle.value = '上传或替换该订单的发货回单图片'
-  } else if (mode === 'view_receipt') {
-    modalTitle.value = '回单凭证详情'
-    modalSubtitle.value = '查看、下载或删除该订单的回单凭证'
   }
 
   if (['audit', 'entry', 'edit'].includes(mode)) {
@@ -895,17 +928,15 @@ const open = (orderId, mode) => {
   loadModalPosition()
   updateModalViewportHeight()
   visible.value = true
-
-  if (['receipt', 'view_receipt'].includes(mode)) {
-    nextTick(() => renderReceiptImage(order))
-  }
 }
 
 // 关闭弹窗
 const closeShippedActionModal = () => {
+  if (receiptBusy.value) return
   visible.value = false
   deleteConfirmVisible.value = false
   clearReceiptImage()
+  receiptOriginalUrl.value = ''
 }
 
 // 1. 撤销出库：已出库订单按流程退回已完成，不直接回到未完成
@@ -1106,228 +1137,159 @@ const submitEditShipOrder = async () => {
   }
 }
 
-// 触发文件选择
 const triggerFileInput = () => {
-  const input = document.getElementById('receiptImageInput')
-  if (input) input.click()
+  if (!receiptBusy.value) receiptInput.value?.click()
 }
 
-// 拖拽上传处理
-const handleDragEnter = (event) => {
-  const receiptContent = document.getElementById('receiptContent')
-  if (receiptContent) {
-    receiptContent.style.background = '#e9f8f3'
-    receiptContent.style.border = '2px dashed #0f9f78'
-  }
+const handleDragEnter = () => {
+  if (currentMode.value === 'receipt' && !receiptBusy.value) receiptDragOver.value = true
 }
 
-const handleDragOver = (event) => {
-  const receiptContent = document.getElementById('receiptContent')
-  if (receiptContent) {
-    receiptContent.style.background = '#e9f8f3'
-    receiptContent.style.border = '2px dashed #0f9f78'
+const selectReceiptFile = (file) => {
+  if (currentMode.value !== 'receipt' || receiptBusy.value || !file) return
+  if (!file.type.startsWith('image/')) {
+    showMessage('请选择有效的图片文件（如 JPG、PNG）', 'error')
+    return
   }
-}
 
-const handleDragLeave = (event) => {
-  const receiptContent = document.getElementById('receiptContent')
-  if (receiptContent) {
-    receiptContent.style.background = '#ffffff'
-    receiptContent.style.border = '1px dashed #a9e5d2'
-  }
+  clearReceiptImage()
+  selectedReceiptFile.value = file
+  originalReceiptBlobUrl = URL.createObjectURL(file)
+  receiptPreviewSrc.value = originalReceiptBlobUrl
+  receiptPreviewStatus.value = 'loading'
 }
 
 const handleDrop = (event) => {
-  const receiptContent = document.getElementById('receiptContent')
-  if (receiptContent) {
-    receiptContent.style.background = '#ffffff'
-    receiptContent.style.border = '1px dashed #a9e5d2'
-  }
+  receiptDragOver.value = false
+  selectReceiptFile(event.dataTransfer.files[0])
+}
 
-  const file = event.dataTransfer.files[0]
-  if (file && file.type.startsWith('image/')) {
-    const reader = new FileReader()
-    reader.onload = function(e) {
-      document.getElementById('receiptUploadPrompt').style.display = 'none'
-      const preview = document.getElementById('receiptImagePreview')
+const previewReceiptImage = (event) => selectReceiptFile(event.target.files[0])
 
-      currentReceiptRotation = 0
-
-      originalReceiptImg.onload = function() {
-        preview.src = e.target.result
-        preview.style.display = 'block'
-
-        const rotateBtn = document.getElementById('receiptRotateBtn')
-        if (rotateBtn) rotateBtn.style.display = 'flex'
-      }
-      originalReceiptImg.src = e.target.result
-    }
-    reader.readAsDataURL(file)
-  } else if (file) {
-    showMessage('请选择有效的图片文件（如 JPG、PNG）', 'error')
+const handleReceiptPreviewError = () => {
+  if (selectedReceiptFile.value) {
+    clearReceiptImage()
+    showMessage('图片加载失败，请重新选择', 'error')
+  } else {
+    receiptPreviewStatus.value = 'error'
   }
 }
 
-// 3. 回单图片选择与本地预览
-const previewReceiptImage = (event) => {
-  const file = event.target.files[0]
-  if (file) {
-    const reader = new FileReader()
-    reader.onload = function(e) {
-      document.getElementById('receiptUploadPrompt').style.display = 'none'
-      const preview = document.getElementById('receiptImagePreview')
-
-      currentReceiptRotation = 0
-
-      originalReceiptImg.onload = function() {
-        preview.src = e.target.result
-        preview.style.display = 'block'
-
-        const rotateBtn = document.getElementById('receiptRotateBtn')
-        if (rotateBtn) rotateBtn.style.display = 'flex'
-      }
-      originalReceiptImg.src = e.target.result
-    }
-    reader.readAsDataURL(file)
-  }
+const rotateReceiptImage = () => {
+  if (!receiptBusy.value) receiptRotation.value = (receiptRotation.value + 90) % 360
 }
 
-// 上传图片
+const prepareReceiptFile = async (file) => {
+  const rotation = receiptRotation.value
+  if (!rotation) return file
+
+  const image = receiptPreviewImageRef.value
+  if (!image?.naturalWidth || !image.naturalHeight) throw new Error('图片尚未加载完成')
+  const canvas = document.createElement('canvas')
+  const quarterTurn = rotation % 180 !== 0
+  canvas.width = quarterTurn ? image.naturalHeight : image.naturalWidth
+  canvas.height = quarterTurn ? image.naturalWidth : image.naturalHeight
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('无法旋转图片')
+
+  context.translate(canvas.width / 2, canvas.height / 2)
+  context.rotate(rotation * Math.PI / 180)
+  context.drawImage(image, -image.naturalWidth / 2, -image.naturalHeight / 2)
+
+  const isJpeg = file.type === 'image/jpeg'
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, isJpeg ? 'image/jpeg' : 'image/png', 0.95))
+  if (!blob) throw new Error('无法保存旋转后的图片')
+  return new File([blob], `receipt.${isJpeg ? 'jpg' : 'png'}`, { type: blob.type })
+}
+
+const applyReceiptChange = (orderId, imageUrl) => {
+  const order = orderStore.allOrders.find(item => String(item.id) === String(orderId))
+  if (order) order.receipt_img_url = imageUrl
+  emit('receipt-changed', { orderId, imageUrl })
+}
+
 const submitReceiptImage = async () => {
-  const id = targetOrderId.value
-  const preview = document.getElementById('receiptImagePreview')
+  const file = selectedReceiptFile.value
+  if (!file || receiptBusy.value || receiptPreviewStatus.value !== 'loaded') return
 
-  if (!preview || !preview.src || preview.style.display === 'none') {
-    showMessage('请先选择一张回单图片', 'error')
-    return
-  }
-
-  function dataURItoFile(dataURI, filename) {
-    const arr = dataURI.split(',')
-    const mime = arr[0].match(/:(.*?);/)[1]
-    const bstr = atob(arr[1])
-    let n = bstr.length
-    const u8arr = new Uint8Array(n)
-    while (n--) {
-      u8arr[n] = bstr.charCodeAt(n)
-    }
-    return new File([u8arr], filename, { type: mime })
-  }
-
-  let fileToUpload
+  const orderId = targetOrderId.value
+  let saved = false
+  receiptUploading.value = true
+  receiptUploadLabel.value = receiptRotation.value ? '正在处理图片…' : '上传中…'
   try {
-    fileToUpload = dataURItoFile(preview.src, `receipt_${Date.now()}.jpg`)
-  } catch (error) {
-    showMessage('图片解析失败，请重新选择图片', 'error')
-    return
-  }
-
-  const formData = new FormData()
-  formData.append('receipt_image', fileToUpload)
-
-  try {
-    const response = await fetch(`/api/orders/${id}/upload_receipt`, {
+    const formData = new FormData()
+    formData.append('receipt_image', await prepareReceiptFile(file))
+    receiptUploadLabel.value = '上传中…'
+    const response = await request({
+      url: `/orders/${orderId}/upload_receipt`,
       method: 'POST',
-      body: formData
+      data: formData,
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 120000,
+      onUploadProgress: ({ loaded, total }) => {
+        if (!total) return
+        receiptUploadLabel.value = loaded >= total
+          ? '正在保存…'
+          : `上传中 ${Math.floor(loaded / total * 100)}%`
+      }
     })
 
-    if (response.ok) {
-      showMessage('图片上传成功！', 'success')
-      closeShippedActionModal()
-      emit('refresh')
-    } else {
-      showMessage('上传失败，请检查网络或后端接口', 'error')
-    }
-  } catch (e) {
-    console.error('上传错误:', e)
-    showMessage('网络通信异常！', 'error')
+    if (!response.success || !response.image_url) throw new Error(response.message || '上传失败')
+    applyReceiptChange(orderId, response.image_url)
+    saved = true
+    showMessage('回单上传成功', 'success')
+  } catch (error) {
+    showMessage(error.response?.data?.message || error.message || '上传失败', 'error')
+  } finally {
+    receiptUploading.value = false
+    if (saved) closeShippedActionModal()
   }
 }
 
-// 删除按钮
 const deleteRealReceiptImage = () => {
-  deleteConfirmVisible.value = true
+  if (!receiptBusy.value) deleteConfirmVisible.value = true
 }
 
 const confirmDeleteReceiptImage = async () => {
-  const id = targetOrderId.value
+  if (receiptBusy.value) return
 
+  const orderId = targetOrderId.value
+  let deleted = false
+  receiptDeleting.value = true
   try {
-    const res = await request({
-      url: `/orders/${id}/receipt`,
-      method: 'DELETE'
-    })
-    if (res.success) {
-      showMessage('回单图片已彻底删除！', 'success')
-      closeShippedActionModal()
-      emit('refresh')
-    } else {
-      showMessage(res.message || '删除失败', 'error')
-    }
-  } catch (e) {
-    console.error(e)
-    showMessage('网络错误，删除失败', 'error')
+    const response = await request({ url: `/orders/${orderId}/receipt`, method: 'DELETE' })
+    if (!response.success) throw new Error(response.message || '删除失败')
+
+    applyReceiptChange(orderId, '')
+    deleted = true
+    showMessage('回单图片已彻底删除', 'success')
+  } catch (error) {
+    showMessage(error.response?.data?.message || error.message || '删除失败', 'error')
+  } finally {
+    receiptDeleting.value = false
+    if (deleted) closeShippedActionModal()
   }
 }
 
-// 下载按钮
 const downloadReceiptImage = () => {
-  const preview = document.getElementById('receiptImagePreview')
-  if (!preview || !preview.src) {
-    showMessage('当前没有可下载的回单图片', 'error')
-    return
-  }
-  const a = document.createElement('a')
-  a.href = preview.src
-  a.download = `发货回单_${Date.now()}.jpg`
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
+  if (!receiptOriginalUrl.value) return
+  const link = document.createElement('a')
+  link.href = receiptOriginalUrl.value
+  link.download = ''
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
 }
 
-// 旋转图片
-const rotateReceiptImage = (e) => {
-  if (e) {
-    e.stopPropagation()
-    e.preventDefault()
-  }
-
-  currentReceiptRotation = (currentReceiptRotation + 90) % 360
-
-  const canvas = document.createElement('canvas')
-  const ctx = canvas.getContext('2d')
-  const img = originalReceiptImg
-
-  if (currentReceiptRotation === 90 || currentReceiptRotation === 270) {
-    canvas.width = img.height
-    canvas.height = img.width
-  } else {
-    canvas.width = img.width
-    canvas.height = img.height
-  }
-
-  ctx.translate(canvas.width / 2, canvas.height / 2)
-  ctx.rotate((currentReceiptRotation * Math.PI) / 180)
-  ctx.drawImage(img, -img.width / 2, -img.height / 2)
-
-  const preview = document.getElementById('receiptImagePreview')
-  if (preview) {
-    preview.src = canvas.toDataURL('image/jpeg', 0.95)
-  }
-}
-
-// 打开大图预览
 const openLargeImagePreview = () => {
-  const preview = document.getElementById('receiptImagePreview')
-  if (preview && preview.src) {
-    largePreviewSrc.value = preview.src
-    showLargePreview.value = true
-  }
+  if (receiptPreviewStatus.value !== 'loaded') return
+  largePreviewSrc.value = receiptPreviewSrc.value
+  showLargePreview.value = true
 }
 
-// 关闭大图预览
 const closeLargePreview = () => {
   showLargePreview.value = false
+  largePreviewSrc.value = ''
 }
 
 // 暴露方法
@@ -1347,6 +1309,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  clearReceiptImage()
   window.removeEventListener('open-shipped-action-modal', handleEditEvent)
   window.removeEventListener('resize', updateModalViewportHeight)
   document.removeEventListener('mousemove', handleMouseMove)
@@ -2118,12 +2081,28 @@ onUnmounted(() => {
   position: relative;
   width: 100%;
   height: 280px;
+  container-type: size;
   overflow: hidden;
   background: #fff;
   border: 1px dashed var(--accent-border);
   border-radius: 7px;
   box-sizing: border-box;
   transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.receipt-uploader.is-drag-over {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.receipt-preview-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: var(--text-secondary);
+  pointer-events: none;
 }
 
 .receipt-upload-prompt {
@@ -2177,13 +2156,20 @@ onUnmounted(() => {
 
 .receipt-image-preview {
   position: absolute;
-  inset: 0;
-  display: none;
+  top: 50%;
+  left: 50%;
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
   background: #f8fafc;
   cursor: zoom-in;
+  transform: translate(-50%, -50%) rotate(var(--receipt-rotation));
+}
+
+.receipt-image-preview.is-quarter-turn {
+  width: 100cqh;
+  height: 100cqw;
 }
 
 .receipt-rotate-button {
@@ -2191,7 +2177,7 @@ onUnmounted(() => {
   top: 50%;
   left: 50%;
   z-index: 2;
-  display: none;
+  display: flex;
   width: 52px;
   height: 52px;
   align-items: center;
@@ -2329,6 +2315,11 @@ select:focus-visible {
   max-height: 92%;
   object-fit: contain;
   cursor: default;
+}
+
+.large-preview img.is-quarter-turn {
+  max-width: 90vh;
+  max-height: 90vw;
 }
 
 .large-preview-close {

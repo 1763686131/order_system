@@ -420,7 +420,11 @@
 
     <!-- 弹窗组件 -->
     <AdminTutorialManual ref="tutorialManualRef" />
-    <ShippedOrderActionModal ref="shippedActionModal" @refresh="handleRefresh" />
+    <ShippedOrderActionModal
+      ref="shippedActionModal"
+      @refresh="handleRefresh"
+      @receipt-changed="activeContentRef?.updateOrderReceipt?.($event)"
+    />
     <StockInOrderModal ref="stockRecordModal" @saved="handleStockRecordSaved" />
     <LogisticsCopySettingsDialog
       v-if="canOpenLogisticsCopySettings"
@@ -713,9 +717,9 @@ onMounted(() => {
   }
   syncSidebarWithViewport(sidebarMediaQueryList)
 
-  window.triggerShippedActionModal = (orderId, action) => {
+  window.triggerShippedActionModal = (orderId, action, order) => {
     if (shippedActionModal.value) {
-      shippedActionModal.value.open(orderId, action)
+      shippedActionModal.value.open(orderId, action, order)
     }
   }
 

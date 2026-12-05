@@ -1,10 +1,10 @@
 """
 订单管理 API 路由
 """
-from flask import Blueprint, request, jsonify, Response, stream_with_context
-from utils.db_helper import read_orders, write_orders, read_customers, read_carrier_tags, write_carrier_tags
+from flask import Blueprint, current_app, request, jsonify, Response, stream_with_context
+from utils.db_helper import read_orders, serialize_order, write_orders, read_customers, read_carrier_tags, write_carrier_tags
 from utils.db import get_db
-from utils.access_scope import filter_records_by_scope
+from utils.access_scope import can_access_scope, filter_records_by_scope
 from utils.auth import (
     admin_permission_granted,
     current_identity,
@@ -27,6 +27,7 @@ import os
 import uuid
 import json
 import threading
+from pathlib import Path
 from queue import Queue, Empty
 
 orders_bp = Blueprint('orders', __name__, url_prefix='/api/orders')
@@ -94,10 +95,11 @@ def broadcast_order_event(action, order=None, order_id=None):
 
 def sanitize_filename(name):
     """文件名清理函数"""
-    forbidden = ['<', '>', ':', '"', '/', '\\', '|', '?', '*']
+    forbidden = ['<', '>', ':', '"', '/', '\\', '|', '?', '*', '#', '%']
+    name = str(name or '未填写')
     for ch in forbidden:
         name = name.replace(ch, '_')
-    return name[:50]
+    return name[:24]
 
 
 def money(value):
@@ -1412,98 +1414,118 @@ def edit_order_content(order_id):
         broadcast_order_event('updated', order=changed_order)
     return jsonify({"success": True})
 
+def _find_receipt_order(order_id):
+    with get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT id, type, store_id, receipt_img_url, order_client, receiver_name
+            FROM orders WHERE id = ?
+            """,
+            (order_id,),
+        ).fetchone()
+    if row is None or not can_access_scope(get_current_user(), 'store', order_store_id(dict(row))):
+        return None
+    return row
+
+
+def _save_receipt_url(order, image_url):
+    with orders_lock:
+        with get_db() as conn:
+            updated = conn.execute(
+                """
+                UPDATE orders SET receipt_img_url = ?
+                WHERE id = ? AND receipt_img_url IS ? AND store_id IS ? AND type IS ?
+                """,
+                (image_url, order['id'], order['receipt_img_url'], order['store_id'], order['type']),
+            )
+            if updated.rowcount != 1:
+                return False
+            saved = conn.execute('SELECT * FROM orders WHERE id = ?', (order['id'],)).fetchone()
+            event_order = serialize_order(saved)
+
+        broadcast_order_event('updated', order=event_order)
+        return True
+
+
+def _receipt_file_path(image_url):
+    if not image_url or not image_url.startswith('/uploads/'):
+        return None
+    root = Path(BASE_UPLOAD_DIR).resolve()
+    path = root / image_url.removeprefix('/uploads/')
+    try:
+        resolved = path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return path if resolved != root and resolved.is_relative_to(root) else None
+
+
+def _remove_receipt_file(path):
+    if path is not None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            current_app.logger.warning('Could not remove a replaced receipt file', exc_info=True)
+
+
 @orders_bp.route('/<int:order_id>/upload_receipt', methods=['POST'])
 @require_permission('touch.receipt.upload')
 def upload_receipt(order_id):
-    """上传订单回单"""
+    """保存原图并更新当前订单的回单地址。"""
     file = request.files.get('receipt_image')
     if not file:
-        return jsonify({"success": False, "message": "没有找到图片文件"}), 400
+        return jsonify({'success': False, 'message': '没有找到图片文件'}), 400
 
-    orders_data = read_orders()
-    orders_list = orders_data.get('orders', [])
-    order = next((o for o in orders_list if o.get('id') == order_id), None)
+    order = _find_receipt_order(order_id)
+    if order is None:
+        return jsonify({'success': False, 'message': '找不到该订单信息'}), 404
 
-    if not order:
-        return jsonify({"success": False, "message": "找不到该订单信息"}), 404
+    # 浏览器现在直接提交原文件。沿用安全的图片后缀，避免按可执行内容类型提供回单。
+    extension = Path(file.filename).suffix.lower()
+    if extension not in {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif', '.heic', '.heif', '.tif', '.tiff', '.ico'}:
+        extension = '.jpg'
 
-    # 🌟 ======= 新增核心：旧物理文件自动粉碎机 ======= 🌟
-    old_img_url = order.get('receipt_img_url')
-    if old_img_url and str(old_img_url).strip() != "":
-        # 数据库里的路径长这样：/uploads/2026-07/xxx.jpg
-        # 我们需要把它映射到后端的实际物理路径：/app/uploads/2026-07/xxx.jpg
-        if old_img_url.startswith('/uploads/'):
-            # 剥离前缀，拼接绝对路径
-            relative_path = old_img_url.replace('/uploads/', '', 1)
-            old_file_path = os.path.join(BASE_UPLOAD_DIR, relative_path)
+    client_name = sanitize_filename(order['order_client'])
+    receiver_name = sanitize_filename(order['receiver_name'])
+    date_str = datetime.now().date().isoformat()
+    short_code = uuid.uuid4().hex[:12]
+    filename = f"{client_name}订单_{receiver_name}_{date_str}_{short_code}{extension}"
+    image_url = f"/uploads/{date_str[:7]}/{filename}"
+    path = _receipt_file_path(image_url)
+    if path is None:
+        return jsonify({'success': False, 'message': '回单存储路径不可用'}), 500
 
-            # 检查硬盘上是否存在这个文件，如果有，果断删除！
-            if os.path.exists(old_file_path):
-                try:
-                    os.remove(old_file_path)
-                    print(f"✅ 成功粉碎废弃旧回单: {old_file_path}")
-                except Exception as e:
-                    print(f"⚠️ 删除旧回单失败，可能已被占用或手动删除: {e}")
-    # 🌟 ================================================== 🌟
+    saved = False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        file.save(path)
+        saved = _save_receipt_url(order, image_url)
+    finally:
+        if not saved:
+            _remove_receipt_file(path)
 
-    client_name = sanitize_filename(order.get('order_client', '未知客户'))
-    receiver_name = sanitize_filename(order.get('receiver_name', '未知收货人'))
+    if not saved:
+        return jsonify({'success': False, 'message': '订单或回单已发生变化，请刷新后重试'}), 409
 
-    now = datetime.now()
-    month_folder = now.strftime("%Y-%m")
-    date_str = now.strftime("%Y-%m-%d")
-
-    target_dir = os.path.join(BASE_UPLOAD_DIR, month_folder)
-    os.makedirs(target_dir, exist_ok=True)
-
-    short_code = uuid.uuid4().hex[:4].upper()
-    file_ext = os.path.splitext(file.filename)[1] or '.jpg'
-
-    safe_filename = f"{client_name}订单_{receiver_name}_{date_str}_{short_code}{file_ext}"
-    save_path = os.path.join(target_dir, safe_filename)
-    file.save(save_path)
-
-    db_image_url = f"/uploads/{month_folder}/{safe_filename}"
-
-    order['receipt_img_url'] = db_image_url
-    write_orders(orders_data)
-    broadcast_order_event('updated', order=order)
-
+    _remove_receipt_file(_receipt_file_path(order['receipt_img_url']))
     return jsonify({
-        "success": True,
-        "message": "新图片上传并保存成功，旧图片已清理",
-        "image_url": db_image_url
+        'success': True,
+        'message': '回单上传成功',
+        'image_url': image_url,
     })
+
 
 @orders_bp.route('/<int:order_id>/receipt', methods=['DELETE'])
 @require_permission('touch.receipt.delete')
 def delete_order_receipt(order_id):
-    """删除订单回单"""
-    orders_data = read_orders()
-    orders_list = orders_data.get('orders', [])
-    order = next((o for o in orders_list if o.get('id') == order_id), None)
+    order = _find_receipt_order(order_id)
+    if order is None:
+        return jsonify({'success': False, 'message': '找不到该订单'}), 404
+    if not _save_receipt_url(order, ''):
+        return jsonify({'success': False, 'message': '订单或回单已发生变化，请刷新后重试'}), 409
 
-    if not order:
-        return jsonify({"success": False, "message": "找不到该订单"}), 404
+    _remove_receipt_file(_receipt_file_path(order['receipt_img_url']))
+    return jsonify({'success': True, 'message': '回单图片已彻底删除'})
 
-    old_img_url = order.get('receipt_img_url')
-    if old_img_url and str(old_img_url).strip() != "":
-        if old_img_url.startswith('/uploads/'):
-            relative_path = old_img_url.replace('/uploads/', '', 1)
-            old_file_path = os.path.join(BASE_UPLOAD_DIR, relative_path)
-            if os.path.exists(old_file_path):
-                try:
-                    os.remove(old_file_path)
-                    print(f"🗑️ 已彻底粉碎物理回单文件: {old_file_path}")
-                except Exception as e:
-                    print(f"⚠️ 删除物理文件失败: {e}")
-
-    # 清空数据库中的回单路径值
-    order['receipt_img_url'] = ""
-    write_orders(orders_data)
-    broadcast_order_event('updated', order=order)
-
-    return jsonify({"success": True, "message": "回单图片已彻底删除"})
 
 # ==========================================
 # 运营商标签接口

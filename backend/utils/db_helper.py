@@ -552,84 +552,79 @@ def write_products(products_data):
 # 订单相关
 # ==========================================
 
+def serialize_order(row):
+    order = dict(row)
+
+    # 解析 JSON 字段。物流服务兼容旧数组、新字符串两种存储格式。
+    for field in ['logistics_service', 'order_goods', 'freight_costs']:
+        raw_value = order.get(field)
+        if not raw_value:
+            order[field] = []
+            continue
+        try:
+            order[field] = json.loads(raw_value)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            order[field] = raw_value
+
+    # 字段名转换（数据库用下划线，前端用驼峰）
+    return {
+        'id': order['id'],
+        'title': order['title'],
+        'status': order['status'],
+        'type': order['type'],
+        'date': order['date'],
+        'completed_date': order['completed_date'],
+        'completed_by': order.get('completed_by') or '',
+        'shipped_date': order['shipped_date'],
+        'shipping_method': order['shipping_method'],
+        'shipping_custom': order['shipping_custom'],
+        'logistics_no': order['logistics_no'],
+        'audit_state': order['audit_state'],
+        'audit_by': order.get('audit_by') or '',
+        'audit_date': order.get('audit_date') or '',
+        'store_id': order['store_id'],
+        'order_client': order['order_client'],
+        'receiver_name': order['receiver_name'],
+        'receiver_phone': order['receiver_phone'],
+        'receiver_address': order['receiver_address'],
+        'goods_name': order['goods_name'],
+        'goods_weight': order['goods_weight'],
+        'goods_quantity': order['goods_quantity'],
+        'goods_packaging': order['goods_packaging'],
+        'logistics_service': order['logistics_service'],
+        'remark': order['remark'],
+        'customer_id': order['customer_id'],
+        'warehouse_id': order['warehouse_id'],
+        'order_number': order['order_number'],
+        'contact_person': order['contact_person'],
+        'contact_phone': order['contact_phone'],
+        'contact_address': order['contact_address'],
+        'project_name': order['project_name'],
+        'sales_person': order['sales_person'],
+        'creator': order['creator'],
+        'settlement_account': order['settlement_account'],
+        'total_packages': order.get('total_packages', 0),
+        'order_goods': order['order_goods'],
+        'subtotal_amount': order['subtotal_amount'],
+        'tax_amount': order['tax_amount'],
+        'total_amount': order['total_amount'],
+        'discount_amount': order['discount_amount'],
+        'other_fees': order['other_fees'],
+        'should_receive': order['should_receive'],
+        'current_payment': order['current_payment'],
+        'balance_applied': order.get('balance_applied', 0),
+        'current_debt': order['current_debt'],
+        'customer_receivable': order['customer_receivable'],
+        'receipt_img_url': order['receipt_img_url'],
+        'freight_costs': order['freight_costs']
+    }
+
+
 def read_orders():
     """读取订单数据（兼容 JSON 格式）"""
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute('SELECT * FROM orders ORDER BY id DESC')
-        rows = cursor.fetchall()
-
-        orders = []
-        for row in rows:
-            order = dict(row)
-
-            # 解析 JSON 字段。物流服务兼容旧数组、新字符串两种存储格式。
-            for field in ['logistics_service', 'order_goods', 'freight_costs']:
-                raw_value = order.get(field)
-                if not raw_value:
-                    order[field] = []
-                    continue
-                try:
-                    order[field] = json.loads(raw_value)
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    order[field] = raw_value
-
-            # 字段名转换（数据库用下划线，前端用驼峰）
-            order_converted = {
-                'id': order['id'],
-                'title': order['title'],
-                'status': order['status'],
-                'type': order['type'],
-                'date': order['date'],
-                'completed_date': order['completed_date'],
-                'completed_by': order.get('completed_by') or '',
-                'shipped_date': order['shipped_date'],
-                'shipping_method': order['shipping_method'],
-                'shipping_custom': order['shipping_custom'],
-                'logistics_no': order['logistics_no'],
-                'audit_state': order['audit_state'],
-                'audit_by': order.get('audit_by') or '',
-                'audit_date': order.get('audit_date') or '',
-                'store_id': order['store_id'],
-                'order_client': order['order_client'],
-                'receiver_name': order['receiver_name'],
-                'receiver_phone': order['receiver_phone'],
-                'receiver_address': order['receiver_address'],
-                'goods_name': order['goods_name'],
-                'goods_weight': order['goods_weight'],
-                'goods_quantity': order['goods_quantity'],
-                'goods_packaging': order['goods_packaging'],
-                'logistics_service': order['logistics_service'],
-                'remark': order['remark'],
-                'customer_id': order['customer_id'],
-                'warehouse_id': order['warehouse_id'],
-                'order_number': order['order_number'],
-                'contact_person': order['contact_person'],
-                'contact_phone': order['contact_phone'],
-                'contact_address': order['contact_address'],
-                'project_name': order['project_name'],
-                'sales_person': order['sales_person'],
-                'creator': order['creator'],
-                'settlement_account': order['settlement_account'],
-                'total_packages': order.get('total_packages', 0),
-                'order_goods': order['order_goods'],
-                'subtotal_amount': order['subtotal_amount'],
-                'tax_amount': order['tax_amount'],
-                'total_amount': order['total_amount'],
-                'discount_amount': order['discount_amount'],
-                'other_fees': order['other_fees'],
-                'should_receive': order['should_receive'],
-                'current_payment': order['current_payment'],
-                'balance_applied': order.get('balance_applied', 0),
-                'current_debt': order['current_debt'],
-                'customer_receivable': order['customer_receivable'],
-                'receipt_img_url': order['receipt_img_url'],
-                'freight_costs': order['freight_costs']
-            }
-
-            orders.append(order_converted)
-
-        return {'orders': orders}
+        rows = conn.execute('SELECT * FROM orders ORDER BY id DESC').fetchall()
+        return {'orders': [serialize_order(row) for row in rows]}
 
 
 def write_orders(orders_data):
@@ -645,7 +640,7 @@ def write_orders(orders_data):
                 exists = cursor.fetchone()
 
                 if exists:
-                    # 更新订单
+                    # 回单地址由回单接口独立更新，避免旧订单快照覆盖它。
                     cursor.execute('''
                     UPDATE orders SET
                         title = ?, status = ?, type = ?, date = ?, completed_date = ?,
@@ -660,7 +655,7 @@ def write_orders(orders_data):
                         settlement_account = ?, order_goods = ?, subtotal_amount = ?,
                         tax_amount = ?, total_amount = ?, discount_amount = ?,
                         other_fees = ?, should_receive = ?, current_payment = ?,
-                        current_debt = ?, customer_receivable = ?, receipt_img_url = ?,
+                        current_debt = ?, customer_receivable = ?,
                         freight_costs = ?
                     WHERE id = ?
                     ''', (
@@ -709,7 +704,6 @@ def write_orders(orders_data):
                         order.get('current_payment'),
                         order.get('current_debt'),
                         order.get('customer_receivable'),
-                        order.get('receipt_img_url', ''),
                         json.dumps(order.get('freight_costs', [])),
                         order['id']
                     ))

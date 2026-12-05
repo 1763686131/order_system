@@ -454,17 +454,6 @@ body { background-color: #EDF5FC; font-family: -apple-system, BlinkMacSystemFont
     align-items: center !important;
 }
 
-/* 3. 为图片加上绝对定位和物理约束，不管传多大的图都绝不撑爆弹窗 */
-#receiptContent img {
-    position: absolute !important;
-    top: 0 !important;
-    left: 0 !important;
-    width: 100% !important;
-    height: 100% !important;
-    object-fit: contain !important;
-}
-
-
 /* 4. 彻底镇压 JS 导致的加号区域左上角错位，将其绝对锚定在正中心 */
 #receiptUploadPrompt {
     position: absolute !important;

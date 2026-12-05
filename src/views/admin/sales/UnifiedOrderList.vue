@@ -1701,6 +1701,7 @@ const setHeaderActions = inject('setHeaderActions', null)
 // 订单数据
 const orders = ref([])
 const loading = ref(false)
+let receiptChangesDuringLoad = null
 const stores = ref([])
 const products = ref([]) // 商品列表，用于反查商品名称
 const warehouses = ref([])
@@ -2088,6 +2089,8 @@ const columnCount = computed(() => orderedColumns.value.length)
 
 // 获取订单数据
 const fetchOrdersData = async () => {
+  const receiptChanges = new Map()
+  receiptChangesDuringLoad = receiptChanges
   loading.value = true
   try {
     // 并行加载订单、门店、商品和仓库数据
@@ -2106,6 +2109,7 @@ const fetchOrdersData = async () => {
         method: 'GET'
       })
     ])
+    if (receiptChangesDuringLoad !== receiptChanges) return
 
     // 只显示当前账号有权访问且状态为 active 的门店
     stores.value = filterAccessibleOptions(
@@ -2133,6 +2137,12 @@ const fetchOrdersData = async () => {
         'store',
         getOrderStoreId
       )
+      if (receiptChanges.size) {
+        for (const order of scopedOrders) {
+          const id = String(order.id)
+          if (receiptChanges.has(id)) order.receipt_img_url = receiptChanges.get(id)
+        }
+      }
       // 更新 orderStore 的所有订单数据
       orderStore.setOrders(scopedOrders)
 
@@ -2150,11 +2160,16 @@ const fetchOrdersData = async () => {
       orders.value = []
     }
   } catch (error) {
-    console.error('获取订单失败:', error)
-    orders.value = []
+    if (receiptChangesDuringLoad === receiptChanges) {
+      console.error('获取订单失败:', error)
+      orders.value = []
+    }
   } finally {
-    loading.value = false
-    await openNotificationOrderFromRoute()
+    if (receiptChangesDuringLoad === receiptChanges) {
+      receiptChangesDuringLoad = null
+      loading.value = false
+      await openNotificationOrderFromRoute()
+    }
   }
 }
 
@@ -3298,21 +3313,18 @@ const handleCopyOrderInfo = async (order, bindingTarget = 'logistics-info') => {
   }
 }
 
-const handleUploadReceipt = (order) => {
-  console.log('上传回单', order)
+const handleReceiptClick = (order) => {
+  if (hasReceipt(order)) window.triggerShippedActionModal(order.id, 'view_receipt', order)
 }
 
-const handleReceiptClick = (order) => {
-  // 只有已上传回单才能查看
-  if (!hasReceipt(order)) {
-    return
+const updateOrderReceipt = ({ orderId, imageUrl }) => {
+  const id = String(orderId)
+  receiptChangesDuringLoad?.set(id, imageUrl)
+  const order = orders.value.find(item => String(item.id) === id)
+  if (order) order.receipt_img_url = imageUrl
+  if (selectedOrder.value && String(selectedOrder.value.id) === id) {
+    selectedOrder.value.receipt_img_url = imageUrl
   }
-
-  // 更新 orderStore 数据，确保弹窗可以获取到订单信息
-  orderStore.allOrders = orders.value
-
-  // 已上传回单 - 查看回单
-  window.triggerShippedActionModal(order.id, 'view_receipt')
 }
 
 const handleShippingClick = (order) => {
@@ -3474,15 +3486,8 @@ const handleShippingTagClick = (order) => {
     handleShippingClick(order)
     return
   }
-  orderStore.allOrders = orders.value
   closeDetailModal()
-  window.triggerShippedActionModal(order.id, 'receipt')
-}
-
-const handleLogisticsClick = (order) => {
-  orderStore.allOrders = orders.value
-  closeDetailModal()
-  window.triggerShippedActionModal(order.id, 'receipt')
+  window.triggerShippedActionModal(order.id, 'receipt', order)
 }
 
 // 复制单号
@@ -3985,7 +3990,8 @@ const changePageSize = (size) => {
 // 供顶栏「⋮」菜单调用：手机上导出按钮被收起后，从这里触发
 defineExpose({
   canExport: computed(() => props.mode !== 'finance' || canExportSalesOrders.value),
-  exportOrders: handleExport
+  exportOrders: handleExport,
+  updateOrderReceipt
 })
 </script>
 
