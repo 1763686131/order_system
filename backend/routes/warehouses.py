@@ -4,9 +4,33 @@
 from flask import Blueprint, request, jsonify
 from datetime import datetime
 import sqlite3
-from utils.db_helper import read_warehouses, write_warehouses
+from utils.db_helper import (
+    read_warehouse_category_product_counts,
+    read_warehouses,
+    write_warehouses,
+)
 
 warehouses_bp = Blueprint('warehouses', __name__, url_prefix='/api/warehouses')
+
+
+def _category_with_product_count(warehouse_id, category, product_counts):
+    count = product_counts[(str(warehouse_id), str(category.get('id')))]
+    return {**category, 'productCount': count}
+
+
+def _warehouse_with_product_counts(warehouse, product_counts):
+    categories = warehouse.get('categories')
+    if not isinstance(categories, list):
+        return warehouse
+    return {
+        **warehouse,
+        'categories': [
+            _category_with_product_count(warehouse['id'], category, product_counts)
+            if isinstance(category, dict) else category
+            for category in categories
+        ],
+    }
+
 
 @warehouses_bp.route('', methods=['GET'])
 def get_warehouses():
@@ -19,7 +43,10 @@ def get_warehouses():
         if store_id:
             warehouses = [w for w in warehouses if w.get('storeId') == int(store_id)]
 
-        return jsonify(warehouses)
+        product_counts = read_warehouse_category_product_counts()
+        return jsonify([
+            _warehouse_with_product_counts(warehouse, product_counts) for warehouse in warehouses
+        ])
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -33,7 +60,8 @@ def get_warehouse(warehouse_id):
         if not warehouse:
             return jsonify({'error': '仓库不存在'}), 404
 
-        return jsonify(warehouse)
+        product_counts = read_warehouse_category_product_counts()
+        return jsonify(_warehouse_with_product_counts(warehouse, product_counts))
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -108,8 +136,9 @@ def update_warehouse(warehouse_id):
 
         warehouse['updated_at'] = datetime.now().strftime('%Y-%m-%d')
 
+        response = _warehouse_with_product_counts(warehouse, read_warehouse_category_product_counts())
         write_warehouses(warehouses)
-        return jsonify(warehouse)
+        return jsonify(response)
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -167,8 +196,11 @@ def create_category(warehouse_id):
         warehouse['categories'] = categories
         warehouse['updated_at'] = datetime.now().strftime('%Y-%m-%d')
 
+        response = _category_with_product_count(
+            warehouse_id, new_category, read_warehouse_category_product_counts()
+        )
         write_warehouses(warehouses)
-        return jsonify(new_category), 201
+        return jsonify(response), 201
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -194,8 +226,11 @@ def update_category(warehouse_id, category_id):
 
         warehouse['updated_at'] = datetime.now().strftime('%Y-%m-%d')
 
+        response = _category_with_product_count(
+            warehouse_id, category, read_warehouse_category_product_counts()
+        )
         write_warehouses(warehouses)
-        return jsonify(category)
+        return jsonify(response)
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 

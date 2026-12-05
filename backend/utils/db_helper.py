@@ -3,6 +3,7 @@ SQLite 数据库操作辅助函数（替代原 db_helper.py）
 """
 import sqlite3
 import json
+from collections import Counter
 from contextlib import contextmanager
 from threading import Lock
 from utils.db import get_db
@@ -130,6 +131,36 @@ def read_warehouses():
                 warehouse['categories'] = []
             warehouses.append(warehouse)
         return warehouses
+
+
+def read_warehouse_category_product_counts():
+    """按仓库和分类统计关联的成品与原材料档案。"""
+    counts = Counter()
+    with get_db() as conn:
+        products = conn.execute("""
+            SELECT warehouse_id, category, warehouse_categories FROM products
+            UNION ALL
+            SELECT warehouse_id, category, warehouse_categories FROM raw_material_products
+        """)
+        for warehouse_id, category_id, assignments_json in products:
+            assignments = set()
+            if warehouse_id is not None and category_id is not None:
+                assignments.add((str(warehouse_id), str(category_id)))
+
+            try:
+                additional = json.loads(assignments_json or '{}')
+            except (TypeError, ValueError):
+                additional = None
+            if isinstance(additional, dict):
+                for assigned_warehouse, categories in additional.items():
+                    if isinstance(categories, list):
+                        assignments.update(
+                            (assigned_warehouse, str(category)) for category in categories
+                            if category is not None
+                        )
+
+            counts.update(assignments)
+    return counts
 
 
 def write_warehouses(warehouses_list):

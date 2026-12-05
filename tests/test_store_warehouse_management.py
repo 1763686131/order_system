@@ -42,7 +42,13 @@ class StoreWarehouseManagementTests(unittest.TestCase):
                 );
                 CREATE TABLE products (
                     id INTEGER PRIMARY KEY,
-                    warehouse_id INTEGER REFERENCES warehouses(id)
+                    warehouse_id INTEGER REFERENCES warehouses(id),
+                    category INTEGER,
+                    warehouse_categories TEXT
+                );
+                CREATE TABLE raw_material_products (
+                    id INTEGER PRIMARY KEY, warehouse_id INTEGER,
+                    category INTEGER, warehouse_categories TEXT
                 );
                 CREATE TABLE supplier_payments (
                     id INTEGER PRIMARY KEY, store_id INTEGER REFERENCES stores(id)
@@ -58,7 +64,7 @@ class StoreWarehouseManagementTests(unittest.TestCase):
                      '2026-01-02', '');
                 INSERT INTO orders VALUES (1, 1, 1);
                 INSERT INTO customers VALUES (1, 1);
-                INSERT INTO products VALUES (1, 1);
+                INSERT INTO products (id, warehouse_id) VALUES (1, 1);
             """)
 
         for target in ("utils.db_helper.get_db", "routes.stores.get_db"):

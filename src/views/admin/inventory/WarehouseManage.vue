@@ -215,7 +215,7 @@
                         class="category-count"
                         :class="{ 'is-empty': category.productCount === 0 }"
                       >
-                        {{ category.productCount > 0 ? `${category.productCount} 件商品` : '空闲' }}
+                        {{ category.productCount }} 件商品
                       </span>
                     </div>
 
@@ -763,12 +763,10 @@ const confirmEditCategory = async (warehouse, category) => {
 const requestDeleteWarehouse = (warehouse) => {
   if (busy.value) return
   const { categories } = warehouse
-  const productTotal = categories.every((category) => typeof category.productCount === 'number')
-    ? categories.reduce((sum, category) => sum + category.productCount, 0)
-    : undefined
+  const linkedCategoryCount = categories.filter((category) => category.productCount > 0).length
   let warning = ''
-  if (productTotal > 0) {
-    warning = `注意：该仓库下包含 ${categories.length} 个分类，当前关联约 ${productTotal} 件商品，请确认后再删除。`
+  if (linkedCategoryCount > 0) {
+    warning = `该仓库有 ${categories.length} 个分类，其中 ${linkedCategoryCount} 个已关联商品。请确认后再删除。`
   } else if (categories.length) {
     warning = `该仓库下包含 ${categories.length} 个分类，删除后将一并移除。`
   }

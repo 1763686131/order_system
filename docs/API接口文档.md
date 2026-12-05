@@ -809,6 +809,8 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
 - **Method**: `GET`
 - **Query参数**: `storeId` (可选) - 按门店ID筛选
 
+分类的 `productCount` 统计关联的成品和原材料档案数，包括商品在库存设置中添加的分类关联。同一档案在同一仓库分类只计一次，空分类为 `0`。
+
 **响应示例**:
 ```json
 [
@@ -826,7 +828,8 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
         "id": 101,
         "name": "胶类",
         "code": "CAT101",
-        "created_at": "2026-08-30"
+        "created_at": "2026-08-30",
+        "productCount": 12
       }
     ]
   }
@@ -918,7 +921,8 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
   "id": 101,
   "name": "胶类",
   "code": "CAT101",
-  "created_at": "2026-08-30"
+  "created_at": "2026-08-30",
+  "productCount": 0
 }
 ```
 
