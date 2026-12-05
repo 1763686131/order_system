@@ -1315,7 +1315,7 @@ const logout = async () => {
   --nav-line: rgba(148, 163, 184, 0.22);
   --nav-brand: #0f9f78;
 
-  width: 232px;
+  width: 180px;
   flex-shrink: 0;
   background: var(--nav-bg);
   color: var(--nav-text-strong);
@@ -1329,7 +1329,7 @@ const logout = async () => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 22px 20px 18px;
+  padding: 22px 16px 18px;
   white-space: nowrap;
 }
 
@@ -1420,17 +1420,15 @@ const logout = async () => {
   font-size: 13.5px;
   font-weight: 500;
   border-radius: 8px;
-  display: flex;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 16px;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   position: relative;
   margin-bottom: 4px;
   white-space: nowrap;
+  text-align: left;
   user-select: none;
-}
-
-.nav-item.has-children {
-  justify-content: space-between;
 }
 
 .nav-icon {
@@ -1443,7 +1441,8 @@ const logout = async () => {
 }
 
 .nav-label {
-  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .nav-arrow {
@@ -1559,6 +1558,7 @@ const logout = async () => {
   align-items: center;
   gap: 9px;
   white-space: nowrap;
+  text-align: left;
   user-select: none;
 }
 
@@ -1644,6 +1644,7 @@ const logout = async () => {
 }
 
 .sidebar-rail .nav-item {
+  display: flex;
   justify-content: center;
   height: 36px;
   margin: 0;
@@ -2436,15 +2437,69 @@ const logout = async () => {
     top: 0;
     bottom: 0;
     z-index: 1000;
-    width: min(240px, 82vw);
+    width: min(224px, 80vw);
     transform: translateX(0);
     transition: transform 0.25s ease, box-shadow 0.25s ease;
   }
 
   .admin-container.sidebar-collapsed .sidebar {
-    width: min(240px, 82vw);
     transform: translateX(-100%);
     box-shadow: none;
+  }
+
+  .sidebar-header {
+    padding: 14px 16px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  }
+
+  .system-name {
+    font-size: 15px;
+  }
+
+  .sidebar-nav {
+    padding: 8px 10px;
+    overscroll-behavior: contain;
+  }
+
+  .nav-list {
+    display: grid;
+    gap: 2px;
+  }
+
+  .nav-item-group,
+  .nav-item {
+    margin: 0;
+  }
+
+  .nav-item {
+    height: 44px;
+    padding: 0 10px;
+    font-size: 14px;
+  }
+
+  .nav-item.has-children.active,
+  .nav-item.has-children.active:hover {
+    background: rgba(var(--accent-rgb), 0.16);
+    color: #9de8d2;
+  }
+
+  .nav-submenu {
+    margin-bottom: 0;
+    padding-bottom: 2px;
+  }
+
+  .nav-subitem {
+    height: 44px;
+    margin-bottom: 0;
+  }
+
+  .sidebar-footer {
+    padding: 8px 10px;
+  }
+
+  .sidebar-collapse-btn {
+    height: 44px;
+    font-size: 13px;
   }
 
   .sidebar-backdrop {
