@@ -102,53 +102,55 @@
       </div>
 
       <div class="topbar-actions">
-        <button
-          v-if="mode === 'finance' && canDeleteSalesOrders"
-          class="button button-delete"
-          :class="{ 'has-selection': selectedOrders.length > 0, 'mobile-selection-action': true }"
-          type="button"
-          :disabled="loading || selectedOrders.length === 0"
-          @click="handleBatchDelete"
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24">
-            <path d="M3 6h18"></path>
-            <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
-            <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path>
-            <path d="M10 11v6"></path>
-            <path d="M14 11v6"></path>
-          </svg>
-          批量删除（{{ selectedOrders.length }}）
-        </button>
+        <Teleport :to="pinnedOrderActions" :disabled="!searchPanelPinned">
+          <button
+            v-if="mode === 'finance' && canDeleteSalesOrders"
+            class="button button-delete"
+            :class="{ 'has-selection': selectedOrders.length > 0, 'mobile-selection-action': true }"
+            type="button"
+            :disabled="loading || selectedOrders.length === 0"
+            @click="handleBatchDelete"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M3 6h18"></path>
+              <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
+              <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path>
+              <path d="M10 11v6"></path>
+              <path d="M14 11v6"></path>
+            </svg>
+            批量删除（{{ selectedOrders.length }}）
+          </button>
 
-        <button
-          v-if="mode !== 'finance' || canExportSalesOrders"
-          class="button button-export mobile-overflow-action"
-          type="button"
-          title="导出Excel"
-          :disabled="loading"
-          @click="handleExport"
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-            <polyline points="7 10 12 15 17 10"></polyline>
-            <line x1="12" y1="15" x2="12" y2="3"></line>
-          </svg>
-          导出 Excel
-        </button>
+          <button
+            v-if="mode !== 'finance' || canExportSalesOrders"
+            class="button button-export mobile-overflow-action"
+            type="button"
+            title="导出Excel"
+            :disabled="loading"
+            @click="handleExport"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            导出 Excel
+          </button>
 
-        <button
-          v-if="mode === 'finance' && canCreateSalesOrders"
-          class="button button-primary create-button mobile-overflow-action"
-          type="button"
-          data-tutorial-target="sales-add"
-          @click="handleAdd"
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24">
-            <path d="M12 5v14"></path>
-            <path d="M5 12h14"></path>
-          </svg>
-          {{ addButtonText }}
-        </button>
+          <button
+            v-if="mode === 'finance' && canCreateSalesOrders"
+            class="button button-primary create-button mobile-overflow-action"
+            type="button"
+            data-tutorial-target="sales-add"
+            @click="handleAdd"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M12 5v14"></path>
+              <path d="M5 12h14"></path>
+            </svg>
+            {{ addButtonText }}
+          </button>
+        </Teleport>
       </div>
     </div>
 
@@ -225,7 +227,8 @@
         <div
           ref="searchPanelShell"
           class="search-panel-shell"
-          :style="searchPanelPlaceholderStyle"
+          :class="{ 'is-pinned': searchPanelPinned }"
+          :style="[searchPanelPlaceholderStyle, searchPanelPinned ? { width: pinnedSearchWidth } : null]"
         >
           <div ref="searchPanelContent" class="search-panel-content" :style="searchPanelContentStyle">
             <section
@@ -333,6 +336,7 @@
                   </button>
                 </div>
               </form>
+              <div v-show="searchPanelPinned" ref="pinnedOrderActions" class="pinned-order-actions"></div>
             </section>
           </div>
         </div>
@@ -348,6 +352,7 @@
               v-for="column in orderedColumns"
               :key="column.key"
               :data-column-key="column.key"
+              :data-column-fixed="column.fixed"
               :style="{ width: `${column.width}px` }"
             />
           </colgroup>
@@ -358,6 +363,7 @@
                 :key="column.key"
                 :class="column.headerClass"
                 :data-column-key="column.key"
+                :data-column-fixed="column.fixed"
                 :data-min-width="column.minWidth"
                 :data-resizable="column.resizable === false ? 'false' : undefined"
                 :aria-sort="column.key === 'date' ? (sortOrder === 'desc' ? 'descending' : 'ascending') : undefined"
@@ -516,45 +522,38 @@
                 <td v-else-if="column.key === 'remark'" class="remark-cell">
                   {{ order.remark && order.remark.length > 4 ? order.remark.substring(0, 4) + '...' : (order.remark || '-') }}
                 </td>
-                <td v-else-if="column.key === 'actions'" class="operation-column" @click.stop>
-                  <div class="row-actions">
+                <td v-else-if="column.key === 'actions'" class="table-action-column" @click.stop>
+                  <div class="table-row-actions">
                     <button
                       v-if="mode === 'finance' && canCreateSalesOrders && isNewOrder(order)"
+                      class="table-action-button"
                       type="button"
                       title="复制为新订单"
                       @click="handleCopySalesOrder(order)"
                     >
-                      <svg aria-hidden="true" viewBox="0 0 24 24">
-                        <rect x="8" y="8" width="12" height="12" rx="2"></rect>
-                        <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"></path>
-                      </svg>
+                      <Copy :size="15" aria-hidden="true" />
                     </button>
                     <button
                       v-if="mode === 'logistics'"
+                      class="table-action-button"
                       type="button"
                       title="物流信息"
                       @click="handleCopyOrderInfo(order)"
                     >
-                      <svg aria-hidden="true" viewBox="0 0 24 24">
-                        <rect x="8" y="8" width="12" height="12" rx="2"></rect>
-                        <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"></path>
-                      </svg>
+                      <Copy :size="15" aria-hidden="true" />
                     </button>
                     <button
                       v-if="canPrintSalesOrders"
+                      class="table-action-button"
                       type="button"
                       title="打印订单"
                       @click="handlePrintOrder(order)"
                     >
-                      <svg aria-hidden="true" viewBox="0 0 24 24">
-                        <path d="M6 9V2h12v7"></path>
-                        <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
-                        <path d="M6 14h12v8H6z"></path>
-                      </svg>
+                      <Printer :size="15" aria-hidden="true" />
                     </button>
                     <button
                       v-if="hasRowMenuActions(order)"
-                      class="row-menu-trigger"
+                      class="table-action-button row-menu-trigger"
                       type="button"
                       title="更多操作"
                       :aria-label="`订单 ${order.order_number || order.id} 更多操作`"
@@ -562,7 +561,7 @@
                       :aria-expanded="openActionMenuOrderId === order.id"
                       @click="toggleActionMenu(order, $event)"
                     >
-                      <span aria-hidden="true">⋮</span>
+                      <EllipsisVertical :size="15" aria-hidden="true" />
                     </button>
                   </div>
                 </td>
@@ -1646,7 +1645,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, inject, h, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, ChevronDown, Copy, FileText, Pencil, Plus, Printer, RotateCcw, Trash2, Triangle, X } from '@lucide/vue'
+import { Check, ChevronDown, Copy, EllipsisVertical, FileText, Pencil, Plus, Printer, RotateCcw, Trash2, Triangle, X } from '@lucide/vue'
 import request from '@/api/request'
 import { LOGISTICS_COPY_SETTINGS_CHANGED_EVENT, resolveLogisticsCopySettings } from '@/api/logisticsCopy'
 import { useOrderStore } from '@/stores/order'
@@ -1996,17 +1995,21 @@ const mobileSearchExpanded = ref(false)
 const mobileSelecting = ref(false)
 const searchPanelShell = ref(null)
 const searchPanelContent = ref(null)
+const pinnedOrderActions = ref(null)
+const pinnedSearchWidth = ref('')
 const {
   reset: resetSearchPanel,
+  pinned: searchPanelPinned,
   placeholderStyle: searchPanelPlaceholderStyle,
   contentStyle: searchPanelContentStyle
 } = useAdminStickyPanel(searchPanelShell, searchPanelContent, {
   id: 'order-search-panel',
   label: '订单筛选',
-  // 桌面筛选条始终留在表格工具栏内。
-  threshold: Infinity,
   // 手机端搜索面板默认隐藏，由顶栏下方的按钮展开
   mobileHeaderToggle: true,
+  onPin: () => {
+    pinnedSearchWidth.value = `${searchPanelShell.value.getBoundingClientRect().width}px`
+  },
   onExpand: () => {
     mobileSearchExpanded.value = true
   },
@@ -2101,7 +2104,7 @@ const tableColumns = computed(() => {
   }
   columns.push(
     { key: 'remark', label: '备注', width: 120 },
-    { key: 'actions', label: '操作', width: 136, headerClass: 'operation-column', resizable: false }
+    { key: 'actions', label: '操作', width: 112, headerClass: 'table-action-column', resizable: false, fixed: 'end' }
   )
   return columns
 })
@@ -4848,7 +4851,8 @@ svg {
 .records-table {
   width: 100%;
   min-width: 1300px;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   table-layout: fixed;
 }
 
@@ -4940,16 +4944,18 @@ svg {
 
 .record-row {
   cursor: pointer;
-  transition: background 0.15s ease;
-  background: var(--store-bg-color, #fff);
+  transition: background-color 0.15s ease;
+  background-color: var(--store-bg-color, #fff);
 }
 
 .record-row:hover {
-  background: rgba(var(--accent-rgb), 0.18) !important;
+  background-color: #d4eee7;
+  background-color: color-mix(in srgb, rgb(var(--accent-rgb)) 18%, var(--panel-bg));
 }
 
 .record-row.selected {
-  background: rgba(var(--accent-rgb), 0.12) !important;
+  background-color: #e2f3ef;
+  background-color: color-mix(in srgb, rgb(var(--accent-rgb)) 12%, var(--panel-bg));
 }
 
 .record-row td:first-child {
@@ -5019,7 +5025,21 @@ svg {
 .material-column { width: 150px; }
 .number-column { width: 100px; text-align: right !important; }
 .money-column { width: 120px; text-align: right !important; }
-.operation-column { width: 128px; text-align: center; }
+
+.records-table th.table-action-column,
+.records-table td.table-action-column {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.records-table td.table-action-column {
+  /* Match the row's animated color while covering the scrolling cells underneath. */
+  background-color: inherit;
+}
+
+.records-table .table-action-button:hover:not(:disabled):not([aria-expanded="true"]) {
+  background-color: transparent;
+}
 
 .numeric,
 .money-value {
@@ -5298,49 +5318,6 @@ svg {
 .freight-amount:hover {
   color: #0369a1;
   text-decoration: underline;
-}
-
-/* 行内操作按钮 */
-.row-actions {
-  display: flex;
-  justify-content: center;
-  gap: 4px;
-}
-
-.row-actions button {
-  display: inline-flex;
-  width: 28px;
-  height: 28px;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  color: #64748b;
-  background: #fff;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.row-actions button:hover:not(:disabled) {
-  color: var(--accent-dark);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-}
-
-.row-actions svg {
-  width: 14px;
-  height: 14px;
-}
-
-.row-actions .row-menu-trigger {
-  font-size: 20px;
-  line-height: 1;
-}
-
-.row-actions .row-menu-trigger[aria-expanded="true"] {
-  color: var(--accent-dark);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
 }
 
 /* ==================== 移动端订单卡片 ==================== */
@@ -7197,24 +7174,6 @@ textarea.mobile-order-inline-input {
     color: var(--accent-dark);
     background: var(--accent-soft);
   }
-
-  /* 行内图标操作去边框降噪，悬停行时清晰显现 */
-  .row-actions button {
-    border-color: transparent;
-    background: transparent;
-    opacity: 0.55;
-    transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease;
-  }
-
-  .record-row:hover .row-actions button,
-  .row-actions button:focus-visible,
-  .row-actions .row-menu-trigger[aria-expanded="true"] {
-    opacity: 1;
-  }
-
-  .row-actions button:hover:not(:disabled) {
-    border-color: transparent;
-  }
 }
 
 /* ==================== 移动端样式（完整保留原有交互体验） ==================== */
@@ -7721,29 +7680,38 @@ textarea.mobile-order-inline-input {
     background: #e6f7f1;
   }
 
-  /* 解除外层搜索卡片外壳与桌面 sticky 脱离，让它无缝融合进工具栏 */
+  /* 页首筛选条内联；下滑后保留占位，在顶栏下展开原筛选面板。 */
   .records-toolbar .search-panel-shell {
     flex: 0 1 auto;
     min-width: 0;
     max-width: 100%;
     margin-left: auto;
-    height: auto !important;
-    min-height: 0 !important;
   }
 
   .records-toolbar .search-panel-content {
-    position: static !important;
-    width: auto !important;
-    background: transparent !important;
+    position: static;
+    background: transparent;
     container-type: normal;
   }
 
-  .records-toolbar .search-panel {
+  .records-toolbar .search-panel-shell:not(.is-pinned) .search-panel {
     padding: 0;
     background: transparent;
     border: 0;
     border-radius: 0;
     box-shadow: none;
+  }
+
+  .search-panel-shell.is-pinned .search-panel {
+    padding: 12px;
+  }
+
+  .pinned-order-actions:not(:empty) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 10px;
   }
 
   .records-toolbar .search-grid,
@@ -7915,8 +7883,8 @@ textarea.mobile-order-inline-input {
   }
 
   .records-toolbar .search-panel-shell {
-    order: -1;
-    width: 100%;
+    /* The fixed filter must not add a flex gap and trigger scroll-to-collapse. */
+    position: absolute;
   }
 
   .search-icon-actions {
@@ -7932,3 +7900,5 @@ textarea.mobile-order-inline-input {
   }
 }
 </style>
+
+<style scoped src="@/assets/styles/table-row-actions.css"></style>

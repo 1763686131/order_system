@@ -157,7 +157,7 @@
               <th class="col-status" data-column-key="stock-status">库存状态</th>
               <th class="col-product-status" data-column-key="product-status">{{ entityLabel }}状态</th>
               <th class="col-notes" data-column-key="notes">备注信息</th>
-              <th class="col-actions" data-column-key="actions" data-column-fixed="end" data-resizable="false">操作</th>
+              <th class="table-action-column" data-column-key="actions" data-column-fixed="end" data-resizable="false">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -209,19 +209,19 @@
                 <span :class="['status-badge', item.enabled === false ? 'status-disabled' : 'status-success']">{{ item.enabled === false ? '停用' : '启用' }}</span>
               </td>
               <td class="col-notes" :title="item.notes">{{ item.notes || '-' }}</td>
-              <td class="col-actions" @click.stop @keydown.stop>
-                <div class="row-actions">
-                  <button v-if="isRawMaterial" class="btn-action btn-edit" type="button" title="库存流水" :aria-label="`查看${item.productName}库存流水`" @click="openMovementDetail(item)">
+              <td class="table-action-column" @click.stop @keydown.stop>
+                <div class="table-row-actions">
+                  <button v-if="isRawMaterial" class="table-action-button" type="button" title="库存流水" :aria-label="`查看${item.productName}库存流水`" @click="openMovementDetail(item)">
                     <List :size="15" aria-hidden="true" />
                   </button>
                   <template v-if="canManageProducts">
-                    <button class="btn-action btn-edit" type="button" :title="`修改${entityLabel}`" :aria-label="`修改${entityLabel}${item.productName}`" :disabled="deleting || loading" @click="handleEdit(item)">
+                    <button class="table-action-button" type="button" :title="`修改${entityLabel}`" :aria-label="`修改${entityLabel}${item.productName}`" :disabled="deleting || loading" @click="handleEdit(item)">
                       <Pencil :size="15" aria-hidden="true" />
                     </button>
-                    <button class="btn-action btn-edit" type="button" :title="`复制${entityLabel}`" :aria-label="`复制${entityLabel}${item.productName}`" :disabled="deleting || loading" @click="handleCopy(item)">
+                    <button class="table-action-button" type="button" :title="`复制${entityLabel}`" :aria-label="`复制${entityLabel}${item.productName}`" :disabled="deleting || loading" @click="handleCopy(item)">
                       <Copy :size="15" aria-hidden="true" />
                     </button>
-                    <button class="btn-action btn-delete" type="button" :title="`删除${entityLabel}`" :aria-label="`删除${entityLabel}${item.productName}`" :disabled="deleting || loading" @click="deleteProducts([item])">
+                    <button class="table-action-button is-danger" type="button" :title="`删除${entityLabel}`" :aria-label="`删除${entityLabel}${item.productName}`" :disabled="deleting || loading" @click="deleteProducts([item])">
                       <Trash2 :size="15" aria-hidden="true" />
                     </button>
                   </template>
@@ -1087,14 +1087,7 @@ th[aria-sort] .sort-icon { color: var(--inv-brand); }
   text-align: center;
 }
 .col-checkbox input { width: 15px; height: 15px; vertical-align: middle; accent-color: var(--inv-brand); }
-.inventory-table .col-actions {
-  position: sticky;
-  z-index: 2;
-  right: 0;
-  box-shadow: -4px 0 6px -5px #9caabd;
-  text-align: right;
-}
-.inventory-table thead :is(.col-checkbox, .col-actions) { z-index: 3; }
+.inventory-table thead .col-checkbox { z-index: 3; }
 .col-name, .col-spec, .col-warehouse { overflow-wrap: anywhere; }
 .col-status, .col-product-status, .col-code, .col-notes { white-space: nowrap; }
 .inventory-table :is(.col-stock, .col-min-stock, .col-max-stock, .col-price, .col-amount) {
@@ -1145,22 +1138,6 @@ th[aria-sort] .sort-icon { color: var(--inv-brand); }
 .stock-value.out-of-stock, .status-badge.status-danger { color: #b42349; background: #fcecf1; }
 .stock-value.over-stock, .status-badge.status-info { color: #215e9e; background: #eaf2fd; }
 .status-badge.status-disabled { color: var(--inv-muted); background: #eef2f6; }
-.row-actions { display: flex; justify-content: flex-end; gap: 4px; }
-.btn-action {
-  display: grid;
-  flex: 0 0 27px;
-  place-items: center;
-  height: 29px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--inv-muted);
-  cursor: pointer;
-}
-.btn-action.btn-edit:hover:not(:disabled) { color: var(--inv-brand); background: var(--inv-brand-bg); }
-.btn-action.btn-delete:hover:not(:disabled) { color: #a51d3e; background: #fcecf1; }
-
 .table-state {
   display: grid;
   min-height: 156px;
@@ -1213,3 +1190,5 @@ th[aria-sort] .sort-icon { color: var(--inv-brand); }
   button.stat-card, .loading-icon { transition: none; animation: none; }
 }
 </style>
+
+<style scoped src="@/assets/styles/table-row-actions.css"></style>

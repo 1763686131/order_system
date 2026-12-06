@@ -1,0 +1,42 @@
+.table-action-column {
+  position: sticky;
+  z-index: 2;
+  right: 0;
+  box-shadow: -4px 0 6px -5px #9caabd;
+  text-align: right;
+}
+
+thead th.table-action-column {
+  z-index: 3;
+  text-align: right;
+}
+
+.table-row-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.table-action-button {
+  display: grid;
+  flex: 0 0 27px;
+  place-items: center;
+  height: 29px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #5b6c80;
+  cursor: pointer;
+}
+
+.table-action-button:hover:not(:disabled),
+.table-action-button[aria-expanded="true"] {
+  color: #08765a;
+  background: #e9f7f1;
+}
+
+.table-action-button.is-danger:hover:not(:disabled) {
+  color: #a51d3e;
+  background: #fcecf1;
+}

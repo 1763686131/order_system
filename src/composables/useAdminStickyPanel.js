@@ -75,11 +75,8 @@ export function provideAdminStickyPanel(mainContentRef, headerRef) {
     const scrollTop = mainContentRef.value?.scrollTop || 0
     if (!panel) return
 
-    // 手机端面板不随滚动固定，滚动列表时收起已展开的面板
-    if (headerToggleOnly.value) {
-      collapse()
-      return
-    }
+    // 移动端输入筛选条件或聚焦输入框也会引发滚动，只响应面板外的操作。
+    if (headerToggleOnly.value) return
 
     if (scrollTop <= 0) {
       restore()
@@ -99,6 +96,7 @@ export function provideAdminStickyPanel(mainContentRef, headerRef) {
   }
 
   const handleWheel = event => {
+    if (headerToggleOnly.value && activePanel.value?.contentRef.value?.contains(event.target)) return
     if (event.deltaX || event.deltaY) collapse()
   }
 
