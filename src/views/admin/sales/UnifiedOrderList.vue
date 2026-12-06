@@ -70,166 +70,85 @@
       @cancel="mobileCreateWizardOpen = false"
     />
 
-    <!-- 筛选工具栏 - 参考 StockRecordList 风格 -->
+    <!-- 顶部业务线页头：左侧门店 Tab + 右侧全局操作 -->
     <div
-      ref="searchPanelShell"
-      class="search-panel-shell"
-      :style="searchPanelPlaceholderStyle"
+      v-if="showStoreSelector || mode !== 'finance' || canExportSalesOrders || canCreateSalesOrders || canDeleteSalesOrders"
+      class="order-page-topbar"
     >
-      <div ref="searchPanelContent" class="search-panel-content" :style="searchPanelContentStyle">
-      <section
-        id="order-search-panel"
-        class="search-panel"
-        aria-label="订单筛选"
-        :class="{ 'is-mobile-collapsed': !mobileSearchExpanded }"
+      <div
+        v-if="showStoreSelector"
+        class="material-type-slider"
+        role="tablist"
+        aria-label="门店分类筛选"
       >
-      <form
-        class="search-grid"
-        :class="{ 'is-logistics': mode === 'logistics' }"
-        @submit.prevent="handleFilter"
-      >
-        <label class="field-group keyword-field">
-          <span>关键词搜索</span>
-          <span class="input-with-icon">
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <circle cx="11" cy="11" r="7"></circle>
-              <path d="m20 20-3.7-3.7"></path>
-            </svg>
-            <input
-              v-model="filters.keyword"
-              type="search"
-              :placeholder="searchPlaceholder"
-            />
-          </span>
-        </label>
+        <button
+          :class="['slider-tab', { active: filters.category === '' }]"
+          type="button"
+          @click="filters.category = ''"
+        >
+          <span>全部订单</span>
+          <span class="tab-count">{{ getCategoryCount('') }}</span>
+        </button>
+        <button
+          v-for="store in stores"
+          :key="store.id"
+          :class="['slider-tab', { active: filters.category === store.name + '订单' }]"
+          type="button"
+          @click="filters.category = store.name + '订单'"
+        >
+          <span>{{ store.name }}订单</span>
+          <span class="tab-count">{{ getCategoryCount(store.name + '订单') }}</span>
+        </button>
+      </div>
 
-        <div class="field-group date-field">
-          <span>订单日期</span>
-          <div class="date-range">
-            <input
-              v-model="filters.startDate"
-              type="date"
-              aria-label="开始日期"
-              :max="filters.endDate || undefined"
-            />
-            <span aria-hidden="true">至</span>
-            <input
-              v-model="filters.endDate"
-              type="date"
-              aria-label="结束日期"
-              :min="filters.startDate || undefined"
-            />
-          </div>
-        </div>
+      <div class="topbar-actions">
+        <button
+          v-if="mode === 'finance' && canDeleteSalesOrders"
+          class="button button-delete"
+          :class="{ 'has-selection': selectedOrders.length > 0, 'mobile-selection-action': true }"
+          type="button"
+          :disabled="loading || selectedOrders.length === 0"
+          @click="handleBatchDelete"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M3 6h18"></path>
+            <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
+            <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path>
+            <path d="M10 11v6"></path>
+            <path d="M14 11v6"></path>
+          </svg>
+          批量删除（{{ selectedOrders.length }}）
+        </button>
 
-        <div v-if="mode === 'logistics'" class="field-group shipping-method-filter">
-          <span>发货方式</span>
-          <div class="multi-select-wrapper" @click.stop>
-            <div class="multi-select-trigger" @click="shippingDropdownOpen = !shippingDropdownOpen">
-              <span class="selected-text">{{ selectedShippingMethodText }}</span>
-              <svg class="dropdown-icon" :class="{ open: shippingDropdownOpen }" viewBox="0 0 24 24">
-                <path d="m6 9 6 6 6-6"></path>
-              </svg>
-            </div>
-            <div v-if="shippingDropdownOpen" class="multi-select-dropdown">
-              <label
-                v-for="method in shippingMethods"
-                :key="method"
-                class="dropdown-option"
-                @click.stop
-              >
-                <input
-                  type="checkbox"
-                  :checked="filters.shippingMethods.includes(method)"
-                  @change="toggleShippingMethod(method)"
-                />
-                <span>{{ method }}</span>
-              </label>
-            </div>
-          </div>
-        </div>
+        <button
+          v-if="mode !== 'finance' || canExportSalesOrders"
+          class="button button-export mobile-overflow-action"
+          type="button"
+          title="导出Excel"
+          :disabled="loading"
+          @click="handleExport"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          导出 Excel
+        </button>
 
-        <div class="search-actions">
-          <button class="button button-secondary" type="button" @click="handleReset">
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M3 12a9 9 0 1 0 3-6.7"></path>
-              <path d="M3 4v6h6"></path>
-            </svg>
-            重置
-          </button>
-          <button class="button button-primary" type="submit">
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <circle cx="11" cy="11" r="7"></circle>
-              <path d="m20 20-3.7-3.7"></path>
-            </svg>
-            查询
-          </button>
-        </div>
-        <div class="toolbar-actions">
-          <button
-            class="icon-button refresh-button"
-            type="button"
-            title="刷新列表"
-            aria-label="刷新列表"
-            :disabled="loading"
-            @click="fetchOrdersData"
-          >
-            <svg :class="{ spinning: loading }" aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M20 11a8.1 8.1 0 0 0-14.9-4L3 10"></path>
-              <path d="M3 4v6h6"></path>
-              <path d="M4 13a8.1 8.1 0 0 0 14.9 4L21 14"></path>
-              <path d="M15 14h6v6"></path>
-            </svg>
-          </button>
-          <button
-            v-if="mode !== 'finance' || canExportSalesOrders"
-            class="button button-export mobile-overflow-action"
-            type="button"
-            title="导出Excel"
-            :disabled="loading"
-            @click="handleExport"
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="7 10 12 15 17 10"></polyline>
-              <line x1="12" y1="15" x2="12" y2="3"></line>
-            </svg>
-            导出 Excel
-          </button>
-          <button
-            v-if="mode === 'finance' && canCreateSalesOrders"
-            class="button button-primary create-button mobile-overflow-action"
-            type="button"
-            data-tutorial-target="sales-add"
-            @click="handleAdd"
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M12 5v14"></path>
-              <path d="M5 12h14"></path>
-            </svg>
-            {{ addButtonText }}
-          </button>
-          <button
-            v-if="mode === 'finance' && canDeleteSalesOrders"
-            class="button button-delete"
-            :class="{ 'has-selection': selectedOrders.length > 0, 'mobile-selection-action': true }"
-            type="button"
-            :disabled="loading || selectedOrders.length === 0"
-            @click="handleBatchDelete"
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M3 6h18"></path>
-              <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
-              <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path>
-              <path d="M10 11v6"></path>
-              <path d="M14 11v6"></path>
-            </svg>
-            批量删除
-          </button>
-        </div>
-        </form>
-      </section>
-
+        <button
+          v-if="mode === 'finance' && canCreateSalesOrders"
+          class="button button-primary create-button mobile-overflow-action"
+          type="button"
+          data-tutorial-target="sales-add"
+          @click="handleAdd"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M12 5v14"></path>
+            <path d="M5 12h14"></path>
+          </svg>
+          {{ addButtonText }}
+        </button>
       </div>
     </div>
 
@@ -237,7 +156,7 @@
     <section class="records-panel">
       <header class="records-toolbar">
         <div class="toolbar-filters">
-          <!-- 手机端多选入口：勾选框平时隐藏，点这里才进入多选 -->
+          <!-- 手机端多选入口 -->
           <div v-if="mode !== 'finance' || canDeleteSalesOrders" class="mobile-select-bar">
             <button
               v-if="mobileSelecting && mode === 'finance' && canDeleteSalesOrders"
@@ -255,31 +174,6 @@
               @click="toggleMobileSelecting"
             >
               {{ mobileSelecting ? '完成' : '选择' }}
-            </button>
-          </div>
-
-          <!-- 门店分类滑块 -->
-          <div
-            v-if="showStoreSelector"
-            class="material-type-slider"
-            role="tablist"
-            aria-label="门店分类筛选"
-          >
-            <button
-              :class="['slider-tab', { active: filters.category === '' }]"
-              type="button"
-              @click="filters.category = ''"
-            >
-              全部
-            </button>
-            <button
-              v-for="store in stores"
-              :key="store.id"
-              :class="['slider-tab', { active: filters.category === store.name + '订单' }]"
-              type="button"
-              @click="filters.category = store.name + '订单'"
-            >
-              {{ store.name }}订单
             </button>
           </div>
 
@@ -327,6 +221,121 @@
           </div>
         </div>
 
+        <!-- 一体化内联筛选条（保留移动端折叠与 sticky ref） -->
+        <div
+          ref="searchPanelShell"
+          class="search-panel-shell"
+          :style="searchPanelPlaceholderStyle"
+        >
+          <div ref="searchPanelContent" class="search-panel-content" :style="searchPanelContentStyle">
+            <section
+              id="order-search-panel"
+              class="search-panel"
+              aria-label="订单筛选"
+              :class="{ 'is-mobile-collapsed': !mobileSearchExpanded }"
+            >
+              <form
+                class="search-grid"
+                :class="{ 'is-logistics': mode === 'logistics' }"
+                @submit.prevent="handleFilter"
+              >
+                <button type="submit" hidden>查询</button>
+                <label class="field-group keyword-field">
+                  <span class="field-label">关键词搜索</span>
+                  <span class="input-with-icon">
+                    <svg aria-hidden="true" viewBox="0 0 24 24">
+                      <circle cx="11" cy="11" r="7"></circle>
+                      <path d="m20 20-3.7-3.7"></path>
+                    </svg>
+                    <input
+                      v-model="filters.keyword"
+                      type="search"
+                      :placeholder="searchPlaceholder"
+                    />
+                  </span>
+                </label>
+
+                <div class="field-group date-field">
+                  <span class="field-label">订单日期</span>
+                  <div class="date-range">
+                    <input
+                      v-model="filters.startDate"
+                      type="date"
+                      aria-label="开始日期"
+                      :max="filters.endDate || undefined"
+                    />
+                    <span aria-hidden="true">~</span>
+                    <input
+                      v-model="filters.endDate"
+                      type="date"
+                      aria-label="结束日期"
+                      :min="filters.startDate || undefined"
+                    />
+                  </div>
+                </div>
+
+                <div v-if="mode === 'logistics'" class="field-group shipping-method-filter">
+                  <span class="field-label">发货方式</span>
+                  <div class="multi-select-wrapper" @click.stop>
+                    <div class="multi-select-trigger" @click="shippingDropdownOpen = !shippingDropdownOpen">
+                      <span class="selected-text">{{ selectedShippingMethodText }}</span>
+                      <svg class="dropdown-icon" :class="{ open: shippingDropdownOpen }" viewBox="0 0 24 24">
+                        <path d="m6 9 6 6 6-6"></path>
+                      </svg>
+                    </div>
+                    <div v-if="shippingDropdownOpen" class="multi-select-dropdown">
+                      <label
+                        v-for="method in shippingMethods"
+                        :key="method"
+                        class="dropdown-option"
+                        @click.stop
+                      >
+                        <input
+                          type="checkbox"
+                          :checked="filters.shippingMethods.includes(method)"
+                          @change="toggleShippingMethod(method)"
+                        />
+                        <span>{{ method }}</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="search-icon-actions">
+                  <button
+                    class="icon-button reset-button"
+                    type="button"
+                    title="重置筛选"
+                    aria-label="重置筛选"
+                    @click="handleReset"
+                  >
+                    <svg aria-hidden="true" viewBox="0 0 24 24">
+                      <path d="M3 12a9 9 0 1 0 3-6.7"></path>
+                      <path d="M3 4v6h6"></path>
+                    </svg>
+                    <span>重置</span>
+                  </button>
+                  <button
+                    class="icon-button refresh-button"
+                    type="button"
+                    title="刷新列表"
+                    aria-label="刷新列表"
+                    :disabled="loading"
+                    @click="fetchOrdersData"
+                  >
+                    <svg :class="{ spinning: loading }" aria-hidden="true" viewBox="0 0 24 24">
+                      <path d="M20 11a8.1 8.1 0 0 0-14.9-4L3 10"></path>
+                      <path d="M3 4v6h6"></path>
+                      <path d="M4 13a8.1 8.1 0 0 0 14.9 4L21 14"></path>
+                      <path d="M15 14h6v6"></path>
+                    </svg>
+                    <span>刷新</span>
+                  </button>
+                </div>
+              </form>
+            </section>
+          </div>
+        </div>
       </header>
 
       <div class="table-scroll">
@@ -1994,6 +2003,8 @@ const {
 } = useAdminStickyPanel(searchPanelShell, searchPanelContent, {
   id: 'order-search-panel',
   label: '订单筛选',
+  // 桌面筛选条始终留在表格工具栏内。
+  threshold: Infinity,
   // 手机端搜索面板默认隐藏，由顶栏下方的按钮展开
   mobileHeaderToggle: true,
   onExpand: () => {
@@ -2975,6 +2986,12 @@ const getStatusCount = (status) => {
 
   // 特定状态：在当前筛选结果基础上再按状态过滤
   return filteredOrders.value.filter(order => order.status === status).length
+}
+
+// 获取各门店分类的订单数量
+const getCategoryCount = (category) => {
+  if (!category) return orders.value.length
+  return orders.value.filter(order => getCategoryText(order) === category).length
 }
 
 const handleAdd = () => {
@@ -7561,6 +7578,357 @@ textarea.mobile-order-inline-input {
   .confirm-modal-enter-active .confirm-dialog,
   .confirm-modal-leave-active .confirm-dialog {
     transition: none;
+  }
+}
+
+/* ==================== 顶部页头 + 表格卡片一体化工具栏 ==================== */
+.order-page-topbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  padding-bottom: 8px;
+  flex-shrink: 0;
+}
+
+.topbar-actions .button {
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 8px;
+}
+
+.order-page-topbar .material-type-slider {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.order-page-topbar .material-type-slider .slider-tab {
+  height: 44px;
+  padding: 0 2px;
+  gap: 7px;
+  color: #475569;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  margin-bottom: -1px;
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.order-page-topbar .material-type-slider .slider-tab:hover {
+  color: #0f172a;
+  background: transparent;
+}
+
+.order-page-topbar .material-type-slider .slider-tab.active {
+  color: var(--accent-dark);
+  background: transparent;
+  border-bottom-color: var(--accent);
+  font-weight: 700;
+  box-shadow: none;
+}
+
+.tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #64748b;
+  background: #edf2f7;
+}
+
+.order-page-topbar .material-type-slider .slider-tab.active .tab-count {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+}
+
+.search-icon-actions .icon-button > span {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 桌面端：把筛选条直接嵌入表格卡片顶部右侧 */
+@media (min-width: 781px) {
+  .records-panel {
+    margin-top: 0;
+    container: order-records / inline-size;
+  }
+
+  .records-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    min-height: 58px;
+    padding: 10px 16px;
+  }
+
+  .toolbar-filters {
+    flex: 0 1 auto;
+    gap: 10px;
+  }
+
+  .status-filter-slider {
+    margin-left: 0 !important;
+    padding: 3px;
+    background: #f1f5f9;
+    border: 1px solid #eef2f6;
+    border-radius: 9px;
+  }
+
+  .status-filter-slider .slider-tab {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 7px;
+    font-size: 13px;
+    color: #475569;
+  }
+
+  .status-filter-slider .slider-tab.active {
+    color: #0f172a;
+    background: #ffffff;
+    font-weight: 700;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  }
+
+  .status-filter-slider .slider-tab.active .count-badge {
+    color: var(--accent-dark);
+    background: #e6f7f1;
+  }
+
+  /* 解除外层搜索卡片外壳与桌面 sticky 脱离，让它无缝融合进工具栏 */
+  .records-toolbar .search-panel-shell {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    margin-left: auto;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+
+  .records-toolbar .search-panel-content {
+    position: static !important;
+    width: auto !important;
+    background: transparent !important;
+    container-type: normal;
+  }
+
+  .records-toolbar .search-panel {
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .records-toolbar .search-grid,
+  .records-toolbar .search-grid.is-logistics {
+    display: flex !important;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .records-toolbar .field-label {
+    display: none;
+  }
+
+  .records-toolbar .search-grid .keyword-field {
+    flex: 0 1 240px;
+    min-width: 96px;
+  }
+
+  .records-toolbar .search-grid.is-logistics .keyword-field {
+    flex-basis: 210px;
+  }
+
+  .records-toolbar .keyword-field input {
+    height: 36px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    font-size: 13px;
+  }
+
+  /* 一体式双日期输入框：[ 年/月/日 ~ 年/月/日 ] */
+  .records-toolbar .search-grid .date-field {
+    flex: 0 1 auto;
+    min-width: 216px;
+  }
+
+  .records-toolbar .date-range {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 36px;
+    padding: 0 10px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  }
+
+  .records-toolbar .date-range:hover {
+    border-color: #cbd5e1;
+  }
+
+  .records-toolbar .date-range:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.12);
+  }
+
+  .records-toolbar .date-range input[type="date"] {
+    width: 118px;
+    min-width: 0;
+    height: 32px;
+    padding: 0 2px;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    font-size: 12.5px;
+    color: #334155;
+  }
+
+  .records-toolbar .date-range input[type="date"]:focus {
+    box-shadow: none;
+  }
+
+  .records-toolbar .date-range > span {
+    color: #94a3b8;
+    font-size: 12px;
+    padding: 0 2px;
+  }
+
+  /* 物流模式发货方式下拉框对齐 */
+  .records-toolbar .shipping-method-filter {
+    flex: 0 1 138px;
+    min-width: 90px;
+  }
+
+  .records-toolbar .multi-select-trigger {
+    height: 36px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+  }
+
+  .search-icon-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .search-icon-actions .icon-button {
+    width: auto;
+    height: 36px;
+    flex: 0 0 auto;
+    gap: 4px;
+    padding: 0 8px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    color: #475569;
+  }
+
+  .search-icon-actions .icon-button:hover:not(:disabled) {
+    color: var(--accent-dark);
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+  }
+
+  @container order-records (max-width: 600px) {
+    .search-grid.is-logistics .search-icon-actions .icon-button {
+      padding-inline: 4px;
+    }
+
+    .search-grid.is-logistics .search-icon-actions .icon-button svg {
+      display: none;
+    }
+  }
+}
+
+/* 移动端适配：保持折叠搜索、滑块滚动与操作入口不变 */
+@media (max-width: 780px) {
+  .order-page-topbar {
+    margin-bottom: 0;
+    padding: 8px 12px 0;
+    background: #fff;
+    border-bottom: 0;
+  }
+
+  .order-page-topbar:not(:has(.material-type-slider)) {
+    display: none;
+  }
+
+  .topbar-actions {
+    display: none;
+  }
+
+  .order-page-topbar .material-type-slider {
+    width: 100%;
+    gap: 4px;
+    padding: 3px;
+    background: #f1f5f9;
+    border-radius: 8px;
+    overflow-x: auto;
+  }
+
+  .order-page-topbar .material-type-slider .slider-tab {
+    height: 30px;
+    padding: 0 11px;
+    margin-bottom: 0;
+    border-bottom: 0;
+    border-radius: 6px;
+    font-size: 13px;
+  }
+
+  .order-page-topbar .material-type-slider .slider-tab.active {
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  }
+
+  .records-toolbar .search-panel-shell {
+    order: -1;
+    width: 100%;
+  }
+
+  .search-icon-actions {
+    display: flex;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .search-icon-actions .icon-button {
+    flex: 1 1 0;
+    width: auto;
+    gap: 6px;
   }
 }
 </style>
