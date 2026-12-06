@@ -6,202 +6,154 @@
     </nav>
     <SupplierReconciliationPanel v-if="reconciliationTab && canReconcile" />
     <template v-else-if="canReadBalances">
-    <section v-if="!payableMode" class="summary-panel" aria-label="应收欠款合计">
-      <div class="summary-formula">
+    <section class="summary-panel" :aria-label="`${debtLabel}汇总`">
+      <div class="summary-formula" aria-live="polite">
         <div class="summary-item summary-item-result">
-          <span>应收欠款</span>
-          <strong :class="{ 'negative-amount': Number(totals.receivable) < 0 }">
-            {{ formatMoney(totals.receivable) }}
-          </strong>
+          <span>{{ payableMode ? '净结算额' : debtLabel }} <small>（{{ summaryScope === 'global' ? '当前总余额' : '筛选余额' }}）</small></span>
+          <strong :class="moneyClasses(summaryBalance, 'debt-amount')">{{ summaryValue(summaryBalance) }}</strong>
         </div>
-        <span class="summary-operator" aria-hidden="true">=</span>
-        <div class="summary-item">
-          <span>期初欠款</span>
-          <strong>{{ formatMoney(totals.initialDebt) }}</strong>
-        </div>
-        <span class="summary-operator" aria-hidden="true">+</span>
-        <div class="summary-item">
-          <span>增加应收欠款</span>
-          <strong>{{ formatMoney(totals.receivableIncrease) }}</strong>
-        </div>
-        <span class="summary-operator" aria-hidden="true">-</span>
-        <div class="summary-item">
-          <span>收回欠款</span>
-          <strong>{{ formatMoney(totals.debtRecovered) }}</strong>
-        </div>
-        <span class="summary-operator" aria-hidden="true">-</span>
-        <div class="summary-item">
-          <span>优惠</span>
-          <strong>{{ formatMoney(totals.discountAmount) }}</strong>
-        </div>
-      </div>
-    </section>
-    <section v-else class="summary-panel" aria-label="应付欠款合计">
-      <div class="summary-formula payable-summary-formula" role="group" aria-label="净结算额等于应付欠款减预付款减退货贷项">
-        <template v-for="column in payableSummaryColumns" :key="column.key">
-          <span v-if="column.operator" class="summary-operator" aria-hidden="true">{{ column.operator }}</span>
-          <div class="summary-item" :class="{ 'summary-item-result': column.key === 'netSettlement' }">
-            <span>{{ column.label }}</span>
-            <strong :class="{ 'negative-amount': totals[column.key] < 0 }">{{ formatMoney(totals[column.key]) }}</strong>
+        <div v-for="term in formulaTerms" :key="term.key" class="summary-term">
+          <span class="summary-operator">{{ term.operator }}</span>
+          <div class="summary-item" :title="term.title">
+            <span>{{ term.label }}</span>
+            <strong :class="moneyClasses(summaryTotals?.[term.key], term.tone)">{{ summaryValue(summaryTotals?.[term.key]) }}</strong>
           </div>
-        </template>
-      </div>
-    </section>
-
-    <section class="search-panel" :aria-label="`${debtLabel}筛选`">
-      <form class="search-grid" :class="{ 'customer-search-grid': !payableMode }" @submit.prevent="handleFilter">
-        <label class="field-group">
-          <span>{{ partyLabel }}搜索 / 联系电话</span>
-          <span class="input-with-icon">
-            <Search :size="16" aria-hidden="true" />
-            <input v-model.trim="filters.keyword" type="search" :placeholder="`${partyLabel}ID、名称、联系人或联系电话`" />
-          </span>
-        </label>
-        <label v-if="payableMode" class="field-group">
-          <span>截止日期</span>
-          <input v-model="filters.asOf" type="date" @change="loadReceivables" />
-        </label>
-        <label v-if="payableMode" class="field-group">
-          <span>账龄</span>
-          <select v-model="filters.aging" @change="loadReceivables"><option value="">全部</option><option value="0-30">0-30 天</option><option value="31-60">31-60 天</option><option value="61-90">61-90 天</option><option value="90+">90 天以上</option></select>
-        </label>
-        <div class="search-actions">
-          <button class="button button-secondary" type="button" @click="handleReset"><RotateCcw :size="16" />重置</button>
-          <button class="button button-primary" type="submit" :disabled="loading"><Search :size="16" />查询</button>
         </div>
-      </form>
+      </div>
+      <div class="segmented-control summary-scope" role="group" aria-label="汇总范围">
+        <button
+          v-for="scope in summaryScopes"
+          :key="scope.value"
+          class="segment-button"
+          type="button"
+          :aria-pressed="summaryScope === scope.value"
+          @click="summaryScope = scope.value"
+        >{{ scope.label }}</button>
+      </div>
     </section>
 
     <section class="records-panel">
       <header class="records-toolbar">
         <div class="filter-sliders">
-          <div class="store-filter-slider" role="tablist" aria-label="门店筛选">
+          <div class="segmented-control store-filter-slider" role="group" aria-label="门店筛选">
             <button
-              :class="['slider-tab', { active: selectedStoreId === null }]"
+              v-for="option in storeOptions"
+              :key="option.id ?? 'all'"
+              class="segment-button"
               type="button"
-              role="tab"
-              :aria-selected="selectedStoreId === null"
-              @click="setStore(null)"
+              :aria-pressed="selectedStoreId === option.id"
+              @click="setStore(option.id)"
             >
-              全部门店
-              <span class="count-badge">{{ allReceivables.length }}</span>
-            </button>
-            <button
-              v-for="store in activeStores"
-              :key="store.id"
-              :class="['slider-tab', { active: selectedStoreId === store.id }]"
-              type="button"
-              role="tab"
-              :aria-selected="selectedStoreId === store.id"
-              @click="setStore(store.id)"
-            >
-              {{ store.name }}
-              <span class="count-badge">{{ storeCount(store.id) }}</span>
+              {{ option.name }}
+              <span class="count-badge">{{ option.count }}</span>
             </button>
           </div>
 
-          <div class="status-filter-slider" role="tablist" aria-label="欠款状态筛选">
+          <div class="segmented-control" role="group" aria-label="欠款状态筛选">
             <button
-              :class="['slider-tab', { active: filters.debtStatus === '' }]"
+              v-for="option in debtStatusOptions"
+              :key="option.value"
+              class="segment-button"
               type="button"
-              role="tab"
-              :aria-selected="filters.debtStatus === ''"
-              @click="setDebtStatus('')"
+              :aria-pressed="filters.debtStatus === option.value"
+              @click="filters.debtStatus = option.value"
             >
-              全部
-              <span class="count-badge">{{ storeReceivables.length }}</span>
-            </button>
-            <button
-              :class="['slider-tab', { active: filters.debtStatus === 'outstanding' }]"
-              type="button"
-              role="tab"
-              :aria-selected="filters.debtStatus === 'outstanding'"
-              @click="setDebtStatus('outstanding')"
-            >
-              有欠款
-              <span class="count-badge">{{ outstandingCount }}</span>
-            </button>
-            <button
-              :class="['slider-tab', { active: filters.debtStatus === 'settled' }]"
-              type="button"
-              role="tab"
-              :aria-selected="filters.debtStatus === 'settled'"
-              @click="setDebtStatus('settled')"
-            >
-              无欠款
-              <span class="count-badge">{{ settledCount }}</span>
+              {{ option.label }}
+              <span class="count-badge">{{ option.count }}</span>
             </button>
           </div>
         </div>
 
-        <div class="toolbar-actions">
-          <button v-if="payableMode && user.hasPerm('admin.finance.payable.initial')" class="button button-secondary" @click="openInitial"><Plus :size="16" />录入期初</button>
+        <form class="toolbar-search" role="search" :aria-label="`${debtLabel}搜索`" @submit.prevent>
+          <label class="keyword-field">
+            <Search :size="14" aria-hidden="true" />
+            <input
+              v-model.trim="filters.keyword"
+              type="search"
+              :aria-label="`搜索${partyLabel}ID、名称、联系人或电话`"
+              :placeholder="`搜索${partyLabel}ID、名称、联系人或电话`"
+            />
+          </label>
+          <button class="toolbar-button" type="button" @click="handleReset">重置</button>
           <button
-            class="icon-button"
+            class="toolbar-button icon-button"
             type="button"
+            :aria-label="`刷新${debtLabel}`"
             :title="`刷新${debtLabel}`"
             :disabled="loading"
-            @click="loadReceivables"
+            @click="loadReceivables()"
           >
-            <svg :class="{ spinning: loading }" aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M20 11a8.1 8.1 0 0 0-14.9-4L3 10"></path>
-              <path d="M3 4v6h6"></path>
-              <path d="M4 13a8.1 8.1 0 0 0 14.9 4L21 14"></path>
-              <path d="M15 14h6v6"></path>
-            </svg>
+            <RefreshCw :size="14" :class="{ spinning: loading }" aria-hidden="true" />
+          </button>
+        </form>
+        <div v-if="payableMode" class="payable-filters">
+          <label class="toolbar-field">
+            <span>截止日期</span>
+            <input v-model="filters.asOf" type="date" @change="applyBalanceFilters" />
+          </label>
+          <label class="toolbar-field">
+            <span>账龄</span>
+            <select v-model="filters.aging" @change="applyBalanceFilters">
+              <option value="">全部</option>
+              <option value="0-30">0–30 天</option>
+              <option value="31-60">31–60 天</option>
+              <option value="61-90">61–90 天</option>
+              <option value="90+">90 天以上</option>
+            </select>
+          </label>
+          <button v-if="user.hasPerm('admin.finance.payable.initial')" class="toolbar-button" type="button" @click="openInitial">
+            <Plus :size="14" aria-hidden="true" />录入期初
           </button>
         </div>
       </header>
       <p v-if="error" class="finance-error" role="alert">{{ error }}</p>
 
-      <div class="table-scroll">
+      <div class="table-scroll" :aria-busy="loading">
         <table
           v-table-layout="{
-            storageKey: payableMode ? 'finance-payables-list' : 'finance-receivables-list',
+            storageKey: payableMode ? 'finance-payables-compact' : 'finance-receivables-compact',
             resizeMode: 'fit',
             minWidth: 64
           }"
           class="records-table"
+          :class="{ 'is-payable': payableMode }"
         >
           <colgroup>
-            <col data-column-key="party-id" data-min-width="80" style="width: 90px">
-            <col data-column-key="party-name" data-min-width="120" style="width: 180px">
-            <col data-column-key="contact" data-min-width="90" style="width: 105px">
-            <col data-column-key="phone" data-min-width="100" style="width: 120px">
+            <col class="party-column" data-column-key="party-name" data-min-width="125">
+            <col class="contact-column" data-column-key="contact" data-min-width="94">
             <col
               v-for="column in amountColumns"
-              :key="`col-${column.key}`"
+              :key="column.key"
               :data-column-key="column.key"
-              data-min-width="110"
-              style="width: 150px"
+              :class="{ 'discount-column': column.key === 'discountAmount', 'balance-column': column.tone === 'debt-amount' }"
+              :data-min-width="column.key === 'discountAmount' ? 64 : 86"
             >
-            <col data-column-key="actions" data-resizable="false" style="width: 185px">
+            <col class="actions-column" data-column-key="actions" data-resizable="false">
           </colgroup>
           <thead>
             <tr>
-              <th class="customer-id-column" data-column-key="party-id" data-min-width="80">{{ partyLabel }}ID</th>
-              <th class="customer-name-column" data-column-key="party-name" data-min-width="120">{{ partyLabel }}</th>
-              <th class="contact-column" data-column-key="contact" data-min-width="90">联系人</th>
-              <th class="phone-column" data-column-key="phone" data-min-width="100">电话</th>
+              <th scope="col" data-column-key="party-name">{{ partyLabel }}</th>
+              <th scope="col" data-column-key="contact">联系方式</th>
               <th
                 v-for="column in amountColumns"
                 :key="column.key"
+                scope="col"
                 class="money-column"
+                :class="{ 'balance-cell': column.tone === 'debt-amount' }"
                 :data-column-key="column.key"
-                data-min-width="110"
               >{{ column.label }}</th>
-              <th class="operation-column" data-column-key="actions" data-resizable="false">操作</th>
+              <th scope="col" class="operation-column" data-column-key="actions" data-resizable="false">操作</th>
             </tr>
           </thead>
           <tbody>
             <template v-if="loading">
               <tr v-for="index in 5" :key="`loading-${index}`" class="skeleton-row">
-                <td v-for="cell in amountColumns.length + 5" :key="cell"><span></span></td>
+                <td v-for="cell in amountColumns.length + 3" :key="cell"><span></span></td>
               </tr>
             </template>
 
             <tr v-else-if="pagedReceivables.length === 0">
-              <td :colspan="amountColumns.length + 5" class="empty-cell">
+              <td :colspan="amountColumns.length + 3" class="empty-cell">
                 <div class="empty-mark" aria-hidden="true">
                   <svg viewBox="0 0 24 24">
                     <path d="M4 6h16v14H4z"></path>
@@ -216,34 +168,40 @@
 
             <template v-else>
               <tr v-for="item in pagedReceivables" :key="item.partyId">
-                <td class="customer-id-cell">
-                  <strong>#{{ item.partyId }}</strong>
+                <td class="party-cell">
+                  <strong class="party-name">{{ item.partyName || '—' }}</strong>
+                  <div class="party-meta">
+                    <span class="party-badge">#{{ item.partyId }}</span>
+                    <span v-if="partyStoreName(item)" class="party-badge store-badge">{{ partyStoreName(item) }}</span>
+                  </div>
                 </td>
-                <td class="customer-name-cell">
-                  <strong :title="item.partyName">{{ item.partyName || '-' }}</strong>
+                <td class="contact-cell">
+                  <span>{{ item.contactPerson || '—' }}</span>
+                  <span v-if="item.phone" class="contact-phone">{{ item.phone }}</span>
                 </td>
-                <td class="contact-cell">{{ item.contactPerson || '-' }}</td>
-                <td class="phone-cell">{{ item.phone || '-' }}</td>
-                <td v-for="column in amountColumns" :key="column.key" class="money-cell" :class="[column.className, { 'negative-amount': Number(item[column.key]) < 0 }]">{{ formatMoney(item[column.key]) }}</td>
+                <td v-for="column in amountColumns" :key="column.key" class="money-cell" :class="moneyClasses(item[column.key], column.tone)">
+                  {{ formatMoney(item[column.key]) }}
+                </td>
                 <td class="operation-column">
                   <div class="row-actions">
                     <button
-                      class="action-button"
-                      type="button"
-                      v-if="canStatement"
-                      @click="viewDebtDetails(item)"
-                    >
-                      欠款详情
-                    </button>
-                    <button
+                      v-if="canPayment"
                       class="action-button action-button-primary"
                       type="button"
-                      v-if="canPayment"
                       @click="createPayment(item)"
                     >
                       {{ payableMode ? '付款' : '收款' }}
                     </button>
-                    <button v-if="payableMode" class="action-button balance-button" title="预付款、贷项核销及记录" aria-label="预付款、贷项核销及记录" @click="balanceSupplier = item"><WalletCards :size="16" /></button>
+                    <button
+                      v-if="canStatement"
+                      class="action-button"
+                      type="button"
+                      title="欠款详情"
+                      @click="viewDebtDetails(item)"
+                    >
+                      详情
+                    </button>
+                    <button v-if="payableMode" class="action-button balance-button" type="button" title="预付款、贷项核销及记录" aria-label="预付款、贷项核销及记录" @click="balanceSupplier = item"><WalletCards :size="14" /></button>
                   </div>
                 </td>
               </tr>
@@ -251,8 +209,10 @@
           </tbody>
           <tfoot v-if="!loading && filteredReceivables.length > 0">
             <tr>
-              <td colspan="4" class="total-label">合计</td>
-              <td v-for="column in amountColumns" :key="column.key" class="money-cell" :class="column.className">{{ formatMoney(totals[column.key]) }}</td>
+              <th colspan="2" scope="row" class="total-label">本页合计</th>
+              <td v-for="column in amountColumns" :key="column.key" class="money-cell" :class="moneyClasses(pageTotals[column.key], column.tone)">
+                {{ formatMoney(pageTotals[column.key]) }}
+              </td>
               <td></td>
             </tr>
           </tfoot>
@@ -262,6 +222,7 @@
       <footer class="table-footer">
         <span>
           共 <strong>{{ filteredReceivables.length }}</strong> 条{{ partyLabel }}{{ debtLabel }}记录
+          <span v-if="!loading && filteredReceivables.length" class="page-size-note">（本页 {{ pagedReceivables.length }} 条）</span>
         </span>
         <div class="pagination">
           <select v-model.number="pageSize" aria-label="每页显示数量" @change="currentPage = 1">
@@ -279,7 +240,15 @@
               <path d="m15 18-6-6 6-6"></path>
             </svg>
           </button>
-          <span class="page-number">{{ currentPage }} / {{ totalPages }}</span>
+          <button
+            v-for="page in visiblePages"
+            :key="page"
+            class="page-button"
+            type="button"
+            :aria-label="`第 ${page} 页`"
+            :aria-current="page === currentPage ? 'page' : undefined"
+            @click="currentPage = page"
+          >{{ page }}</button>
           <button
             type="button"
             title="下一页"
@@ -320,7 +289,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, Plus, RotateCcw, Search, WalletCards, X } from '@lucide/vue'
+import { Check, Plus, RefreshCw, Search, WalletCards, X } from '@lucide/vue'
 import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
 import { localDate } from '@/composables/documents/documentModels'
@@ -352,27 +321,38 @@ const initialFields = [{ key: 'payableAmount', label: '期初应付' }, { key: '
 const initialSuppliers = computed(() => suppliers.value.filter(row => !row.storeId || Number(row.storeId) === Number(initial.storeId)))
 const amountColumns = computed(() => payableMode.value ? [
   { key: 'confirmedPayable', label: '已确认应付' },
-  { key: 'allocatedAmount', label: '已核销', className: 'recovered-amount' },
-  { key: 'payableBalance', label: '应付欠款', className: 'receivable-amount' },
-  { key: 'prepaymentBalance', label: '预付款', className: 'recovered-amount' },
-  { key: 'creditBalance', label: '退货贷项', className: 'recovered-amount' },
-  { key: 'netSettlement', label: '净结算额' }
+  { key: 'allocatedAmount', label: '已核销', tone: 'recovered-amount' },
+  { key: 'prepaymentBalance', label: '预付款' },
+  { key: 'creditBalance', label: '退货贷项' },
+  { key: 'netSettlement', label: '净结算额' },
+  { key: 'payableBalance', label: '应付欠款', tone: 'debt-amount' }
 ] : [
   { key: 'initialDebt', label: '期初欠款' },
-  { key: 'receivableIncrease', label: '增加的应收欠款', className: 'increase-amount' },
-  { key: 'debtRecovered', label: '收回欠款', className: 'recovered-amount' },
-  { key: 'discountAmount', label: '优惠', className: 'discount-amount' },
-  { key: 'receivable', label: '应收欠款', className: 'receivable-amount' }
-])
-const payableSummaryColumns = computed(() => [
-  { ...amountColumns.value[5] },
-  { ...amountColumns.value[2], operator: '=' },
-  { ...amountColumns.value[3], operator: '-' },
-  { ...amountColumns.value[4], operator: '-' }
+  { key: 'receivableIncrease', label: '增加应收' },
+  { key: 'debtRecovered', label: '收回欠款', tone: 'recovered-amount' },
+  { key: 'discountAmount', label: '优惠', tone: 'discount-amount' },
+  { key: 'receivable', label: '应收欠款', tone: 'debt-amount' }
 ])
 
-const receivables = ref([])
-const allReceivables = ref([])
+const formulaTerms = computed(() => payableMode.value ? [
+  { key: 'payableBeforeAllocation', label: '核销前应付', operator: '=', title: '应付欠款与已核销金额之和' },
+  { key: 'allocatedAmount', label: '已核销', operator: '−', tone: 'recovered-amount' },
+  { key: 'prepaymentBalance', label: '预付款', operator: '−' },
+  { key: 'creditBalance', label: '退货贷项', operator: '−' }
+] : [
+  { key: 'initialDebt', label: '期初欠款', operator: '=' },
+  { key: 'receivableIncrease', label: '增加应收欠款', operator: '+' },
+  { key: 'debtRecovered', label: '收回欠款', operator: '−', tone: 'recovered-amount' },
+  { key: 'discountAmount', label: '优惠', operator: '−', tone: 'discount-amount' }
+])
+
+const summaryScopes = [
+  { value: 'global', label: '全局汇总' },
+  { value: 'filtered', label: '当前筛选小计' }
+]
+const summaryScope = ref('global')
+const allReceivables = ref(null)
+const scopedPayables = ref(null)
 const stores = ref([])
 const selectedStoreId = ref(null)
 const loading = ref(false)
@@ -387,139 +367,182 @@ const filters = reactive({
   aging: ''
 })
 
-const activeStores = computed(() => stores.value.filter(store => store.status !== 'inactive'))
+const storeNames = computed(() => new Map(stores.value.map(store => [Number(store.id), store.name])))
+const partyStoreName = item => item.storeName || storeNames.value.get(Number(item.storeId))
+const storeOptions = computed(() => {
+  const counts = new Map()
+  let sharedSupplierCount = 0
+  for (const row of allReceivables.value ?? []) {
+    if (payableMode.value && row.storeId == null) {
+      sharedSupplierCount += 1
+      continue
+    }
+    const id = Number(row.storeId)
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  return [
+    { id: null, name: '全部门店', count: allReceivables.value?.length ?? '—' },
+    ...stores.value.filter(store => store.status !== 'inactive').map(store => ({
+      id: Number(store.id),
+      name: store.name,
+      count: allReceivables.value ? (counts.get(Number(store.id)) ?? 0) + sharedSupplierCount : '—'
+    }))
+  ]
+})
 
-const storeReceivables = computed(() => receivables.value)
+// Shared suppliers can have transactions in different stores, so payables must be scoped on the server.
+const usesScopedPayables = computed(() => payableMode.value && Boolean(selectedStoreId.value || filters.asOf || filters.aging))
+const currentBalances = computed(() => usesScopedPayables.value ? scopedPayables.value : allReceivables.value)
+const storeReceivables = computed(() => {
+  const rows = currentBalances.value ?? []
+  if (payableMode.value || selectedStoreId.value === null) return rows
+  return rows.filter(row => Number(row.storeId) === selectedStoreId.value)
+})
 
-const matchesSearch = item => {
+const keywordReceivables = computed(() => {
   const keyword = filters.keyword.toLowerCase()
-  const searchText = [
-    item.partyId,
-    item.partyCode,
-    item.partyName,
-    item.contactPerson,
-    item.phone
-  ].join(' ').toLowerCase()
+  if (!keyword) return storeReceivables.value
+  return storeReceivables.value.filter(item =>
+    [item.partyId, item.partyCode, item.partyName, item.contactPerson, item.phone]
+      .join(' ').toLowerCase().includes(keyword)
+  )
+})
 
-  return !keyword || searchText.includes(keyword)
-}
+const filteredReceivables = computed(() => {
+  const rows = keywordReceivables.value
+  if (filters.debtStatus === 'outstanding') return rows.filter(item => Number(item.receivable) > 0)
+  if (filters.debtStatus === 'settled') return rows.filter(item => Number(item.receivable) <= 0)
+  return rows
+})
 
-const filteredReceivables = computed(() => storeReceivables.value.filter(item => {
-  if (!matchesSearch(item)) return false
-  if (filters.debtStatus === 'outstanding') return Number(item.receivable) > 0
-  if (filters.debtStatus === 'settled') return Number(item.receivable) <= 0
-  return true
-}))
-
-const outstandingCount = computed(() =>
-  storeReceivables.value.filter(item => Number(item.receivable) > 0).length
-)
-
-const settledCount = computed(() =>
-  storeReceivables.value.filter(item => Number(item.receivable) <= 0).length
-)
-
-const storeCount = storeId => allReceivables.value.filter(
-  item => Number(item.storeId) === Number(storeId)
-).length
+const debtStatusOptions = computed(() => {
+  const total = keywordReceivables.value.length
+  const outstanding = keywordReceivables.value.filter(item => Number(item.receivable) > 0).length
+  const loaded = currentBalances.value !== null
+  return [
+    { value: '', label: '全部', count: loaded ? total : '—' },
+    { value: 'outstanding', label: '有欠款', count: loaded ? outstanding : '—' },
+    { value: 'settled', label: '无欠款', count: loaded ? total - outstanding : '—' }
+  ]
+})
 
 const totalPages = computed(() =>
   Math.max(1, Math.ceil(filteredReceivables.value.length / pageSize.value))
 )
+
+const visiblePages = computed(() => {
+  const start = Math.max(1, Math.min(currentPage.value - 1, totalPages.value - 2))
+  return Array.from({ length: Math.min(3, totalPages.value) }, (_, index) => start + index)
+})
 
 const pagedReceivables = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   return filteredReceivables.value.slice(start, start + pageSize.value)
 })
 
-const totals = computed(() => Object.fromEntries(amountColumns.value.map(column => [
-  column.key,
-  filteredReceivables.value.reduce((sum, row) => sum + Math.round(Number(row[column.key] || 0) * 100), 0) / 100
+const toCents = value => Math.round((Number(value) || 0) * 100)
+const sumAmounts = (rows, key) => rows.reduce((sum, row) => sum + toCents(row[key]), 0)
+const pageTotals = computed(() => Object.fromEntries(amountColumns.value.map(({ key }) => [
+  key, sumAmounts(pagedReceivables.value, key) / 100
 ])))
+const summaryResultKey = computed(() => payableMode.value ? 'netSettlement' : 'receivable')
+const summaryTotals = computed(() => {
+  const isGlobal = summaryScope.value === 'global'
+  if ((isGlobal ? allReceivables.value : currentBalances.value) === null) return null
+  const rows = isGlobal ? allReceivables.value : filteredReceivables.value
+  const keys = [summaryResultKey.value, ...formulaTerms.value.map(term => term.key)]
+  return Object.fromEntries(keys.map(key => {
+    const cents = key === 'payableBeforeAllocation'
+      ? sumAmounts(rows, 'payableBalance') + sumAmounts(rows, 'allocatedAmount')
+      : sumAmounts(rows, key)
+    return [key, cents / 100]
+  }))
+})
+const summaryBalance = computed(() => summaryTotals.value?.[summaryResultKey.value])
+const moneyFormatter = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const formatMoney = value => `¥${moneyFormatter.format((toCents(value) || 0) / 100)}`
+const summaryValue = value => value == null ? '—' : formatMoney(value)
+const moneyClasses = (value, tone) => [tone, {
+  'zero-amount': toCents(value) === 0,
+  'negative-amount': tone === 'debt-amount' && toCents(value) < 0
+}]
 
-const formatMoney = value => {
-  const amount = Number(value) || 0
-  return `¥${amount.toLocaleString('zh-CN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  })}`
+const requestBalances = async (isPayable, params) => {
+  const response = await request({
+    url: isPayable ? '/suppliers/payables' : '/customers/receivables',
+    method: 'GET',
+    params
+  })
+  const items = isPayable ? response : response?.items
+  return (Array.isArray(items) ? items : []).map(row => ({
+    ...row,
+    partyId: isPayable ? row.supplierId : row.customerId,
+    partyCode: isPayable ? row.supplierCode : row.customerCode,
+    partyName: isPayable ? row.supplierName : row.customerName,
+    receivable: isPayable ? row.payableBalance : row.receivable
+  }))
 }
 
-const loadReceivables = async () => {
-  const requestStoreId = selectedStoreId.value
+let refreshingGlobal = false
+const loadReceivables = async ({ refreshGlobal = true } = {}) => {
   const requestToken = ++loadRequestToken
+  const isPayable = payableMode.value
+  refreshingGlobal = refreshGlobal || refreshingGlobal || allReceivables.value === null
   loading.value = true
   error.value = ''
   try {
     if (!canReadBalances.value) return
-    const receivableRequest = request({
-      url: payableMode.value ? '/suppliers/payables' : '/customers/receivables',
-      method: 'GET',
-      params: { storeId: requestStoreId ?? undefined, ...(payableMode.value ? { asOf: filters.asOf, aging: filters.aging } : {}) }
-    })
-    const storeRequest = storesLoaded.value
-      ? Promise.resolve(null)
-      : request({ url: payableMode.value ? '/supplier-finance/options' : '/stores', method: 'GET' })
-    const [receivableResult, storeResult] = await Promise.allSettled([
-      receivableRequest,
-      storeRequest
+    const [globalResult, scopedResult, storeResult] = await Promise.allSettled([
+      refreshingGlobal ? requestBalances(isPayable) : null,
+      usesScopedPayables.value ? requestBalances(true, {
+        storeId: selectedStoreId.value ?? undefined,
+        asOf: filters.asOf || undefined,
+        aging: filters.aging || undefined
+      }) : null,
+      storesLoaded.value ? null : request({ url: isPayable ? '/supplier-finance/options' : '/stores', method: 'GET' })
     ])
 
     if (requestToken !== loadRequestToken) return
-    if (receivableResult.status === 'rejected') throw receivableResult.reason
-
     if (storeResult.status === 'fulfilled' && storeResult.value) {
-      stores.value = payableMode.value ? storeResult.value.stores || [] : storeResult.value
-      suppliers.value = storeResult.value.suppliers || []
+      stores.value = isPayable ? storeResult.value.stores || [] : storeResult.value
+      suppliers.value = isPayable ? storeResult.value.suppliers || [] : []
       storesLoaded.value = true
     }
+    if (globalResult.status === 'rejected') allReceivables.value = null
+    else if (globalResult.value) allReceivables.value = globalResult.value
 
-    const response = receivableResult.value
-    const items = payableMode.value ? response : response?.items
-    receivables.value = (Array.isArray(items) ? items : []).map(row => ({
-      ...row,
-      partyId: payableMode.value ? row.supplierId : row.customerId,
-      partyCode: payableMode.value ? row.supplierCode : row.customerCode,
-      partyName: payableMode.value ? row.supplierName : row.customerName,
-      receivable: payableMode.value ? row.payableBalance : row.receivable
-    }))
-    if (requestStoreId === null) allReceivables.value = receivables.value
-  } catch (error) {
+    scopedPayables.value = scopedResult.status === 'fulfilled' ? scopedResult.value : null
+    const failed = [scopedResult, globalResult, storeResult].find(result => result.status === 'rejected')
+    if (failed) throw failed.reason
+  } catch (err) {
     if (requestToken !== loadRequestToken) return
-    console.error(`加载${debtLabel.value}失败:`, error)
-    receivables.value = []
-    showError(error, `加载${debtLabel.value}失败，请稍后重试`)
+    showError(err, `加载${debtLabel.value}失败，请稍后重试`)
   } finally {
-    if (requestToken === loadRequestToken) loading.value = false
+    if (requestToken === loadRequestToken) {
+      loading.value = false
+      refreshingGlobal = false
+    }
   }
 }
 
-const handleFilter = () => {
+const applyBalanceFilters = () => {
   currentPage.value = 1
-  if (payableMode.value) loadReceivables()
+  scopedPayables.value = null
+  loadReceivables({ refreshGlobal: false })
 }
 
 const handleReset = () => {
-  filters.keyword = ''
-  filters.debtStatus = ''
-  filters.asOf = ''
-  filters.aging = ''
+  Object.assign(filters, { keyword: '', debtStatus: '', asOf: '', aging: '' })
   selectedStoreId.value = null
   currentPage.value = 1
-  receivables.value = []
-  loadReceivables()
+  if (payableMode.value || !allReceivables.value) applyBalanceFilters()
 }
 
 const setStore = storeId => {
-  selectedStoreId.value = storeId === null ? null : Number(storeId)
+  if (selectedStoreId.value === storeId) return
+  selectedStoreId.value = storeId
   currentPage.value = 1
-  receivables.value = []
-  loadReceivables()
-}
-
-const setDebtStatus = status => {
-  filters.debtStatus = status
-  currentPage.value = 1
+  if (payableMode.value) applyBalanceFilters()
 }
 
 const viewDebtDetails = item => router.push({
@@ -553,19 +576,30 @@ async function saveInitial() {
 }
 function openQueryDialog() {
   if (route.query.balanceSupplierId && payableMode.value && canReadBalances.value) {
-    balanceSupplier.value = receivables.value.find(row => row.supplierId === Number(route.query.balanceSupplierId)) || null
+    balanceSupplier.value = storeReceivables.value.find(row => row.supplierId === Number(route.query.balanceSupplierId)) || null
   }
 }
 
+const readStoreQuery = () => {
+  const id = Number(route.query.storeId)
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+watch([() => filters.keyword, () => filters.debtStatus], () => { currentPage.value = 1 })
 watch(totalPages, pages => {
   if (currentPage.value > pages) currentPage.value = pages
 })
 
 watch(() => props.mode, async () => {
-  ++loadRequestToken
-  balanceSupplier.value = null; initialOpen.value = false
-  storesLoaded.value = false; receivables.value = []; allReceivables.value = []
-  selectedStoreId.value = route.query.storeId ? Number(route.query.storeId) : null
+  balanceSupplier.value = null
+  initialOpen.value = false
+  storesLoaded.value = false
+  stores.value = []
+  suppliers.value = []
+  allReceivables.value = null
+  scopedPayables.value = null
+  summaryScope.value = 'global'
+  selectedStoreId.value = readStoreQuery()
   Object.assign(filters, { keyword: '', debtStatus: '', asOf: '', aging: '' })
   currentPage.value = 1
   await loadReceivables()
@@ -573,7 +607,7 @@ watch(() => props.mode, async () => {
 })
 watch(() => route.query.balanceSupplierId, openQueryDialog)
 onMounted(async () => {
-  selectedStoreId.value = route.query.storeId ? Number(route.query.storeId) : null
+  selectedStoreId.value = readStoreQuery()
   await loadReceivables()
   openQueryDialog()
 })
@@ -581,771 +615,665 @@ onBeforeUnmount(() => { ++loadRequestToken })
 </script>
 
 <style scoped>
-.finance-tabs { display: flex; gap: 8px; padding: 0 0 12px; }
-.finance-tabs button { min-height: 36px; padding: 0 16px; border: 0; border-bottom: 2px solid transparent; color: #596579; background: transparent; cursor: pointer; }
-.finance-tabs button.active { color: #08745a; border-color: #0f9f78; font-weight: 600; }
-.finance-error { padding: 12px 16px; color: #b4232f; }
-.balance-button { width: 30px; padding: 0; flex-shrink: 0; }
-.initial-dialog { max-width: 620px; }
 .receivables-page {
-  --accent: #0f9f78;
-  --accent-rgb: 15, 159, 120;
-  --accent-dark: #08745a;
-  --accent-soft: #e9f8f3;
-  --accent-border: #a9e5d2;
-  --page-bg: #f4f7f8;
-  --panel-bg: #fff;
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --text: #172033;
-  --text-secondary: #596579;
-  --text-muted: #8a96a8;
+  --ledger-surface: #fff;
+  --ledger-line: #dce5ee;
+  --ledger-row-line: #e9eef4;
+  --ledger-track: #eef2f6;
+  --ledger-soft: #f6f8fa;
+  --ledger-text: #18263b;
+  --ledger-secondary: #52647a;
+  --ledger-muted: #708399;
+  --ledger-zero: #93a2b5;
+  --ledger-green: #08795d;
+  --ledger-green-soft: #e7f6f0;
+  --ledger-red: #d51c26;
+  --ledger-amber: #a65312;
+  container-type: inline-size;
   min-width: 0;
   min-height: calc(100vh - 100px);
-  color: var(--text);
-  background: var(--page-bg);
-  font-size: 14px;
+  color: var(--ledger-text);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
 }
 
-* {
-  box-sizing: border-box;
+* { box-sizing: border-box; }
+
+button, input, select { font: inherit; }
+
+button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--ledger-green);
+  outline-offset: -2px;
 }
 
-button,
-input,
-select {
-  font: inherit;
+.finance-tabs {
+  display: flex;
+  gap: 8px;
+  padding-bottom: 12px;
 }
 
-button:focus-visible,
-input:focus-visible,
-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+.finance-tabs button {
+  min-height: 36px;
+  padding: 0 16px;
+  color: var(--ledger-secondary);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
 }
 
-svg {
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.8;
+.finance-tabs button.active {
+  color: var(--ledger-green);
+  border-color: currentColor;
+  font-weight: 600;
+}
+
+.finance-error {
+  margin: 0;
+  padding: 11px 16px;
+  color: #b4232f;
+}
+
+.initial-dialog { max-width: 620px; }
+
+.summary-panel,
+.records-panel {
+  min-width: 0;
+  background: var(--ledger-surface);
+  border: 1px solid var(--ledger-line);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(24, 38, 59, 0.035);
 }
 
 .summary-panel {
-  overflow-x: auto;
-  padding: 14px 18px;
-  background: var(--panel-bg);
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.035);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px 14px;
+  padding: 10px 15px;
+}
+
+.summary-formula,
+.summary-term {
+  display: flex;
+  min-width: 0;
+  align-items: center;
 }
 
 .summary-formula {
-  display: flex;
-  min-width: 760px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 10px clamp(9px, 1.1vw, 19px);
 }
+
+.summary-term { gap: 10px; }
 
 .summary-item {
-  display: flex;
+  display: grid;
   min-width: 0;
-  flex: 1 1 0;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  text-align: center;
+  gap: 3px;
+  line-height: 1.25;
 }
 
-.summary-item span {
-  color: var(--text-secondary);
-  font-size: 12px;
+.summary-item > span {
+  color: var(--ledger-secondary);
+  font-size: 11px;
+}
+
+.summary-item small {
+  color: var(--ledger-muted);
+  font-size: 10px;
   white-space: nowrap;
 }
 
 .summary-item strong {
-  overflow: hidden;
-  color: #243145;
-  font-size: 21px;
+  font-size: 15px;
   font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.summary-item-result {
+  min-width: 174px;
+  padding: 8px 13px;
+  background: #fff6f6;
+  border: 1px solid #f7dadd;
+  border-left: 2px solid var(--ledger-red);
+  border-radius: 7px;
 }
 
 .summary-item-result strong {
-  color: #243145;
+  font-size: clamp(20px, 1.8vw, 24px);
+  font-weight: 720;
 }
 
 .summary-operator {
-  flex: 0 0 24px;
-  color: #8a96a8;
-  font-size: 16px;
-  font-weight: 500;
-  text-align: center;
-}
-
-.search-panel { margin-top: 14px; padding: 18px 20px; background: var(--panel-bg); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
-.search-grid { display: grid; grid-template-columns: minmax(240px, 1.5fr) minmax(160px, 1fr) minmax(160px, 1fr) auto; gap: 14px; align-items: end; }
-.customer-search-grid { grid-template-columns: minmax(240px, 1fr) auto; }
-
-.field-group {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.field-group > span:first-child {
-  color: var(--text-secondary);
+  display: grid;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  color: var(--ledger-muted);
+  background: var(--ledger-track);
+  border: 1px solid var(--ledger-line);
+  border-radius: 50%;
   font-size: 12px;
-  font-weight: 600;
+  line-height: 1;
 }
 
-.field-group input,
-.field-group select {
-  width: 100%;
-  min-width: 0;
-  height: 38px;
-  padding: 0 11px;
-  color: var(--text);
-  background: #fff;
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
-  outline: none;
-  transition: border-color 0.18s ease, box-shadow 0.18s ease;
-}
-
-.field-group input::placeholder {
-  color: #a2adba;
-}
-
-.field-group input:focus,
-.field-group select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.12);
-}
-
-.input-with-icon {
-  position: relative;
-  display: block;
-}
-
-.input-with-icon svg {
-  position: absolute;
-  top: 11px;
-  left: 11px;
-  z-index: 1;
-  width: 16px;
-  height: 16px;
-  color: var(--text-muted);
-}
-
-.input-with-icon input {
-  padding-left: 35px;
-}
-
-.search-actions,
-.toolbar-actions,
-.row-actions,
-.pagination {
+.segmented-control {
   display: flex;
+  max-width: 100%;
+  min-width: 0;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
+  padding: 3px;
+  background: var(--ledger-track);
+  border-radius: 7px;
 }
 
-.button {
+.segment-button {
   display: inline-flex;
-  height: 38px;
+  flex: none;
+  min-height: 23px;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 0 15px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
-}
-
-.button svg {
-  width: 16px;
-  height: 16px;
-}
-
-.button-primary {
-  color: #fff;
-  background: var(--accent);
-  border-color: var(--accent);
-  box-shadow: 0 2px 5px rgba(var(--accent-rgb), 0.18);
-}
-
-.button-primary:hover {
-  background: var(--accent-dark);
-  border-color: var(--accent-dark);
-}
-
-.button-secondary {
-  color: #445066;
-  background: #fff;
-  border-color: var(--border-strong);
-}
-
-.button-secondary:hover {
-  color: var(--accent-dark);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-}
-
-.button:disabled { cursor: not-allowed; opacity: .45; }
-
-.records-panel {
-  margin-top: 14px;
-  overflow: hidden;
-  background: var(--panel-bg);
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  box-shadow: 0 3px 14px rgba(15, 23, 42, 0.045);
-}
-
-.records-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  min-height: 62px;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 20px;
-  padding: 11px 16px;
-  border-bottom: 1px solid var(--border);
-}
-
-.filter-sliders {
-  display: flex;
-  flex-wrap: wrap;
-  min-width: 0;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: 8px;
-}
-
-.records-toolbar > .filter-sliders {
-  flex: 0 1 auto;
-  max-width: 100%;
-}
-
-.records-toolbar > .toolbar-actions {
-  flex: 0 0 auto;
-  margin-left: auto;
-}
-
-.store-filter-slider,
-.status-filter-slider {
-  display: flex;
-  min-width: 0;
-  align-items: center;
   gap: 6px;
-  padding: 4px;
-  background: #f1f5f9;
-  border-radius: 8px;
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.08);
-}
-
-.store-filter-slider {
-  max-width: 390px;
-  overflow-x: auto;
-}
-
-.store-filter-slider .slider-tab {
-  padding-right: 13px;
-  padding-left: 13px;
-}
-
-.slider-tab {
-  display: inline-flex;
-  flex-shrink: 0;
-  white-space: nowrap;
-  height: 36px;
-  align-items: center;
-  gap: 7px;
-  padding: 0 16px;
-  color: var(--text-secondary);
+  padding: 0 9px;
+  color: var(--ledger-secondary);
   background: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
-  transition: background 0.18s ease, color 0.18s ease;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
-.slider-tab:hover {
-  color: var(--accent-dark);
-  background: rgba(var(--accent-rgb), 0.1);
+.segment-button:hover { color: var(--ledger-text); }
+
+.segment-button[aria-pressed="true"] {
+  color: var(--ledger-text);
+  background: var(--ledger-surface);
+  box-shadow: 0 1px 2px rgba(24, 38, 59, 0.08);
+  font-weight: 650;
 }
 
-.slider-tab.active {
-  color: #fff;
-  background: var(--accent);
-  box-shadow: 0 2px 6px rgba(var(--accent-rgb), 0.3);
+.summary-scope { justify-self: end; }
+
+.summary-scope .segment-button {
+  min-height: 21px;
+  padding-inline: 7px;
 }
 
 .count-badge {
-  display: inline-flex;
-  min-width: 20px;
-  height: 20px;
-  align-items: center;
-  justify-content: center;
-  padding: 0 6px;
-  background: rgba(0, 0, 0, 0.1);
+  min-width: 19px;
+  padding: 0 4px;
+  color: var(--ledger-secondary);
+  background: #e2e9f1;
   border-radius: 10px;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.slider-tab.active .count-badge {
-  background: rgba(255, 255, 255, 0.25);
-}
-
-.icon-button {
-  display: inline-flex;
-  width: 36px;
-  height: 36px;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  color: #667085;
-  background: #fff;
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
-  cursor: pointer;
-}
-
-.icon-button:hover:not(:disabled) {
-  color: var(--accent-dark);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-}
-
-.icon-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
-.icon-button svg {
-  width: 17px;
-  height: 17px;
-}
-
-.spinning {
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-.table-scroll {
-  overflow-x: auto;
-}
-
-.records-table {
-  width: 100%;
-  min-width: 1420px;
-  border-collapse: collapse;
-  table-layout: fixed;
-}
-
-.records-table th {
-  height: 45px;
-  padding: 0 12px;
-  color: #566176;
-  background: #f8fafc;
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
-  font-weight: 650;
-  text-align: left;
-  white-space: nowrap;
-}
-
-.records-table.resizable-columns-table th {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.records-table td {
-  height: 57px;
-  padding: 9px 12px;
-  overflow: hidden;
-  color: #344054;
-  border-bottom: 1px solid #edf1f5;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.records-table tbody tr:hover {
-  background: rgba(var(--accent-rgb), 0.08);
-}
-
-.customer-id-column {
-  width: 90px;
-}
-
-.customer-name-column {
-  width: 180px;
-}
-
-.contact-column {
-  width: 105px;
-}
-
-.phone-column {
-  width: 120px;
-}
-
-.money-column,
-.money-cell {
-  width: 150px;
-  text-align: right !important;
-  font-variant-numeric: tabular-nums;
-}
-
-.operation-column {
-  width: 185px;
-  text-align: center !important;
-}
-
-.customer-id-cell strong,
-.customer-name-cell strong {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.customer-id-cell strong {
-  color: var(--accent-dark);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.customer-name-cell strong {
-  color: #243145;
-  font-size: 15px;
-  font-weight: 650;
-}
-
-.contact-cell,
-.phone-cell {
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
-.phone-cell {
-  font-variant-numeric: tabular-nums;
-}
-
-.increase-amount,
-.receivable-amount {
-  color: #dc3545 !important;
-  font-weight: 700;
-}
-
-.negative-amount,
-.summary-item-result strong.negative-amount,
-.receivable-amount.negative-amount,
-.receivable-amount.negative-amount strong {
-  color: #07805f !important;
-}
-
-.receivable-amount strong,
-.receivable-amount span {
-  display: block;
-}
-
-.receivable-amount span {
-  margin-top: 3px;
-  color: var(--text-muted);
   font-size: 10px;
-  font-weight: 500;
-}
-
-.recovered-amount {
-  color: #07805f !important;
-  font-weight: 650;
-}
-
-.discount-amount {
-  color: #a4510b !important;
-  font-weight: 650;
-}
-
-.row-actions {
-  justify-content: center;
-}
-
-.action-button {
-  display: inline-flex;
-  height: 30px;
-  align-items: center;
-  justify-content: center;
-  padding: 0 10px;
-  color: #445066;
-  background: #fff;
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.action-button:hover {
-  color: var(--accent-dark);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-}
-
-.action-button-primary {
-  color: #fff;
-  background: var(--accent);
-  border-color: var(--accent);
-}
-
-.action-button-primary:hover {
-  color: #fff;
-  background: var(--accent-dark);
-  border-color: var(--accent-dark);
-}
-
-.records-table tfoot {
-  color: var(--text);
-  background: #f8fafc;
-  border-top: 2px solid var(--border);
-  font-weight: 700;
-}
-
-.total-label {
-  padding-left: 20px !important;
-  text-align: left;
-}
-
-.empty-cell {
-  height: 290px !important;
-  color: var(--text-muted) !important;
+  font-variant-numeric: tabular-nums;
+  line-height: 15px;
   text-align: center;
 }
 
-.empty-cell strong,
-.empty-cell span {
-  display: block;
+.segment-button[aria-pressed="true"] .count-badge {
+  color: var(--ledger-green);
+  background: var(--ledger-green-soft);
 }
 
-.empty-cell strong {
-  margin-top: 11px;
-  color: #4c586b;
-  font-size: 14px;
+.records-panel {
+  margin-top: 12px;
+  overflow: hidden;
 }
 
-.empty-cell span {
-  margin-top: 5px;
-  font-size: 12px;
-}
-
-.empty-mark {
-  display: inline-flex;
-  width: 48px;
-  height: 48px;
-  align-items: center;
-  justify-content: center;
-  color: #aab4c0;
-  background: #f1f4f7;
-  border-radius: 50%;
-}
-
-.empty-mark svg {
-  width: 24px;
-  height: 24px;
-}
-
-.skeleton-row span {
-  display: block;
-  width: 78%;
-  height: 10px;
-  background: linear-gradient(90deg, #eef2f5 25%, #e2e8ee 50%, #eef2f5 75%);
-  background-size: 200% 100%;
-  border-radius: 3px;
-  animation: shimmer 1.25s linear infinite;
-}
-
-@keyframes shimmer {
-  to { background-position: -200% 0; }
-}
-
-.table-footer {
+.filter-sliders,
+.payable-filters,
+.toolbar-search {
   display: flex;
-  min-height: 58px;
+  min-width: 0;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 16px;
-  color: var(--text-secondary);
-  background: #fff;
-  border-top: 1px solid var(--border);
-  font-size: 12px;
 }
 
-.table-footer strong {
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
+.filter-sliders,
+.payable-filters {
+  flex-wrap: wrap;
 }
 
-.pagination select {
-  height: 32px;
-  padding: 0 8px;
-  color: var(--text-secondary);
-  background: #fff;
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
+.records-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--ledger-line);
 }
 
+.filter-sliders { gap: 7px; }
+
+.store-filter-slider {
+  max-width: min(100%, 400px);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.payable-filters {
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+}
+
+.payable-filters,
+.toolbar-search { gap: 6px; }
+
+.toolbar-search { max-width: 100%; }
+
+.keyword-field {
+  display: flex;
+  width: clamp(182px, 22vw, 244px);
+  min-width: 0;
+  height: 29px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px;
+  color: var(--ledger-muted);
+  background: var(--ledger-surface);
+  border: 1px solid var(--ledger-line);
+  border-radius: 6px;
+}
+
+.keyword-field svg { flex: none; }
+
+.keyword-field input {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  color: var(--ledger-text);
+  background: transparent;
+  border: 0;
+  outline: none;
+  font-size: 11px;
+}
+
+.keyword-field input::placeholder { color: var(--ledger-muted); }
+
+.keyword-field input:focus-visible { outline: none; }
+
+.keyword-field:focus-within {
+  border-color: #6ab6a0;
+  box-shadow: 0 0 0 2px var(--ledger-green-soft);
+}
+
+.toolbar-button,
+.toolbar-field input,
+.toolbar-field select,
+.pagination select,
 .pagination button {
+  height: 29px;
+  padding: 0 9px;
+  color: var(--ledger-secondary);
+  background: var(--ledger-surface);
+  border: 1px solid var(--ledger-line);
+  border-radius: 6px;
+  font-size: 11px;
+}
+
+.toolbar-button {
   display: inline-flex;
-  width: 31px;
-  height: 31px;
+  flex: none;
   align-items: center;
   justify-content: center;
-  padding: 0;
-  color: var(--text-secondary);
-  background: #fff;
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
+  gap: 4px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
+.toolbar-button:hover:not(:disabled),
+.pagination button:hover:not(:disabled) {
+  color: var(--ledger-green);
+  border-color: #b8dbd0;
+}
+
+.toolbar-button:disabled,
 .pagination button:disabled {
   cursor: not-allowed;
   opacity: 0.45;
 }
 
-.pagination svg {
-  width: 15px;
-  height: 15px;
+.icon-button { width: 29px; padding: 0; }
+
+.toolbar-field {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  color: var(--ledger-secondary);
+  font-size: 11px;
+  white-space: nowrap;
 }
 
-.page-number {
-  min-width: 58px;
+.toolbar-field input,
+.toolbar-field select {
+  min-width: 0;
+  padding-inline: 6px;
+}
+
+.spinning { animation: finance-spin 0.8s linear infinite; }
+
+@keyframes finance-spin {
+  to { transform: rotate(360deg); }
+}
+
+.table-scroll { overflow-x: auto; }
+
+.records-table {
+  width: 100%;
+  min-width: 825px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+}
+
+.records-table.is-payable { min-width: 925px; }
+
+.party-column { width: 20%; }
+.contact-column { width: 14%; }
+.discount-column { width: 8%; }
+.balance-column { width: 14.5%; }
+.actions-column { width: 100px; }
+.is-payable .actions-column { width: 118px; }
+
+.records-table th,
+.records-table td {
+  padding: 6px 10px;
+  vertical-align: middle;
+}
+
+.records-table th:first-child,
+.records-table td:first-child { padding-left: 16px; }
+
+.records-table thead th {
+  height: 33px;
+  color: var(--ledger-secondary);
+  background: var(--ledger-soft);
+  border-bottom: 1px solid var(--ledger-line);
+  font-size: 11px;
+  font-weight: 650;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.records-table tbody td {
+  height: 48px;
+  border-bottom: 1px solid var(--ledger-row-line);
+}
+
+.records-table tbody tr:last-child td { border-bottom: 0; }
+
+.records-table tbody tr:hover { background: #f9fbfc; }
+
+.records-table .money-column,
+.records-table .money-cell {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.records-table .money-cell {
+  padding-inline: 8px 10px;
+  overflow-wrap: anywhere;
+}
+
+.records-table .operation-column {
+  padding-inline: 6px;
   text-align: center;
+}
+
+.party-name {
+  display: block;
+  color: var(--ledger-text);
+  font-size: 12px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.party-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 5px;
+  margin-top: 3px;
+}
+
+.party-badge {
+  max-width: 100%;
+  padding: 0 5px;
+  color: var(--ledger-secondary);
+  background: var(--ledger-track);
+  border-radius: 3px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 15px;
+  overflow-wrap: anywhere;
+}
+
+.store-badge {
+  color: #406780;
+  background: #edf5fb;
+}
+
+.contact-cell { overflow-wrap: anywhere; }
+
+.contact-phone {
+  display: block;
+  margin-top: 2px;
+  color: var(--ledger-muted);
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 1280px) {
-  .records-toolbar {
-    flex-wrap: wrap;
-  }
-
-  .filter-sliders {
-    max-width: 100%;
-    overflow-x: auto;
-  }
-
-  .search-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-
-  .search-actions {
-    justify-content: flex-end;
-  }
+.records-table thead .balance-cell,
+.records-table .money-cell.debt-amount {
+  background: #f5f8fa;
 }
 
-@media (max-width: 780px) {
-  .summary-panel {
-    overflow-x: visible;
-  }
+.debt-amount {
+  color: var(--ledger-red);
+  font-weight: 700;
+}
+
+.recovered-amount,
+.negative-amount { color: var(--ledger-green); }
+
+.discount-amount { color: var(--ledger-amber); }
+
+.zero-amount { color: var(--ledger-zero); }
+
+.records-table .zero-amount { font-weight: 500; }
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.action-button {
+  display: inline-flex;
+  flex: none;
+  min-height: 25px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  color: var(--ledger-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.action-button + .action-button {
+  border-left: 1px solid var(--ledger-line);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.action-button-primary { color: var(--ledger-green); font-weight: 650; }
+
+.action-button:hover {
+  color: var(--ledger-green);
+  background: var(--ledger-green-soft);
+}
+
+.records-table tfoot {
+  background: var(--ledger-soft);
+  border-top: 1px solid var(--ledger-line);
+  font-weight: 650;
+}
+
+.records-table tfoot th,
+.records-table tfoot td { height: 36px; }
+
+.records-table tfoot .debt-amount { background: #eef3f7; }
+
+.total-label {
+  color: var(--ledger-text);
+  text-align: left;
+}
+
+.records-table .empty-cell {
+  height: 205px;
+  color: var(--ledger-muted);
+  text-align: center;
+}
+
+.empty-cell strong,
+.empty-cell span { display: block; }
+
+.empty-cell strong {
+  margin-top: 8px;
+  color: var(--ledger-secondary);
+  font-size: 13px;
+}
+
+.empty-cell span { margin-top: 4px; }
+
+.empty-mark {
+  display: inline-flex;
+  width: 38px;
+  height: 38px;
+  align-items: center;
+  justify-content: center;
+  color: var(--ledger-muted);
+  background: var(--ledger-track);
+  border-radius: 50%;
+}
+
+.empty-mark svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.skeleton-row span {
+  display: block;
+  width: 76%;
+  height: 9px;
+  background: linear-gradient(90deg, #eef2f5 25%, #e2e8ee 50%, #eef2f5 75%);
+  background-size: 200% 100%;
+  border-radius: 3px;
+  animation: finance-shimmer 1.25s linear infinite;
+}
+
+@keyframes finance-shimmer {
+  to { background-position: -200% 0; }
+}
+
+.table-footer,
+.pagination {
+  display: flex;
+  align-items: center;
+}
+
+.table-footer {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 7px 12px 7px 16px;
+  color: var(--ledger-secondary);
+  border-top: 1px solid var(--ledger-line);
+  font-size: 11px;
+}
+
+.table-footer strong { color: var(--ledger-text); }
+.page-size-note { color: var(--ledger-muted); }
+.pagination { gap: 4px; margin-left: auto; }
+
+.pagination select,
+.pagination button { height: 26px; }
+
+.pagination button {
+  display: inline-flex;
+  min-width: 26px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  cursor: pointer;
+}
+
+.pagination .page-button {
+  border-color: transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.pagination .page-button[aria-current="page"] {
+  color: var(--ledger-green);
+  background: var(--ledger-green-soft);
+  font-weight: 700;
+}
+
+.pagination svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@container (max-width: 900px) {
+  .summary-panel { grid-template-columns: minmax(0, 1fr); }
+  .summary-scope { grid-row: 1; }
+}
+
+@container (max-width: 710px) {
+  .summary-panel { padding: 10px 12px 12px; }
 
   .summary-formula {
     display: grid;
-    min-width: 0;
-    grid-template-columns: 24px minmax(0, 1fr);
-    row-gap: 10px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
 
-  .summary-formula .summary-item {
-    align-items: flex-start;
-    text-align: left;
-  }
+  .summary-item-result { grid-column: 1 / -1; min-width: 0; }
+  .summary-term { gap: 7px; }
+  .summary-item:not(.summary-item-result) strong { font-size: 14px; }
+}
 
-  .summary-formula .summary-item-result {
-    grid-column: 1 / -1;
-    align-items: center;
-    text-align: center;
-  }
+@container (max-width: 640px) {
+  .records-toolbar { grid-template-columns: minmax(0, 1fr); padding: 8px 10px; }
+  .payable-filters { justify-content: flex-start; }
+  .keyword-field { flex: 1; width: auto; }
+  .segment-button { min-height: 28px; }
+  .summary-scope .segment-button { min-height: 25px; }
+  .pagination select, .pagination button { height: 29px; }
+}
 
-  .summary-formula .summary-operator:nth-child(2) {
-    grid-column: 1;
-    grid-row: 2;
-  }
-
-  .summary-formula .summary-item:nth-child(3) {
-    grid-column: 2;
-    grid-row: 2;
-  }
-
-  .summary-formula .summary-operator:nth-child(4) {
-    grid-column: 1;
-    grid-row: 3;
-  }
-
-  .summary-formula .summary-item:nth-child(5) {
-    grid-column: 2;
-    grid-row: 3;
-  }
-
-  .summary-formula .summary-operator:nth-child(6) {
-    grid-column: 1;
-    grid-row: 4;
-  }
-
-  .summary-formula .summary-item:nth-child(7) {
-    grid-column: 2;
-    grid-row: 4;
-  }
-
-  .summary-formula .summary-operator:nth-child(8) {
-    grid-column: 1;
-    grid-row: 5;
-  }
-
-  .summary-formula .summary-item:nth-child(9) {
-    grid-column: 2;
-    grid-row: 5;
-  }
-
-  .search-panel { padding: 14px 16px; }
-  .search-grid { grid-template-columns: minmax(0, 1fr); }
-
-  .records-toolbar,
-  .table-footer {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .toolbar-actions {
-    width: 100%;
-    justify-content: flex-end;
-  }
-
-  .records-toolbar > .toolbar-actions {
-    margin-left: 0;
-  }
-
-  .filter-sliders {
-    width: 100%;
-    align-items: stretch;
-  }
-
-  .store-filter-slider,
-  .status-filter-slider {
-    max-width: 100%;
-    overflow-x: auto;
-  }
+@media (prefers-reduced-motion: reduce) {
+  .spinning, .skeleton-row span { animation: none; }
 }
 </style>
