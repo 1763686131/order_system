@@ -1757,6 +1757,7 @@ import {
   normalizeLogisticsCopyFields
 } from '@/utils/logisticsCopy'
 import { getStores } from '@/utils/storeHelper'
+import { copyTextWithExecCommand, copyToClipboard } from '@/utils/tools'
 import { toChineseMoney } from '@/utils/chineseMoney'
 import { DATA_STYLE, TITLE_STYLE, exportToExcel } from '@/utils/excelExport'
 import { useAdminStickyPanel } from '@/composables/useAdminStickyPanel'
@@ -1824,7 +1825,8 @@ const orders = ref([])
 const loading = ref(false)
 const batchDeleting = ref(false)
 let orderChangesDuringLoad = null
-const stores = ref([])
+const accessibleStores = ref([])
+const stores = computed(() => accessibleStores.value.filter(store => store.status === 'active'))
 const products = ref([]) // 商品列表，用于反查商品名称
 const warehouses = ref([])
 const mobileCreateWizardOpen = ref(false)
@@ -2249,11 +2251,7 @@ const fetchOrdersData = async () => {
     if (orderChangesDuringLoad !== changes) return
 
     const storesData = Array.isArray(storesResult.value) ? storesResult.value : []
-    stores.value = filterAccessibleOptions(
-      storesData.filter(store => store.status === 'active'),
-      userStore,
-      'store'
-    )
+    accessibleStores.value = filterAccessibleOptions(storesData, userStore, 'store')
     if (
       filters.value.category &&
       !stores.value.some(store => filters.value.category === `${store.name}订单`)
@@ -3227,9 +3225,19 @@ const handleAdd = () => {
     }
     const selectedStore = stores.value.find(store => filters.value.category === `${store.name}订单`)
     const initialStore = selectedStore || (stores.value.length === 1 ? stores.value[0] : null)
+    const senderDefaults = {}
+    for (const order of orders.value) {
+      if (!order.shipmentId || order.shipmentId <= (senderDefaults[order.store_id]?.shipmentId ?? 0)) continue
+      senderDefaults[order.store_id] = {
+        shipmentId: order.shipmentId,
+        sender_name: order.sender_name,
+        sender_address: order.sender_address
+      }
+    }
     window.triggerShippedActionModal(null, 'create', {
       stores: stores.value,
-      store_id: initialStore?.id ?? ''
+      store_id: initialStore?.id ?? '',
+      senderDefaults
     })
     return
   }
@@ -3373,7 +3381,16 @@ const canEditLogistics = order => !order.shipmentId || canManageShipments.value
 const handleEdit = (order) => {
   if (!canEditLogistics(order)) return
   closeDetailModal()
-  const record = order.shipmentId ? { ...order, store_name: getStoreName(order) } : order
+  const record = { ...order, store_name: getStoreName(order) }
+  if (order.shipmentId) {
+    const storeId = getOrderStoreId(order)
+    const currentStore = accessibleStores.value.find(store => store.id === storeId)
+    record.stores = stores.value
+    if (currentStore?.status !== 'active') {
+      const name = currentStore ? `${currentStore.name}（当前门店）` : `当前门店 #${storeId}`
+      record.stores = [{ id: storeId, name }, ...stores.value]
+    }
+  }
   window.triggerShippedActionModal(order.id, 'edit', record)
 }
 
@@ -3513,52 +3530,9 @@ const refreshLogisticsCopySettings = () => {
   })
 }
 
-const copyTextWithExecCommand = text => {
-  const textarea = document.createElement('textarea')
-  const previousFocus = document.activeElement
-  const previousScrollY = window.scrollY
-  textarea.value = text
-  textarea.setAttribute('readonly', '')
-  textarea.setAttribute('aria-hidden', 'true')
-  textarea.style.position = 'fixed'
-  textarea.style.top = '0'
-  textarea.style.left = '0'
-  textarea.style.width = '1px'
-  textarea.style.height = '1px'
-  textarea.style.padding = '0'
-  textarea.style.border = '0'
-  textarea.style.opacity = '0'
-  textarea.style.fontSize = '16px'
-  let copied = false
-  try {
-    document.body.appendChild(textarea)
-    textarea.focus({ preventScroll: true })
-    textarea.select()
-    textarea.setSelectionRange(0, textarea.value.length)
-    copied = document.execCommand('copy')
-  } catch {
-    copied = false
-  } finally {
-    textarea.remove()
-    if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
-      previousFocus.focus({ preventScroll: true })
-    }
-    window.scrollTo(window.scrollX, previousScrollY)
-  }
-  return copied
-}
-
 const copyOrderText = async text => {
-  try {
-    await navigator.clipboard.writeText(text)
-    showCopyMessage('复制成功')
-  } catch {
-    if (copyTextWithExecCommand(text)) {
-      showCopyMessage('复制成功')
-    } else {
-      showCopyMessage('复制失败，请手动复制', 'error')
-    }
-  }
+  const copied = await copyToClipboard(text)
+  showCopyMessage(copied ? '复制成功' : '复制失败，请手动复制', copied ? 'success' : 'error')
 }
 
 const copyRecipientInfo = order => {
@@ -3686,7 +3660,10 @@ const updateLogisticsShipment = ({ shipment, created }) => {
   const row = toLogisticsRow(shipment)
   orderChangesDuringLoad?.shipments.set(row.id, row)
   orders.value = [row, ...orders.value.filter(item => item.id !== row.id)]
-  if (!created) return
+  if (!created) {
+    currentPage.value = Math.min(currentPage.value, totalPages.value)
+    return
+  }
   const index = filteredOrders.value.findIndex(item => item.id === row.id)
   if (index < 0) {
     showNotice('物流单已保存，当前筛选条件下未显示该单据', 'info')
@@ -3699,7 +3676,7 @@ const handleShippingClick = (order) => {
   closeDetailModal()
 
   // 物流录入与订单审核相互独立
-  window.triggerShippedActionModal(order.id, 'entry', order)
+  window.triggerShippedActionModal(order.id, 'entry', { ...order, store_name: getStoreName(order) })
 }
 
 const handleLogisticsAction = (order) => {

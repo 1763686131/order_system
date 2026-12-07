@@ -4,7 +4,7 @@
       v-if="visible"
       id="shippedOrderActionModal"
       class="modal-overlay"
-      @click.self="closeShippedActionModal"
+      @click.self="isReceiptMode && closeShippedActionModal()"
     >
         <section
           class="action-modal"
@@ -34,24 +34,45 @@
                 </svg>
               </div>
               <div class="modal-heading-copy">
-                <span class="modal-eyebrow">{{ isReceiptMode ? '回单管理' : '物流管理' }}</span>
-                <h2 id="actionModalTitle">{{ modalTitle }}</h2>
+                <span v-if="isReceiptMode" class="modal-eyebrow">回单管理</span>
+                <div class="modal-title-line">
+                  <h2 id="actionModalTitle">{{ modalTitle }}</h2>
+                  <button
+                    v-if="isLogisticsMode && documentNumber"
+                    ref="documentNumberButton"
+                    class="document-number-badge"
+                    type="button"
+                    :aria-label="`复制编号 ${documentNumber}`"
+                    title="复制编号"
+                    @mousedown.stop
+                    @click="copyDocumentNumber"
+                  >
+                    {{ documentNumber }}
+                    <Copy :size="13" aria-hidden="true" />
+                  </button>
+                  <span v-else-if="currentMode === 'create'" class="document-number-badge">保存时生成编号</span>
+                </div>
                 <p id="actionModalSubtitle">{{ modalSubtitle }}</p>
+                <span v-if="shipmentNumberError" class="shipment-number-error" role="alert">{{ shipmentNumberError }}</span>
               </div>
             </div>
-            <button
-              type="button"
-              class="modal-close-button"
-              title="关闭"
-              aria-label="关闭弹窗"
-              :disabled="receiptBusy || logisticsSaving"
-              @mousedown.stop
-              @click="closeShippedActionModal"
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m6 6 12 12M18 6 6 18"></path>
-              </svg>
-            </button>
+            <div class="modal-header-actions">
+              <button v-if="isLogisticsEntryMode" class="clear-logistics-button" type="button" title="清空表单" aria-label="清空表单" :disabled="logisticsSaving" @mousedown.stop @click="clearConfirmVisible = true">
+                <Eraser :size="13" aria-hidden="true" />
+                <span>清空表单</span>
+              </button>
+              <button
+                type="button"
+                class="modal-close-button"
+                title="关闭"
+                aria-label="关闭弹窗"
+                :disabled="receiptBusy || logisticsSaving"
+                @mousedown.stop
+                @click="closeShippedActionModal"
+              >
+                <X :size="18" aria-hidden="true" />
+              </button>
+            </div>
           </header>
 
           <div
@@ -69,165 +90,149 @@
               class="logistics-layout"
               aria-label="物流与费用信息"
             >
-              <section v-if="isStandaloneLogistics" class="content-card" aria-label="发货与收货信息">
+              <section class="content-card logistics-contact-card" aria-labelledby="logisticsContactTitle">
                 <div class="card-header">
-                  <div>
-                    <h3>发货与收货信息</h3>
-                  </div>
+                  <h3 id="logisticsContactTitle">{{ isStandaloneLogistics ? '发货与收货信息' : '订单与收货信息' }}</h3>
                 </div>
-                <form ref="shipmentFormElement" class="shipment-form" @submit.prevent="submitEditShipOrder">
-                  <label class="form-item">
-                    <span class="form-label">所属门店</span>
-                    <select v-if="currentMode === 'create'" v-model="shipmentForm.store_id" class="modern-input" required>
-                      <option disabled value="">请选择门店</option>
-                      <option v-for="store in shipmentStores" :key="store.id" :value="store.id">{{ store.name }}</option>
-                    </select>
-                    <input v-else :value="shipmentStoreName" class="modern-input" type="text" readonly />
-                  </label>
-                  <label class="form-item">
-                    <span class="form-label">物流单编号</span>
-                    <input ref="shipmentNumberInput" v-model.trim="shipmentForm.shipment_no" class="modern-input" type="text" :readonly="currentMode !== 'create'" placeholder="保存时自动生成" :aria-invalid="Boolean(shipmentNumberError)" @input="onShipmentNumberInput" />
-                    <span v-if="shipmentNumberError" class="shipment-number-error" role="alert">{{ shipmentNumberError }}</span>
-                  </label>
-                  <label class="form-item">
-                    <span class="form-label">发货人</span>
-                    <input v-model.trim="shipmentForm.sender_name" class="modern-input" maxlength="120" required />
-                  </label>
-                  <label class="form-item">
-                    <span class="form-label">收货人</span>
-                    <input v-model.trim="shipmentForm.receiver_name" class="modern-input" maxlength="120" required />
-                  </label>
-                  <label class="form-item shipment-full-width">
-                    <span class="form-label">收货电话 <span class="optional-text">选填</span></span>
-                    <input v-model.trim="shipmentForm.receiver_phone" class="modern-input" type="tel" autocomplete="tel" maxlength="40" />
-                  </label>
-                  <label class="form-item shipment-full-width">
-                    <span class="form-label">发货地址</span>
-                    <input v-model.trim="shipmentForm.sender_address" class="modern-input" maxlength="500" required />
-                  </label>
-                  <label class="form-item shipment-full-width">
-                    <span class="form-label">收货地址</span>
-                    <input v-model.trim="shipmentForm.receiver_address" class="modern-input" maxlength="500" required />
-                  </label>
-                  <label class="form-item shipment-full-width">
-                    <span class="form-label">物品信息</span>
-                    <textarea v-model.trim="shipmentForm.goods_description" class="modern-input" rows="2" maxlength="2000" placeholder="填写物品名称、规格或件数" required></textarea>
-                  </label>
-                  <label class="form-item shipment-full-width">
-                    <span class="form-label">备注 <span class="optional-text">选填</span></span>
-                    <textarea v-model.trim="shipmentForm.remark" class="modern-input" rows="2" maxlength="1000"></textarea>
-                  </label>
+
+                <form v-if="isStandaloneLogistics" ref="shipmentFormElement" class="contact-card-body shipment-form" @submit.prevent="submitEditShipOrder">
+                  <section class="contact-group" aria-labelledby="shipmentSenderTitle">
+                    <header class="contact-group-header">
+                      <h4 id="shipmentSenderTitle"><span class="contact-mark" aria-hidden="true">发</span>发货方</h4>
+                      <span v-if="currentMode === 'create' && currentSenderDefaults" class="field-note">可沿用上次发货信息</span>
+                    </header>
+                    <div class="contact-fields">
+                      <label class="form-item">
+                        <span class="form-label">所属门店 <span class="required-mark" aria-hidden="true">*</span></span>
+                        <select v-model="shipmentForm.store_id" class="modern-input" required @change="fillShipmentSender">
+                          <option disabled value="">请选择门店</option>
+                          <option v-for="store in shipmentStores" :key="store.id" :value="store.id">{{ store.name }}</option>
+                        </select>
+                      </label>
+                      <label class="form-item">
+                        <span class="form-label">发货人</span>
+                        <input v-model.trim="shipmentForm.sender_name" class="modern-input" maxlength="120" required />
+                      </label>
+                      <label class="form-item full-width">
+                        <span class="form-label">发货地址</span>
+                        <input v-model.trim="shipmentForm.sender_address" class="modern-input" maxlength="500" required />
+                      </label>
+                    </div>
+                  </section>
+
+                  <section class="contact-group" aria-labelledby="shipmentRecipientTitle">
+                    <header class="contact-group-header">
+                      <h4 id="shipmentRecipientTitle"><span class="contact-mark recipient-mark" aria-hidden="true">收</span>收货方</h4>
+                    </header>
+                    <div class="contact-fields">
+                      <label class="form-item">
+                        <span class="form-label">收货人</span>
+                        <input v-model.trim="shipmentForm.receiver_name" class="modern-input" maxlength="120" required />
+                      </label>
+                      <label class="form-item">
+                        <span class="form-label">收货电话 <small class="optional-text">（选填）</small></span>
+                        <input v-model.trim="shipmentForm.receiver_phone" class="modern-input" type="tel" autocomplete="tel" maxlength="40" />
+                      </label>
+                      <label class="form-item full-width">
+                        <span class="form-label">收货地址</span>
+                        <input v-model.trim="shipmentForm.receiver_address" class="modern-input" maxlength="500" required />
+                      </label>
+                    </div>
+                  </section>
+
+                  <div class="contact-fields">
+                    <label class="form-item">
+                      <span class="form-label">物品信息</span>
+                      <textarea v-model.trim="shipmentForm.goods_description" class="modern-input" rows="2" maxlength="2000" placeholder="填写物品名称、规格或件数" required></textarea>
+                    </label>
+                    <label class="form-item">
+                      <span class="form-label">备注 <small class="optional-text">（选填）</small></span>
+                      <textarea v-model.trim="shipmentForm.remark" class="modern-input" rows="2" maxlength="1000"></textarea>
+                    </label>
+                  </div>
                 </form>
+
+                <div v-else class="contact-card-body logistics-display-column">
+                  <section class="contact-group" aria-labelledby="logisticsSaleTitle">
+                    <header class="contact-group-header">
+                      <h4 id="logisticsSaleTitle"><span class="contact-mark" aria-hidden="true">单</span>订单信息</h4>
+                    </header>
+                    <dl class="contact-fields">
+                      <div class="contact-value">
+                        <dt class="form-label">所属门店</dt>
+                        <dd>{{ currentOrderInfo.store || '—' }}</dd>
+                      </div>
+                      <div class="contact-value">
+                        <dt class="form-label">客户名称</dt>
+                        <dd>{{ currentOrderInfo.customer || '—' }}</dd>
+                      </div>
+                    </dl>
+                  </section>
+
+                  <section class="contact-group" aria-labelledby="saleRecipientTitle">
+                    <header class="contact-group-header">
+                      <h4 id="saleRecipientTitle"><span class="contact-mark recipient-mark" aria-hidden="true">收</span>收货方</h4>
+                    </header>
+                    <dl class="contact-fields">
+                      <div class="contact-value">
+                        <dt class="form-label">收货人</dt>
+                        <dd>{{ currentOrderInfo.receiverName || '—' }}</dd>
+                      </div>
+                      <div class="contact-value">
+                        <dt class="form-label">收货电话</dt>
+                        <dd>{{ currentOrderInfo.receiverPhone || '—' }}</dd>
+                      </div>
+                      <div class="contact-value full-width">
+                        <dt class="form-label">收货地址</dt>
+                        <dd>{{ currentOrderInfo.receiverAddress || '—' }}</dd>
+                      </div>
+                    </dl>
+                  </section>
+
+                  <section v-if="currentOrderInfo.goodsInfo" class="order-goods-summary" aria-labelledby="logisticsGoodsTitle">
+                    <header class="contact-group-header">
+                      <h4 id="logisticsGoodsTitle">订单商品信息</h4>
+                      <button
+                        v-if="shouldShowGoodsToggle"
+                        type="button"
+                        class="goods-toggle-button"
+                        :aria-expanded="goodsExpanded"
+                        aria-controls="logisticsGoodsSummary"
+                        @click="goodsExpanded = !goodsExpanded"
+                      >
+                        {{ goodsExpanded ? '收起' : `展开全部（${currentOrderInfo.goodsItemCount}种）` }}
+                        <ChevronDown :size="14" aria-hidden="true" :class="{ expanded: goodsExpanded }" />
+                      </button>
+                    </header>
+                    <pre id="logisticsGoodsSummary" class="goods-summary">{{ displayedGoodsInfo }}</pre>
+                  </section>
+                </div>
               </section>
 
-              <div v-else class="logistics-display-column">
-                <section class="content-card logistics-card" aria-label="客户与收货信息">
-              <div class="card-header">
-                <div>
-                  <h3>客户与收货信息</h3>
-                  <p>当前订单的客户和收货信息</p>
-                </div>
-              </div>
-
-              <div class="card-body">
-                <div class="summary-grid">
-                  <div class="summary-item">
-                    <span>客户名称</span>
-                    <strong :title="currentOrderInfo.customer || '-'">
-                      {{ currentOrderInfo.customer || '-' }}
-                    </strong>
-                  </div>
-                  <div class="summary-item">
-                    <span>收货人信息</span>
-                    <strong :title="currentOrderInfo.receiverDisplay || '-'">
-                      {{ currentOrderInfo.receiverDisplay || '-' }}
-                    </strong>
-                  </div>
-                  <div
-                    v-if="currentOrderInfo.receiverAddress"
-                    class="summary-item summary-item-address"
-                  >
-                    <span>收货地址</span>
-                    <strong :title="currentOrderInfo.receiverAddress">
-                      {{ currentOrderInfo.receiverAddress }}
-                    </strong>
-                  </div>
+              <section class="content-card logistics-input-card" aria-labelledby="logisticsEntryTitle">
+                <div class="card-header">
+                  <h3 id="logisticsEntryTitle">物流与费用录入</h3>
                 </div>
 
-              </div>
-                </section>
-
-                <section
-                  v-if="currentOrderInfo.goodsInfo"
-                  class="content-card goods-card"
-                  aria-label="订单商品信息"
-                >
-              <div class="card-header compact">
-                <div>
-                  <h3>订单商品信息</h3>
-                  <p>当前订单的商品与件数摘要</p>
-                </div>
-                <button
-                  v-if="shouldShowGoodsToggle"
-                  type="button"
-                  class="goods-toggle-button"
-                  :aria-expanded="goodsExpanded"
-                  @click="goodsExpanded = !goodsExpanded"
-                >
-                  {{ goodsExpanded ? '收起' : `展开全部（${currentOrderInfo.goodsItemCount}种）` }}
-                  <svg
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                    :class="{ expanded: goodsExpanded }"
-                  >
-                    <path d="m7 10 5 5 5-5"></path>
-                  </svg>
-                </button>
-              </div>
-              <pre class="goods-summary">{{ displayedGoodsInfo }}</pre>
-                </section>
-              </div>
-
-              <section
-                class="content-card logistics-input-card"
-              aria-label="物流与费用录入"
-              >
-              <div class="card-header">
-                <div>
-                  <h3>物流与费用录入</h3>
-                  <p>填写发货方式、承运信息及费用</p>
-                </div>
-              </div>
-
-              <div class="card-body">
-                <div class="form-grid logistics-input-grid">
-                  <div class="form-item shipping-method-field">
-                    <span class="form-label">发货方式</span>
-                    <div
-                      class="shipping-method-options"
-                      role="radiogroup"
-                      aria-label="发货方式"
-                    >
+                <form ref="logisticsFormElement" class="logistics-input-body" @submit.prevent="isLogisticsEntryMode && submitEditShipOrder()">
+                  <div class="form-item">
+                    <span class="form-label" id="shippingMethodLabel">发货方式</span>
+                    <div class="shipping-method-options" role="radiogroup" aria-labelledby="shippingMethodLabel">
                       <label
                         v-for="option in shippingMethodOptions"
                         :key="option.value"
                         class="shipping-method-option"
                         :class="{ selected: shippingMethod === option.value }"
                       >
-                        <input
-                          v-model="shippingMethod"
-                          type="radio"
-                          name="shippingMethod"
-                          :value="option.value"
-                        />
+                        <input v-model="shippingMethod" type="radio" name="shippingMethod" :value="option.value" />
                         <span class="shipping-method-radio" aria-hidden="true"></span>
                         <span>{{ option.label }}</span>
                       </label>
                     </div>
                   </div>
 
-                  <div v-if="shippingMethod === '4'" class="form-item custom-method-field">
-                    <label for="shippingCustom">自定义发货方式</label>
+                  <div v-if="shippingMethod === '4'" class="form-item">
+                    <label for="shippingCustom" class="form-label">自定义发货方式</label>
                     <input
                       id="shippingCustom"
                       v-model="shippingCustom"
@@ -236,130 +241,117 @@
                       placeholder="请输入发货方式名称"
                     />
                   </div>
-                </div>
 
-                <div v-if="carrierTags.length" id="auditCarrierTags" class="carrier-tags">
-                  <span class="carrier-tags-label">常用承运商</span>
-                  <button
-                    v-for="tag in carrierTags"
-                    :key="tag"
-                    type="button"
-                    class="carrier-tag"
-                    :class="{ active: carrierName === tag }"
-                    @click="carrierName = tag"
-                  >
-                    {{ tag }}
-                  </button>
-                </div>
-
-                <div class="form-grid">
-                  <div class="form-item">
-                    <label for="auditCarrierName">物流公司 / 承运车队</label>
-                    <input
-                      id="auditCarrierName"
-                      v-model="carrierName"
-                      class="modern-input"
-                      :maxlength="isStandaloneLogistics ? 120 : undefined"
-                      placeholder="如：三志物流、顺丰快递"
-                    />
-                  </div>
-
-                  <div class="form-item">
-                    <label for="auditLogisticsNo">
-                      物流单号 / 运输凭证
-                      <span class="optional-text">选填</span>
-                    </label>
-                    <input
-                      id="auditLogisticsNo"
-                      v-model="logisticsNo"
-                      class="modern-input"
-                      :maxlength="isStandaloneLogistics ? 160 : undefined"
-                      placeholder="请输入运单号、司机电话等"
-                    />
-                  </div>
-                </div>
-
-                <div class="cost-section">
-                  <div class="form-item freight-field">
-                    <label for="freightCost">运费</label>
-                    <div class="money-input">
-                      <span aria-hidden="true">¥</span>
+                  <div class="contact-fields logistics-carrier-fields">
+                    <div class="form-item">
+                      <label for="auditCarrierName" class="form-label">物流公司 / 承运车队</label>
                       <input
-                        id="freightCost"
-                        v-model.number="freightCost"
-                        type="number"
+                        id="auditCarrierName"
+                        v-model="carrierName"
                         class="modern-input"
-                        placeholder="0.00"
-                        step="0.01"
-                        min="0"
+                        :maxlength="isStandaloneLogistics ? 120 : undefined"
+                        placeholder="如三志物流、顺丰快递"
+                      />
+                    </div>
+                    <div class="form-item">
+                      <label for="auditLogisticsNo" class="form-label">
+                        物流单号 / 运输凭证 <small class="optional-text">（选填）</small>
+                      </label>
+                      <input
+                        id="auditLogisticsNo"
+                        v-model="logisticsNo"
+                        class="modern-input"
+                        :maxlength="isStandaloneLogistics ? 160 : undefined"
+                        placeholder="输入运单号、司机电话等"
                       />
                     </div>
                   </div>
 
-                  <div class="other-costs">
-                    <div class="field-heading">
-                      <div>
-                        <strong>其它费用</strong>
-                        <span>装卸、送货等附加费用</span>
-                      </div>
-                      <button type="button" class="text-action" @click="addOtherCost">
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="M12 5v14M5 12h14"></path>
-                        </svg>
-                        添加费用
+                  <div v-if="sortedCarrierTags.length" id="auditCarrierTags" class="form-item">
+                    <span class="form-label">常用承运商</span>
+                    <div class="carrier-tags">
+                      <button
+                        v-for="tag in sortedCarrierTags"
+                        :key="tag"
+                        type="button"
+                        class="carrier-tag"
+                        :class="{ active: carrierName.trim() === tag }"
+                        :aria-pressed="carrierName.trim() === tag"
+                        @click="carrierName = tag"
+                      >
+                        <Check v-if="carrierName.trim() === tag" :size="12" aria-hidden="true" />
+                        {{ tag }}
                       </button>
                     </div>
+                  </div>
 
-                    <div v-if="otherCosts.length" class="cost-list">
-                      <div
-                        v-for="(item, index) in otherCosts"
-                        :key="index"
-                        class="cost-row"
-                      >
-                        <input
-                          v-model="item.note"
-                          type="text"
-                          class="modern-input"
-                          placeholder="费用说明"
-                          :aria-label="`第 ${index + 1} 项其它费用说明`"
-                        />
+                  <section class="cost-section" aria-label="费用">
+                    <div class="cost-entry">
+                      <div class="form-item">
+                        <label for="freightCost" class="form-label">基础运费</label>
                         <div class="money-input">
                           <span aria-hidden="true">¥</span>
                           <input
-                            v-model.number="item.amount"
+                            id="freightCost"
+                            v-model.number="freightCost"
                             type="number"
                             class="modern-input"
                             placeholder="0.00"
                             step="0.01"
                             min="0"
-                            :aria-label="`第 ${index + 1} 项其它费用金额`"
+                            @focus="selectZeroFreight"
                           />
                         </div>
-                        <button
-                          type="button"
-                          class="remove-cost-button"
-                          title="删除该费用"
-                          :aria-label="`删除第 ${index + 1} 项其它费用`"
-                          @click="removeOtherCost(index)"
-                        >
-                          <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"></path>
-                          </svg>
-                        </button>
+                      </div>
+                      <div class="form-item">
+                        <span class="form-label">快捷添加附加费</span>
+                        <div class="quick-cost-actions">
+                          <button v-for="name in quickCostNames" :key="name" type="button" class="quick-cost-button" :disabled="costLimitReached" @click="addOtherCost(name)">
+                            <Plus :size="12" aria-hidden="true" />{{ name }}
+                          </button>
+                          <button type="button" class="quick-cost-button custom-cost-button" :disabled="costLimitReached" @click="addOtherCost()">
+                            <Plus :size="12" aria-hidden="true" />自定义费用
+                          </button>
+                        </div>
                       </div>
                     </div>
-                    <div v-else class="empty-costs">暂无其它费用，可按需添加。</div>
-                  </div>
-                </div>
 
-                <div class="total-strip">
-                  <div>
-                    <span>费用合计</span>
-                    <small>运费与其它费用总和</small>
-                  </div>
-                  <strong>¥ {{ totalCost.toFixed(2) }}</strong>
-                </div>
-              </div>
+                    <div class="other-costs">
+                      <div class="cost-heading">
+                        <span class="form-label">其它费用</span>
+                        <span v-if="otherCosts.length" class="field-note">共 {{ otherCosts.length }} 项</span>
+                      </div>
+                      <div v-if="otherCosts.length" ref="costListElement" class="cost-list">
+                        <div v-for="(item, index) in otherCosts" :key="item.id" class="cost-row">
+                          <input
+                            v-model="item.note"
+                            type="text"
+                            class="modern-input cost-note"
+                            placeholder="费用说明"
+                            :maxlength="isStandaloneLogistics ? 120 : undefined"
+                            :aria-label="`第 ${index + 1} 项其它费用说明`"
+                          />
+                          <div class="money-input">
+                            <span aria-hidden="true">¥</span>
+                            <input
+                              v-model.number="item.amount"
+                              type="number"
+                              class="modern-input"
+                              placeholder="0.00"
+                              step="0.01"
+                              min="0"
+                              :aria-label="`第 ${index + 1} 项其它费用金额`"
+                            />
+                          </div>
+                          <button type="button" class="remove-cost-button" title="删除该费用" :aria-label="`删除第 ${index + 1} 项其它费用`" @click="removeOtherCost(index)">
+                            <X :size="14" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                      <span v-else class="field-note">暂无附加费用</span>
+                    </div>
+                  </section>
+                </form>
               </section>
             </div>
 
@@ -461,8 +453,14 @@
             </section>
           </div>
 
-          <footer class="action-modal-footer">
+          <footer class="action-modal-footer" :class="{ 'logistics-footer': isLogisticsMode }">
+            <div v-if="isLogisticsMode" class="logistics-total">
+              <span>费用合计</span>
+              <strong>¥ {{ totalCost.toFixed(2) }}</strong>
+              <small>（基础运费 ¥{{ baseFreight.toFixed(2) }} + 其它费用 ¥{{ additionalCost.toFixed(2) }}）</small>
+            </div>
             <button
+              v-else
               type="button"
               class="button button-secondary"
               :disabled="receiptBusy || logisticsSaving"
@@ -471,6 +469,9 @@
               关闭
             </button>
             <div class="footer-actions">
+              <button v-if="isLogisticsMode" class="button button-secondary" type="button" :disabled="logisticsSaving" @click="closeShippedActionModal">
+                取消
+              </button>
               <button
                 v-if="currentMode === 'audit'"
                 id="btnAuditRevoke"
@@ -497,6 +498,7 @@
                 :disabled="logisticsSaving"
                 @click="submitEditShipOrder"
               >
+                <Check v-if="!logisticsSaving" :size="15" aria-hidden="true" />
                 {{ logisticsSaving ? '正在保存…' : logisticsSubmitText }}
               </button>
               <button
@@ -591,6 +593,14 @@
   </teleport>
 
   <CustomModal
+    v-model:visible="clearConfirmVisible"
+    title="清空表单"
+    message="确定清空本次填写的内容吗？"
+    confirm-text="清空"
+    danger
+    @confirm="clearLogisticsForm"
+  />
+  <CustomModal
     v-model:visible="deleteConfirmVisible"
     type="warning"
     title="删除回单凭证"
@@ -604,11 +614,13 @@
 
 <script setup>
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { Check, ChevronDown, Copy, Eraser, Plus, X } from '@lucide/vue'
 import { useUserStore } from '@/stores/user'
 import { useOrderStore } from '@/stores/order'
 import request from '@/api/request'
 import CustomModal from '@/components/CustomModal.vue'
 import { documentNumberProblem } from '@/utils/documentNumbers'
+import { copyToClipboard } from '@/utils/tools'
 
 const userStore = useUserStore()
 const orderStore = useOrderStore()
@@ -619,12 +631,14 @@ const visible = ref(false)
 const targetOrderId = ref(null)
 const targetShipmentId = ref(null)
 const shipmentFormElement = ref(null)
+const logisticsFormElement = ref(null)
 const shipmentStores = ref([])
-const shipmentStoreName = ref('')
+const shipmentSenderDefaults = ref({})
 const shipmentForm = ref({})
-const shipmentNumberInput = ref(null)
+const documentNumberButton = ref(null)
 const shipmentNumberError = ref('')
-let shipmentNumberEdited = false
+let appliedSenderDefaults = {}
+let originalShipmentStoreId = null
 let shipmentRequestKey = ''
 const logisticsSaving = ref(false)
 const modalTitle = ref('已出库订单管理')
@@ -632,6 +646,7 @@ const modalSubtitle = ref('请选择对当前出库订单的操作指令')
 const logisticsSubmitText = ref('修改完成')
 const currentMode = ref('entry')
 const deleteConfirmVisible = ref(false)
+const clearConfirmVisible = ref(false)
 const goodsExpanded = ref(false)
 
 const isLogisticsEntryMode = computed(() =>
@@ -639,6 +654,8 @@ const isLogisticsEntryMode = computed(() =>
 )
 const isLogisticsMode = computed(() => currentMode.value === 'audit' || isLogisticsEntryMode.value)
 const isStandaloneLogistics = computed(() => currentMode.value === 'create' || targetShipmentId.value !== null)
+const documentNumber = computed(() => isStandaloneLogistics.value ? shipmentForm.value.shipment_no : currentOrderInfo.value.orderNumber)
+const currentSenderDefaults = computed(() => shipmentSenderDefaults.value[shipmentForm.value.store_id])
 const documentEndpoint = computed(() => targetShipmentId.value === null
   ? `/orders/${targetOrderId.value}`
   : `/logistics-shipments/${targetShipmentId.value}`)
@@ -660,8 +677,11 @@ const displayedGoodsInfo = computed(() => {
 
 // 当前订单信息
 const currentOrderInfo = ref({
+  orderNumber: '',
+  store: '',
   customer: '',
-  receiverDisplay: '',
+  receiverName: '',
+  receiverPhone: '',
   receiverAddress: '',
   goodsInfo: '',
   goodsPreview: '',
@@ -679,19 +699,10 @@ const dragStartX = ref(0)
 const dragStartY = ref(0)
 const modalX = ref(0)
 const modalY = ref(0)
-const modalViewportHeight = ref(0)
 
 const modalStyle = computed(() => ({
-  transform: `translate(${modalX.value}px, ${modalY.value}px)`,
-  height: isLogisticsMode.value && modalViewportHeight.value
-    ? `${modalViewportHeight.value}px`
-    : undefined
+  transform: `translate(${modalX.value}px, ${modalY.value}px)`
 }))
-
-const updateModalViewportHeight = () => {
-  const viewportHeight = window.innerHeight || document.documentElement.clientHeight
-  modalViewportHeight.value = Math.min(880, Math.max(320, viewportHeight - 48))
-}
 
 // 显示顶部消息提示
 const showMessage = (text, type = 'success') => {
@@ -785,32 +796,41 @@ const shippingMethodOptions = [
   { value: '3', label: '专车' },
   { value: '4', label: '其它' }
 ]
+const carrierNamePatterns = [
+  /物流|货运|专线|运输/,
+  /零担|快运|安能|德邦/,
+  /快递|速递|速运|顺丰|邮政|中通|圆通|申通|韵达|极兔|京东/
+]
+const sortedCarrierTags = computed(() => {
+  const preferred = carrierNamePatterns[shippingMethod.value]
+  if (!preferred) return carrierTags.value
+  return [...carrierTags.value].sort((a, b) => Number(preferred.test(b)) - Number(preferred.test(a)))
+})
 
-// 运费相关
 const freightCost = ref(0)
-const otherCosts = ref([]) // 其它费用数组
-
-// 添加其它费用项
-const addOtherCost = () => {
-  otherCosts.value.push({
-    note: '',
-    amount: 0
-  })
+const otherCosts = ref([])
+const quickCostNames = ['装卸费', '送货费', '保价费']
+const costListElement = ref(null)
+const costLimitReached = computed(() => isStandaloneLogistics.value && otherCosts.value.length >= 49)
+let nextCostId = 0
+const newCost = (note, amount) => ({ id: ++nextCostId, note, amount })
+const selectZeroFreight = event => {
+  if (event.target.value && Number(event.target.value) === 0) event.target.select()
 }
-
-// 删除其它费用项
+const addOtherCost = async (note = '') => {
+  if (costLimitReached.value) return
+  otherCosts.value.push(newCost(note, ''))
+  await nextTick()
+  const row = costListElement.value?.lastElementChild
+  row?.querySelector(note ? '.money-input input' : '.cost-note')?.focus()
+}
 const removeOtherCost = (index) => {
   otherCosts.value.splice(index, 1)
 }
 
-// 计算总金额
-const totalCost = computed(() => {
-  const freight = Number(freightCost.value) || 0
-  const othersSum = otherCosts.value.reduce((sum, item) => {
-    return sum + (Number(item.amount) || 0)
-  }, 0)
-  return freight + othersSum
-})
+const baseFreight = computed(() => Number(freightCost.value) || 0)
+const additionalCost = computed(() => otherCosts.value.reduce((sum, item) => sum + (Number(item.amount) || 0), 0))
+const totalCost = computed(() => baseFreight.value + additionalCost.value)
 
 const buildFreightCosts = (includeInvalid = false) => [
   { type: 'freight', note: '运费', amount: Number(freightCost.value || 0) },
@@ -860,14 +880,16 @@ const getGoodsDisplayData = (order) => {
     }
   }
 
-  if (order.order_goods && order.order_goods.length > 0) {
+  if (Array.isArray(order.order_goods) && order.order_goods.length > 0) {
     const lines = order.order_goods.map((item, index) =>
-      `${index + 1}. ${item.goods_name} ${item.spec} x${item.quantity}${item.unit || ''} (${item.packages}件)`
+      `${index + 1}. ${item.goods_name || '—'}${item.spec ? ` ${item.spec}` : ''} × ${item.quantity ?? 0}${item.unit || ''}（${item.packages ?? 0}件）`
     )
-    const totalQty = order.order_goods.reduce((sum, item) => sum + (item.quantity || 0), 0)
-    const totalPkg = order.order_goods.reduce((sum, item) => sum + (item.packages || 0), 0)
-    const unit = order.order_goods[0]?.unit || ''
-    const totalLine = `总计：${totalQty}${unit}，${totalPkg}件`
+    const totalPkg = order.total_packages ?? order.order_goods.reduce((sum, item) => sum + (Number(item.packages) || 0), 0)
+    const units = new Set(order.order_goods.map(item => item.unit || ''))
+    const totalQty = order.order_goods.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0)
+    const totalLine = units.size === 1
+      ? `总计：${totalQty}${order.order_goods[0].unit || ''}，${totalPkg}件`
+      : `共 ${lines.length} 种商品，${totalPkg}件`
     return {
       fullText: [...lines, totalLine].join('\n'),
       previewText: [...lines.slice(0, 2), totalLine].join('\n'),
@@ -887,11 +909,9 @@ const getGoodsDisplayData = (order) => {
 const fetchCarrierTags = async () => {
   try {
     const response = await request({ url: '/carrier_tags', method: 'GET' })
-    if (Array.isArray(response) && response.length > 0) {
-      carrierTags.value = response
-    } else {
-      carrierTags.value = []
-    }
+    carrierTags.value = Array.isArray(response)
+      ? [...new Set(response.filter(tag => typeof tag === 'string').map(tag => tag.trim()).filter(Boolean))]
+      : []
   } catch (error) {
     carrierTags.value = []
   }
@@ -938,23 +958,56 @@ const loadOrderLogistics = (order) => {
     if (item.type === 'freight') {
       freightCost.value = item.amount || 0
     } else if (item.type === 'other') {
-      otherCosts.value.push({
-        note: item.note || '',
-        amount: item.amount || 0
-      })
+      otherCosts.value.push(newCost(item.note || '', item.amount || 0))
     }
   })
 }
 
-const onShipmentNumberInput = () => {
-  shipmentNumberEdited = true
-  shipmentNumberError.value = ''
+const fillShipmentSender = () => {
+  if (currentMode.value !== 'create') return
+  const fields = shipmentForm.value
+  const defaults = currentSenderDefaults.value || {}
+  for (const key of ['sender_name', 'sender_address']) {
+    if (!fields[key] || fields[key] === appliedSenderDefaults[key]) fields[key] = defaults[key] || ''
+  }
+  appliedSenderDefaults = defaults
+}
+
+const resetLogisticsFields = () => {
+  carrierName.value = ''
+  logisticsNo.value = ''
+  freightCost.value = 0
+  otherCosts.value = []
+  shippingMethod.value = '0'
+  shippingCustom.value = ''
+}
+
+const clearLogisticsForm = () => {
+  if (logisticsSaving.value || !isLogisticsEntryMode.value) return
+  resetLogisticsFields()
+  if (isStandaloneLogistics.value) {
+    Object.assign(shipmentForm.value, {
+      sender_name: '',
+      sender_address: '',
+      receiver_name: '',
+      receiver_phone: '',
+      receiver_address: '',
+      goods_description: '',
+      remark: ''
+    })
+    fillShipmentSender()
+  }
+}
+
+const copyDocumentNumber = async () => {
+  const copied = await copyToClipboard(documentNumber.value)
+  showMessage(copied ? '编号已复制' : '复制失败，请手动复制', copied ? 'success' : 'error')
 }
 
 const fillShipmentNumber = async form => {
   try {
     const result = await request.get('/logistics-shipments/next-number')
-    if (visible.value && currentMode.value === 'create' && shipmentForm.value === form && !shipmentNumberEdited) {
+    if (visible.value && currentMode.value === 'create' && shipmentForm.value === form && !shipmentNumberError.value) {
       form.shipment_no = result?.number || ''
     }
   } catch {
@@ -970,7 +1023,7 @@ const open = (orderId, mode, selectedOrder) => {
   targetOrderId.value = orderId
   currentMode.value = mode
   deleteConfirmVisible.value = false
-  shipmentNumberEdited = false
+  clearConfirmVisible.value = false
   shipmentNumberError.value = ''
 
   allOrdersLocal = orderStore.allOrders
@@ -979,8 +1032,10 @@ const open = (orderId, mode, selectedOrder) => {
   )
   targetShipmentId.value = order?.shipmentId ?? null
   if (isStandaloneLogistics.value && isLogisticsEntryMode.value) {
-    shipmentStores.value = mode === 'create' ? selectedOrder?.stores || [] : []
-    shipmentStoreName.value = order?.store_name || (order ? `门店 #${order.store_id}` : '')
+    shipmentStores.value = selectedOrder?.stores || []
+    shipmentSenderDefaults.value = mode === 'create' ? selectedOrder?.senderDefaults || {} : {}
+    appliedSenderDefaults = {}
+    originalShipmentStoreId = order?.store_id ?? null
     shipmentRequestKey = mode === 'create'
       ? Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
       : ''
@@ -995,6 +1050,7 @@ const open = (orderId, mode, selectedOrder) => {
       goods_description: order?.goods_description || '',
       remark: order?.remark || ''
     }
+    fillShipmentSender()
   }
 
   if (isReceiptMode.value) {
@@ -1012,20 +1068,15 @@ const open = (orderId, mode, selectedOrder) => {
     return
   }
 
-  carrierName.value = ''
-  logisticsNo.value = ''
-  freightCost.value = 0
-  otherCosts.value = []
-  shippingMethod.value = '0'
-  shippingCustom.value = ''
+  resetLogisticsFields()
   goodsExpanded.value = false
   const goodsDisplayData = getGoodsDisplayData(order)
   currentOrderInfo.value = {
+    orderNumber: order?.order_number || '',
+    store: order?.store_name || (order?.store_id ? `门店 #${order.store_id}` : ''),
     customer: order?.order_client || '',
-    receiverDisplay: [
-      order?.contact_person || order?.receiver_name || '',
-      order?.contact_phone || order?.receiver_phone || ''
-    ].filter(Boolean).join(' · '),
+    receiverName: order?.contact_person || order?.receiver_name || '',
+    receiverPhone: order?.contact_phone || order?.receiver_phone || '',
     receiverAddress: order?.contact_address || order?.receiver_address || '',
     goodsInfo: goodsDisplayData.fullText,
     goodsPreview: goodsDisplayData.previewText,
@@ -1047,7 +1098,7 @@ const open = (orderId, mode, selectedOrder) => {
     const isEntryMode = mode !== 'edit'
     modalTitle.value = isEntryMode ? '录入物流与运费信息' : '修改物流与运费信息'
     modalSubtitle.value = isEntryMode
-      ? '补充承运、单号与费用信息'
+      ? '物流管理 · 补充承运、单号与费用信息'
       : '更新该订单已有的物流与费用信息'
     logisticsSubmitText.value = isEntryMode ? '录入完成' : '修改完成'
   }
@@ -1058,7 +1109,6 @@ const open = (orderId, mode, selectedOrder) => {
   }
 
   loadModalPosition()
-  updateModalViewportHeight()
   visible.value = true
   if (mode === 'create') void fillShipmentNumber(shipmentForm.value)
 }
@@ -1068,6 +1118,7 @@ const closeShippedActionModal = () => {
   if (receiptBusy.value || logisticsSaving.value) return
   visible.value = false
   deleteConfirmVisible.value = false
+  clearConfirmVisible.value = false
   clearReceiptImage()
   receiptOriginalUrl.value = ''
 }
@@ -1091,6 +1142,7 @@ const submitRevokeShipOrder = async () => {
 
 // 2. 确认审核
 const submitAuditShipOrder = async () => {
+  if (!logisticsFormElement.value?.reportValidity()) return
   const id = targetOrderId.value
 
   const carrier = carrierName.value.trim()
@@ -1164,7 +1216,7 @@ const submitEditShipOrder = async () => {
   const standalone = isStandaloneLogistics.value
   const creating = currentMode.value === 'create'
   if (standalone && !shipmentFormElement.value?.reportValidity()) return
-  shipmentNumberError.value = ''
+  if (!logisticsFormElement.value?.reportValidity()) return
   const carrier = carrierName.value.trim()
   const no = logisticsNo.value.trim()
   const method = shippingMethod.value
@@ -1178,9 +1230,10 @@ const submitEditShipOrder = async () => {
   let response
   try {
     if (standalone) {
-      const { shipment_no: shipmentNumber, ...shipmentDetails } = shipmentForm.value
+      const { shipment_no: shipmentNumber, store_id: storeId, ...shipmentDetails } = shipmentForm.value
       const data = {
-        ...payload, ...shipmentDetails, carrier_name: carrier, tracking_number: no
+        ...payload, ...shipmentDetails, carrier_name: carrier, tracking_number: no,
+        ...(creating || storeId !== originalShipmentStoreId ? { store_id: storeId } : {})
       }
       response = creating
         ? await request.post('/logistics-shipments', { ...data, shipment_no: shipmentNumber, request_key: shipmentRequestKey })
@@ -1199,12 +1252,16 @@ const submitEditShipOrder = async () => {
   } catch (error) {
     const problem = creating && documentNumberProblem(error)
     if (problem) {
-      shipmentNumberEdited = true
-      if (problem.suggestedNumber) shipmentForm.value.shipment_no = problem.suggestedNumber
-      shipmentNumberError.value = problem.message
+      shipmentForm.value.shipment_no = problem.suggestedNumber || ''
+      const duplicate = error.response?.data?.code === 'duplicate_document_number'
+      shipmentNumberError.value = problem.suggestedNumber
+        ? duplicate
+          ? '物流单编号重复，已更新编号，请确认后再次提交。'
+          : '物流单编号已更新，请确认后再次提交。'
+        : error.response.data.message
       logisticsSaving.value = false
       await nextTick()
-      shipmentNumberInput.value?.focus()
+      documentNumberButton.value?.focus()
       return
     }
     showMessage(error.response?.data?.message || '保存物流与运费信息失败，请重试', 'error')
@@ -1393,13 +1450,11 @@ const handleEditEvent = (event) => {
 
 onMounted(() => {
   window.addEventListener('open-shipped-action-modal', handleEditEvent)
-  window.addEventListener('resize', updateModalViewportHeight)
 })
 
 onUnmounted(() => {
   clearReceiptImage()
   window.removeEventListener('open-shipped-action-modal', handleEditEvent)
-  window.removeEventListener('resize', updateModalViewportHeight)
   document.removeEventListener('mousemove', handleMouseMove)
   document.removeEventListener('mouseup', handleMouseUp)
 })
@@ -1449,7 +1504,10 @@ onUnmounted(() => {
 }
 
 .action-modal.is-logistics-modal {
-  width: min(1320px, calc(100vw - 48px));
+  width: min(1120px, calc(100vw - 48px));
+  max-height: min(880px, calc(100vh - 40px));
+  max-height: min(880px, calc(100dvh - 40px));
+  border-radius: 14px;
 }
 
 .action-modal.is-dragging {
@@ -1475,6 +1533,11 @@ onUnmounted(() => {
   cursor: grabbing;
 }
 
+.is-logistics-modal .modal-header {
+  min-height: 66px;
+  padding: 12px 18px 12px 20px;
+}
+
 .modal-heading {
   display: flex;
   min-width: 0;
@@ -1496,7 +1559,6 @@ onUnmounted(() => {
 
 .modal-heading-icon svg,
 .modal-close-button svg,
-.text-action svg,
 .remove-cost-button svg,
 .upload-icon svg,
 .receipt-rotate-button svg,
@@ -1516,6 +1578,64 @@ onUnmounted(() => {
 
 .modal-heading-copy {
   min-width: 0;
+}
+
+.is-logistics-modal .modal-heading-icon {
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  border-radius: 11px;
+  box-sizing: border-box;
+}
+
+.modal-title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.is-logistics-modal .modal-heading-copy h2 {
+  font-size: 17px;
+}
+
+.document-number-badge {
+  display: inline-flex;
+  min-width: 0;
+  min-height: 22px;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  color: #475569;
+  background: #f1f5f9;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+button.document-number-badge {
+  cursor: pointer;
+}
+
+.document-number-badge svg {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+button.document-number-badge:hover {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.shipment-number-error {
+  display: block;
+  margin-top: 4px;
+  color: #b42318;
+  font-size: 12px;
 }
 
 .modal-eyebrow {
@@ -1543,6 +1663,32 @@ onUnmounted(() => {
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.modal-header-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.clear-logistics-button {
+  display: inline-flex;
+  height: 32px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 11px;
+  color: #475569;
+  background: #f1f5f9;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.clear-logistics-button:hover:not(:disabled) {
+  border-color: var(--border-strong);
 }
 
 .modal-close-button {
@@ -1587,70 +1733,27 @@ onUnmounted(() => {
 }
 
 .action-modal-body.logistics-modal-body {
-  overflow-y: auto;
+  height: auto;
+  display: block;
+  padding: 20px;
+  scrollbar-gutter: auto;
 }
 
 .logistics-layout {
   display: grid;
-  grid-template-columns: minmax(360px, 0.86fr) minmax(560px, 1.14fr);
-  align-items: start;
+  grid-template-columns: minmax(0, 0.93fr) minmax(0, 1.07fr);
   gap: 16px;
 }
 
-.logistics-display-column {
-  display: flex;
+.logistics-layout .content-card {
   min-width: 0;
-  flex-direction: column;
-  align-self: start;
-  overflow: hidden;
-  background: var(--panel-bg);
-  border: 1px solid #dfe5ec;
-  border-radius: 7px;
+  border-radius: 11px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
-.logistics-display-column .content-card {
-  overflow: visible;
-  border: 0;
-  border-radius: 0;
-}
-
-.logistics-display-column .content-card + .content-card {
-  border-top: 1px solid var(--border);
-}
-
-.logistics-display-column .card-header h3 {
-  font-size: 16px;
-}
-
-.logistics-display-column .card-header p {
-  font-size: 13px;
-}
-
-.logistics-display-column .summary-item {
-  min-height: 70px;
-}
-
-.logistics-display-column .summary-item span {
-  font-size: 13px;
-}
-
-.logistics-display-column .summary-item strong {
-  font-size: 15px;
-}
-
-.logistics-display-column .goods-summary {
-  padding: 16px;
-  font-size: 13px;
-  line-height: 1.8;
-}
-
-.summary-item-address {
-  grid-column: 1 / -1;
-}
-
-.summary-item-address strong {
-  white-space: normal;
-  overflow-wrap: anywhere;
+.logistics-layout .card-header {
+  min-height: 44px;
+  padding: 9px 15px;
 }
 
 .action-modal-body::-webkit-scrollbar {
@@ -1687,10 +1790,6 @@ onUnmounted(() => {
   box-sizing: border-box;
 }
 
-.card-header.compact {
-  min-height: 54px;
-}
-
 .card-header h3 {
   margin: 0;
   color: var(--text);
@@ -1706,101 +1805,136 @@ onUnmounted(() => {
   line-height: 1.4;
 }
 
-.card-body {
+.contact-card-body,
+.logistics-input-body {
+  display: grid;
+  align-content: start;
+  gap: 11px;
   padding: 15px;
 }
 
-.summary-grid,
-.form-grid {
+.contact-group {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: 7px;
+  padding: 11px 12px;
+  background: #f7f9fb;
+  border: 1px solid var(--border);
+  border-radius: 8px;
 }
 
-.summary-item {
+.contact-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.contact-group-header h4 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.contact-mark {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  place-items: center;
+  color: #fff;
+  background: var(--accent);
+  border-radius: 50%;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.recipient-mark {
+  background: #0891bc;
+}
+
+.contact-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+  margin: 0;
+}
+
+.contact-fields .full-width {
+  grid-column: 1 / -1;
+}
+
+.contact-value {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  justify-content: center;
-  gap: 7px;
-  padding: 0 11px;
-  background: #f8fafc;
-  border: 1px solid var(--border);
-  border-radius: 5px;
+  gap: 3px;
 }
 
-.summary-item span,
-.form-item label {
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.summary-item strong {
-  overflow: hidden;
+.contact-value dd {
+  min-height: 35px;
+  margin: 0;
+  padding: 8px 9px;
   color: var(--text);
-  font-size: 14px;
-  font-weight: 650;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.summary-item small {
-  overflow: hidden;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-sizing: border-box;
+  font-size: 13px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .form-item {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 7px;
-}
-
-.form-item label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  line-height: 1.4;
-}
-
-.custom-method-field {
-  margin-top: 14px;
-}
-
-.shipping-method-field {
-  margin-top: 14px;
+  gap: 3px;
+  margin: 0;
 }
 
 .form-label {
   display: flex;
+  min-height: 22px;
   align-items: center;
-  line-height: 1.4;
+  gap: 3px;
+  margin: 0;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.35;
+}
+
+.required-mark {
+  color: #dc2626;
 }
 
 .shipping-method-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 9px;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 7px;
 }
 
 .shipping-method-option {
   display: inline-flex;
+  min-height: 36px;
   align-items: center;
-  min-height: 38px;
-  gap: 7px;
-  padding: 0 12px;
+  justify-content: center;
+  gap: 5px;
+  margin: 0;
+  padding: 0 5px;
   color: var(--text-secondary);
   background: var(--panel-bg);
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
   cursor: pointer;
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 400;
   line-height: 1;
+  white-space: nowrap;
   transition: color 0.18s ease, background-color 0.18s ease, border-color 0.18s ease;
   user-select: none;
 }
@@ -1811,9 +1945,10 @@ onUnmounted(() => {
 }
 
 .shipping-method-option.selected {
-  color: var(--accent);
+  color: var(--accent-dark);
   background: rgba(var(--accent-rgb), 0.07);
   border-color: var(--accent);
+  font-weight: 650;
 }
 
 .shipping-method-option input {
@@ -1830,7 +1965,8 @@ onUnmounted(() => {
 .shipping-method-radio {
   width: 14px;
   height: 14px;
-  border: 1.5px solid var(--text-muted);
+  flex: 0 0 14px;
+  border: 1px solid var(--border-strong);
   border-radius: 50%;
   box-sizing: border-box;
   transition: border-color 0.18s ease, box-shadow 0.18s ease;
@@ -1845,24 +1981,15 @@ onUnmounted(() => {
   outline-offset: 2px;
 }
 
-.logistics-input-grid {
-  margin-bottom: 14px;
-}
-
-.logistics-input-grid .shipping-method-field,
-.logistics-input-grid .custom-method-field {
-  grid-column: 1 / -1;
-  margin-top: 0;
-}
-
 .modern-input {
   width: 100%;
-  height: 38px;
-  padding: 0 11px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
   color: var(--text);
   background: var(--panel-bg);
   border: 1px solid var(--border-strong);
-  border-radius: 5px;
+  border-radius: 7px;
   outline: none;
   box-sizing: border-box;
   font: inherit;
@@ -1879,56 +2006,28 @@ onUnmounted(() => {
   color: var(--text-muted);
 }
 
-.shipment-form {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: 8px 10px;
-  padding: 12px 14px;
-}
-
-.shipment-form .form-item {
-  gap: 4px;
-}
-
-.shipment-form .form-label {
-  gap: 6px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.shipment-form .modern-input {
-  min-width: 0;
-  height: 32px;
-  padding-inline: 8px;
-}
-
-.shipment-full-width {
-  grid-column: 1 / -1;
-}
-
-.shipment-number-error {
-  color: var(--error, #b42318);
-  font-size: 12px;
-}
-
 .shipment-form textarea.modern-input {
   display: block;
   height: auto;
-  min-height: 46px;
-  padding-block: 6px;
+  min-height: 54px;
+  padding-block: 7px;
+  line-height: 1.45;
   resize: vertical;
 }
 
+.order-goods-summary {
+  min-width: 0;
+  padding: 0 2px;
+}
+
 .goods-summary {
-  margin: 0;
-  padding: 14px 15px;
+  margin: 6px 0 0;
   color: var(--text-secondary);
   font-family: inherit;
   font-size: 12px;
-  line-height: 1.7;
+  line-height: 1.65;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .goods-toggle-button {
@@ -1970,63 +2069,65 @@ onUnmounted(() => {
 
 .carrier-tags {
   display: flex;
-  min-height: 25px;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 7px;
-  margin-bottom: 14px;
-}
-
-.carrier-tags-label {
-  margin-right: 2px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
+  gap: 6px;
 }
 
 .carrier-tag {
-  min-height: 25px;
+  display: inline-flex;
+  min-height: 27px;
+  max-width: 100%;
+  align-items: center;
+  gap: 3px;
   padding: 3px 9px;
-  color: var(--accent-dark);
-  background: var(--accent-soft);
+  color: #475569;
+  background: #f1f5f9;
   border: 1px solid transparent;
   border-radius: 999px;
   cursor: pointer;
   font-size: 12px;
-  font-weight: 650;
   line-height: 1.3;
-  transition: background 0.18s ease, border-color 0.18s ease;
+  overflow-wrap: anywhere;
+  transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
 }
 
-.carrier-tag:hover,
+.carrier-tag:hover {
+  background: #e8edf2;
+}
+
 .carrier-tag.active {
-  background: #d8f2ea;
-  border-color: var(--accent-border);
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.carrier-tag svg {
+  flex: 0 0 auto;
+}
+
+.optional-text,
+.field-note {
+  color: #68788f;
+  font-size: 11px;
+  font-weight: 400;
 }
 
 .optional-text {
-  display: inline-flex;
-  min-height: 20px;
-  align-items: center;
-  padding: 1px 7px;
-  color: var(--text-muted);
-  background: #f1f5f9;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
+  white-space: nowrap;
 }
 
 .cost-section {
   display: grid;
-  gap: 14px;
-  margin-top: 16px;
-  padding-top: 15px;
+  gap: 10px;
+  margin-top: 3px;
+  padding-top: 11px;
   border-top: 1px solid var(--border);
 }
 
-.freight-field {
-  width: min(100%, 300px);
-  max-width: none;
+.cost-entry {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr);
+  gap: 10px 12px;
 }
 
 .money-input {
@@ -2038,156 +2139,112 @@ onUnmounted(() => {
   position: absolute;
   z-index: 1;
   top: 50%;
-  left: 11px;
-  color: var(--text-muted);
-  font-size: 13px;
+  left: 9px;
+  color: #68788f;
+  font-size: 12px;
   transform: translateY(-50%);
   pointer-events: none;
 }
 
 .money-input .modern-input {
-  padding-left: 28px;
+  padding-left: 24px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.quick-cost-actions {
+  display: flex;
+  min-height: 36px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.quick-cost-button {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+  color: #475569;
+  background: #f1f5f9;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 11px;
+  white-space: nowrap;
+  transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+}
+
+.quick-cost-button:hover:not(:disabled) {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.custom-cost-button {
+  color: var(--accent-dark);
+  background: var(--panel-bg);
+  border: 1px dashed #79cdb5;
 }
 
 .other-costs {
   display: grid;
-  gap: 10px;
+  gap: 4px;
 }
 
-.field-heading {
+.cost-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-}
-
-.field-heading > div {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
   gap: 8px;
-}
-
-.field-heading strong {
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.field-heading span,
-.empty-costs {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.text-action {
-  display: inline-flex;
-  min-height: 30px;
-  align-items: center;
-  gap: 5px;
-  padding: 0 9px;
-  color: var(--accent-dark);
-  background: var(--panel-bg);
-  border: 1px solid var(--accent-border);
-  border-radius: 5px;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 650;
-  white-space: nowrap;
-  transition: background 0.18s ease;
-}
-
-.text-action:hover {
-  background: var(--accent-soft);
-}
-
-.text-action svg {
-  width: 15px;
-  height: 15px;
 }
 
 .cost-list {
   display: grid;
-  gap: 8px;
+  gap: 6px;
 }
 
 .cost-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(130px, 0.8fr) 38px;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) minmax(84px, 0.32fr) 24px;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px;
+  background: #f7f9fb;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.cost-row .modern-input {
+  height: 29px;
+  border-color: var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.cost-row .modern-input:focus {
+  border-color: var(--accent);
 }
 
 .remove-cost-button {
   display: inline-flex;
-  width: 38px;
-  height: 38px;
+  width: 24px;
+  height: 27px;
   align-items: center;
   justify-content: center;
   padding: 0;
-  color: #b4232f;
-  background: #fff;
-  border: 1px solid #fecdd3;
+  color: #68788f;
+  background: transparent;
+  border: 0;
   border-radius: 5px;
   cursor: pointer;
-  transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+  transition: color 0.18s ease, background 0.18s ease;
 }
 
 .remove-cost-button:hover {
-  color: #fff;
-  background: #ef4444;
-  border-color: #ef4444;
-}
-
-.remove-cost-button svg {
-  width: 17px;
-  height: 17px;
-}
-
-.empty-costs {
-  padding: 10px 12px;
-  background: #f8fafc;
-  border: 1px dashed var(--border-strong);
-  border-radius: 5px;
-  text-align: center;
-}
-
-.total-strip {
-  display: flex;
-  min-height: 60px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-top: 16px;
-  padding: 10px 14px;
-  background: #f8fafc;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  box-sizing: border-box;
-}
-
-.total-strip > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.total-strip span {
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 650;
-}
-
-.total-strip small {
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-.total-strip strong {
-  color: var(--accent-dark);
-  font-size: 20px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  color: #b4232f;
+  background: #fff1f2;
 }
 
 .file-type-label {
@@ -2357,6 +2414,39 @@ onUnmounted(() => {
   box-sizing: border-box;
 }
 
+.action-modal-footer.logistics-footer {
+  min-height: 64px;
+  padding: 12px 20px;
+}
+
+.logistics-total {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+
+.logistics-total span {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.logistics-total strong {
+  color: var(--accent);
+  font-size: 22px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.logistics-total small {
+  color: #68788f;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
 .footer-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2380,6 +2470,24 @@ onUnmounted(() => {
   white-space: nowrap;
   transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease,
     box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.logistics-footer .button {
+  height: 36px;
+  min-width: 0;
+  padding-inline: 15px;
+  border-radius: 8px;
+}
+
+.logistics-footer .button-primary {
+  min-width: 108px;
+}
+
+.logistics-footer .button:disabled,
+.modal-header-actions button:disabled,
+.quick-cost-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .button-primary {
@@ -2539,10 +2647,6 @@ select:focus-visible {
     max-height: calc(100vh - 32px);
   }
 
-  .action-modal.is-logistics-modal {
-    width: calc(100vw - 32px);
-  }
-
   .modal-header {
     padding-right: 12px;
     padding-left: 14px;
@@ -2554,34 +2658,6 @@ select:focus-visible {
 
   .action-modal-body {
     padding: 12px;
-  }
-
-  .summary-grid,
-  .form-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .summary-item {
-    min-height: 60px;
-  }
-
-  .freight-field {
-    width: 100%;
-    max-width: none;
-  }
-
-  .cost-row {
-    grid-template-columns: minmax(0, 1fr) 38px;
-  }
-
-  .cost-row > .money-input {
-    grid-column: 1;
-  }
-
-  .cost-row > .remove-cost-button {
-    grid-row: 1 / span 2;
-    grid-column: 2;
-    align-self: center;
   }
 
   .receipt-uploader {
@@ -2608,11 +2684,7 @@ select:focus-visible {
   }
 }
 
-@media (max-width: 1080px) {
-  .action-modal.is-logistics-modal {
-    width: min(860px, calc(100vw - 48px));
-  }
-
+@media (max-width: 860px) {
   .logistics-layout {
     grid-template-columns: 1fr;
   }
@@ -2621,6 +2693,104 @@ select:focus-visible {
 @media (max-width: 780px) {
   .action-modal.is-logistics-modal {
     width: calc(100vw - 32px);
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+  }
+
+  .action-modal-body.logistics-modal-body {
+    padding: 12px;
+  }
+
+  .action-modal-footer.logistics-footer {
+    align-items: center;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .logistics-footer .footer-actions {
+    width: auto;
+    margin-left: auto;
+    gap: 8px;
+  }
+
+  .logistics-footer .footer-actions .button {
+    flex: 0 0 auto;
+  }
+}
+
+@media (max-width: 520px) {
+  .action-modal.is-logistics-modal {
+    width: calc(100vw - 20px);
+    max-height: calc(100vh - 20px);
+    max-height: calc(100dvh - 20px);
+  }
+
+  .is-logistics-modal .modal-header {
+    gap: 8px;
+    padding: 10px 10px 10px 12px;
+  }
+
+  .is-logistics-modal .modal-heading {
+    gap: 8px;
+  }
+
+  .is-logistics-modal .modal-heading-icon {
+    width: 34px;
+    height: 34px;
+    flex-basis: 34px;
+  }
+
+  .is-logistics-modal .modal-heading-copy h2 {
+    font-size: 15px;
+  }
+
+  .modal-header-actions {
+    gap: 4px;
+  }
+
+  .clear-logistics-button {
+    width: 32px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .clear-logistics-button span {
+    display: none;
+  }
+
+  .logistics-layout {
+    gap: 12px;
+  }
+
+  .contact-card-body,
+  .logistics-input-body {
+    padding: 12px;
+  }
+
+  .contact-group {
+    padding: 9px;
+  }
+
+  .shipping-method-options {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .logistics-carrier-fields .form-label {
+    min-height: 31px;
+    flex-wrap: wrap;
+    align-content: center;
+    gap: 0 3px;
+  }
+
+  .cost-entry {
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+
+  .logistics-total strong {
+    font-size: 20px;
   }
 }
 

@@ -271,19 +271,56 @@ export function parseOrderText(text) {
 // 复制到剪贴板
 // ============================================
 
+export const copyTextWithExecCommand = text => {
+  const textarea = document.createElement('textarea')
+  const previousFocus = document.activeElement
+  const previousScrollY = window.scrollY
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.setAttribute('aria-hidden', 'true')
+  textarea.style.position = 'fixed'
+  textarea.style.top = '0'
+  textarea.style.left = '0'
+  textarea.style.width = '1px'
+  textarea.style.height = '1px'
+  textarea.style.padding = '0'
+  textarea.style.border = '0'
+  textarea.style.opacity = '0'
+  textarea.style.fontSize = '16px'
+  let copied = false
+  try {
+    document.body.appendChild(textarea)
+    textarea.focus({ preventScroll: true })
+    textarea.select()
+    textarea.setSelectionRange(0, textarea.value.length)
+    copied = document.execCommand('copy')
+  } catch {
+    copied = false
+  } finally {
+    textarea.remove()
+    if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+      previousFocus.focus({ preventScroll: true })
+    }
+    window.scrollTo(window.scrollX, previousScrollY)
+  }
+  return copied
+}
+
 /**
  * 复制文本到剪贴板
  * @param {string} text - 要复制的文本
  * @returns {Promise<boolean>}
  */
 export async function copyToClipboard(text) {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch (error) {
-    console.error('Failed to copy:', error)
-    return false
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      return copyTextWithExecCommand(text)
+    }
   }
+  return copyTextWithExecCommand(text)
 }
 
 /**

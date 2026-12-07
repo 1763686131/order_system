@@ -89,6 +89,18 @@ def _shipment_values(data):
     }
 
 
+def _parse_store_id(value):
+    if type(value) is not int or not 0 < value < 2**63:
+        raise ValueError("请选择所属门店")
+    return value
+
+
+def _is_active_store(conn, store_id):
+    return conn.execute(
+        "SELECT 1 FROM stores WHERE id = ? AND status = 'active'", (store_id,)
+    ).fetchone() is not None
+
+
 def _serialize_shipment(row):
     result = dict(row)
     result.pop("request_key")
@@ -134,9 +146,7 @@ def create_logistics_shipment():
         values = _shipment_values(data)
         requested_number = entered_number(data.get("shipment_no")).upper()
         request_key = _text(data, "request_key", "提交标识", 64) or None
-        store_id = data.get("store_id")
-        if type(store_id) is not int or not 0 < store_id < 2**63:
-            raise ValueError("请选择所属门店")
+        store_id = _parse_store_id(data.get("store_id"))
     except DocumentNumberError as error:
         return jsonify(error.payload), error.status
     except ValueError as error:
@@ -160,9 +170,7 @@ def create_logistics_shipment():
                     return _error("此表单已保存，请关闭后重新录入", 409)
                 return jsonify({"success": True, "data": _serialize_shipment(existing)})
 
-        if not conn.execute(
-            "SELECT id FROM stores WHERE id = ? AND status = 'active'", (store_id,)
-        ).fetchone():
+        if not _is_active_store(conn, store_id):
             return _error("所属门店已停用或不存在", 400)
         now = business_now()
         try:
@@ -204,6 +212,7 @@ def update_logistics_shipment(shipment_id):
     data = request.get_json(silent=True)
     try:
         values = _shipment_values(data)
+        store_id = _parse_store_id(data["store_id"]) if "store_id" in data else None
     except ValueError as error:
         return _error(str(error), 400)
 
@@ -212,10 +221,18 @@ def update_logistics_shipment(shipment_id):
         shipment = _find_shipment(conn, shipment_id)
         if shipment is None:
             return _error("找不到该物流单或无权访问", 404)
+        if store_id is None:
+            store_id = shipment["store_id"]
+        elif store_id != shipment["store_id"]:
+            if not can_access_scope(get_current_user(), "store", store_id):
+                return _error("当前账号无权将物流单移到该门店", 403)
+            if not _is_active_store(conn, store_id):
+                return _error("所属门店已停用或不存在", 400)
         if "receiver_phone" not in data:
             values["receiver_phone"] = shipment["receiver_phone"]
         conn.execute("""
             UPDATE logistics_shipments SET
+                store_id = :store_id,
                 sender_name = :sender_name, sender_address = :sender_address,
                 receiver_name = :receiver_name, receiver_phone = :receiver_phone, receiver_address = :receiver_address,
                 goods_description = :goods_description, remark = :remark,
@@ -223,7 +240,10 @@ def update_logistics_shipment(shipment_id):
                 carrier_name = :carrier_name, tracking_number = :tracking_number,
                 freight_costs = :freight_costs, updated_at = :now
             WHERE id = :id
-        """, {**values, "id": shipment_id, "now": business_now().strftime("%Y-%m-%d %H:%M:%S")})
+        """, {
+            **values, "id": shipment_id, "store_id": store_id,
+            "now": business_now().strftime("%Y-%m-%d %H:%M:%S"),
+        })
         shipment = _find_shipment(conn, shipment_id)
         return jsonify({"success": True, "data": _serialize_shipment(shipment)})
 
@@ -247,10 +267,10 @@ def _update_receipt(shipment, image_url):
     with get_db() as conn:
         changed = conn.execute("""
             UPDATE logistics_shipments SET receipt_img_url = ?, updated_at = ?
-            WHERE id = ? AND receipt_img_url = ?
+            WHERE id = ? AND store_id = ? AND receipt_img_url = ?
         """, (
             image_url, business_now().strftime("%Y-%m-%d %H:%M:%S"),
-            shipment["id"], shipment["receipt_img_url"],
+            shipment["id"], shipment["store_id"], shipment["receipt_img_url"],
         ))
         return changed.rowcount == 1
 
@@ -276,7 +296,7 @@ def upload_logistics_receipt(shipment_id):
         current_app.logger.exception("Unable to save logistics receipt")
         return _error("无法保存回单图片", 500)
     if not image_url:
-        return _error("回单已发生变化，请刷新后重试", 409)
+        return _error("物流单或回单已发生变化，请刷新后重试", 409)
     return jsonify({"success": True, "image_url": image_url})
 
 
@@ -289,6 +309,6 @@ def delete_logistics_receipt(shipment_id):
     if shipment is None:
         return _error("找不到该物流单或无权访问", 404)
     if not _update_receipt(shipment, ""):
-        return _error("回单已发生变化，请刷新后重试", 409)
+        return _error("物流单或回单已发生变化，请刷新后重试", 409)
     remove_receipt_image(shipment["receipt_img_url"])
     return jsonify({"success": True, "message": "回单图片已彻底删除"})
