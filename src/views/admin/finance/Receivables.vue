@@ -66,7 +66,7 @@
 
         <form class="toolbar-search" role="search" :aria-label="`${debtLabel}搜索`" @submit.prevent>
           <label class="keyword-field">
-            <Search :size="14" aria-hidden="true" />
+              <Search :size="16" aria-hidden="true" />
             <input
               v-model.trim="filters.keyword"
               type="search"
@@ -83,7 +83,7 @@
             :disabled="loading"
             @click="loadReceivables()"
           >
-            <RefreshCw :size="14" :class="{ spinning: loading }" aria-hidden="true" />
+              <RefreshCw :size="16" :class="{ spinning: loading }" aria-hidden="true" />
           </button>
         </form>
         <div v-if="payableMode" class="payable-filters">
@@ -119,14 +119,14 @@
           :class="{ 'is-payable': payableMode }"
         >
           <colgroup>
-            <col class="party-column" data-column-key="party-name" data-min-width="125">
-            <col class="contact-column" data-column-key="contact" data-min-width="94">
+            <col class="party-column" data-column-key="party-name" data-min-width="142">
+            <col class="contact-column" data-column-key="contact" data-min-width="104">
             <col
               v-for="column in amountColumns"
               :key="column.key"
               :data-column-key="column.key"
               :class="{ 'discount-column': column.key === 'discountAmount', 'balance-column': column.tone === 'debt-amount' }"
-              :data-min-width="column.key === 'discountAmount' ? 64 : 86"
+              :data-min-width="column.key === 'discountAmount' ? 68 : 96"
             >
             <col class="actions-column" data-column-key="actions" data-resizable="false">
           </colgroup>
@@ -617,6 +617,13 @@ onBeforeUnmount(() => { ++loadRequestToken })
 <style scoped src="@/assets/styles/finance-ledger.css"></style>
 
 <style scoped>
+.receivables-page {
+  --list-control-height: 36px;
+  --list-control-font: 13px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
 .finance-tabs {
   display: flex;
   gap: 8px;
@@ -624,7 +631,7 @@ onBeforeUnmount(() => { ++loadRequestToken })
 }
 
 .finance-tabs button {
-  min-height: 36px;
+  min-height: 40px;
   padding: 0 16px;
   color: var(--ledger-secondary);
   background: transparent;
@@ -651,25 +658,48 @@ onBeforeUnmount(() => { ++loadRequestToken })
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
-  gap: 8px 14px;
+  gap: 10px 16px;
+  padding: 14px 16px;
+}
+
+.summary-item > span { font-size: 13px; }
+.summary-item small { font-size: 12px; }
+.summary-item:not(.summary-item-result) strong { font-size: 17px; }
+
+.summary-item-result {
+  min-width: 196px;
+  padding: 10px 14px;
+}
+
+.summary-item-result strong { font-size: 26px; }
+
+.summary-operator {
+  flex-basis: 22px;
+  width: 22px;
+  height: 22px;
 }
 
 .summary-scope { justify-self: end; }
 
+.segment-button {
+  min-height: 30px;
+  font-size: var(--list-control-font);
+}
+
 .summary-scope .segment-button {
-  min-height: 21px;
-  padding-inline: 7px;
+  min-height: 28px;
+  padding-inline: 9px;
 }
 
 .count-badge {
-  min-width: 19px;
+  min-width: 21px;
   padding: 0 4px;
   color: var(--ledger-secondary);
   background: #e2e9f1;
   border-radius: 10px;
-  font-size: 10px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
-  line-height: 15px;
+  line-height: 17px;
   text-align: center;
 }
 
@@ -695,8 +725,8 @@ onBeforeUnmount(() => { ++loadRequestToken })
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px 12px;
-  padding: 7px 12px;
+  gap: 10px 12px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--ledger-line);
 }
 
@@ -720,9 +750,8 @@ onBeforeUnmount(() => { ++loadRequestToken })
 
 .keyword-field {
   display: flex;
-  width: clamp(182px, 22vw, 244px);
+  width: clamp(208px, 25vw, 288px);
   min-width: 0;
-  height: 29px;
   align-items: center;
   gap: 7px;
   padding: 0 9px;
@@ -731,6 +760,22 @@ onBeforeUnmount(() => { ++loadRequestToken })
   border: 1px solid var(--ledger-line);
   border-radius: 6px;
 }
+
+.keyword-field,
+.toolbar-button,
+.toolbar-field input,
+.toolbar-field select {
+  height: var(--list-control-height);
+}
+
+.toolbar-button,
+.toolbar-field,
+.toolbar-field input,
+.toolbar-field select {
+  font-size: var(--list-control-font);
+}
+
+.icon-button { width: var(--list-control-height); }
 
 .keyword-field svg { flex: none; }
 
@@ -742,7 +787,7 @@ onBeforeUnmount(() => { ++loadRequestToken })
   background: transparent;
   border: 0;
   outline: none;
-  font-size: 11px;
+  font-size: var(--list-control-font);
 }
 
 .keyword-field input::placeholder { color: var(--ledger-muted); }
@@ -754,15 +799,29 @@ onBeforeUnmount(() => { ++loadRequestToken })
   box-shadow: 0 0 0 2px var(--ledger-green-soft);
 }
 
-.records-table { min-width: 825px; }
-.records-table.is-payable { min-width: 925px; }
+.records-table {
+  min-width: 900px;
+  font-size: 14px;
+}
+
+.records-table.is-payable { min-width: 1010px; }
+
+.records-table thead th {
+  height: 42px;
+  font-size: 13px;
+}
+
+.records-table tbody td {
+  height: 60px;
+  padding-block: 8px;
+}
 
 .party-column { width: 20%; }
 .contact-column { width: 14%; }
 .discount-column { width: 8%; }
 .balance-column { width: 14.5%; }
-.actions-column { width: 100px; }
-.is-payable .actions-column { width: 118px; }
+.actions-column { width: 106px; }
+.is-payable .actions-column { width: 136px; }
 
 .records-table .operation-column {
   padding-inline: 6px;
@@ -772,7 +831,7 @@ onBeforeUnmount(() => { ++loadRequestToken })
 .party-name {
   display: block;
   color: var(--ledger-text);
-  font-size: 12px;
+  font-size: inherit;
   font-weight: 650;
   overflow-wrap: anywhere;
   white-space: normal;
@@ -791,9 +850,9 @@ onBeforeUnmount(() => { ++loadRequestToken })
   color: var(--ledger-secondary);
   background: var(--ledger-track);
   border-radius: 3px;
-  font-size: 10px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
-  line-height: 15px;
+  line-height: 18px;
   overflow-wrap: anywhere;
 }
 
@@ -808,7 +867,7 @@ onBeforeUnmount(() => { ++loadRequestToken })
   display: block;
   margin-top: 2px;
   color: var(--ledger-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -821,7 +880,7 @@ onBeforeUnmount(() => { ++loadRequestToken })
 .action-button {
   display: inline-flex;
   flex: none;
-  min-height: 25px;
+  min-height: 30px;
   align-items: center;
   justify-content: center;
   padding: 0 6px;
@@ -830,7 +889,7 @@ onBeforeUnmount(() => { ++loadRequestToken })
   border: 0;
   border-radius: 4px;
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--list-control-font);
   white-space: nowrap;
 }
 
@@ -854,7 +913,7 @@ onBeforeUnmount(() => { ++loadRequestToken })
 }
 
 .records-table tfoot th,
-.records-table tfoot td { height: 36px; }
+.records-table tfoot td { height: 44px; }
 
 .records-table tfoot .debt-amount { background: #eef3f7; }
 
@@ -875,7 +934,7 @@ onBeforeUnmount(() => { ++loadRequestToken })
 .empty-cell strong {
   margin-top: 8px;
   color: var(--ledger-secondary);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .empty-cell span { margin-top: 4px; }
@@ -901,6 +960,19 @@ onBeforeUnmount(() => { ++loadRequestToken })
   stroke-linejoin: round;
 }
 
+.table-footer {
+  padding-block: 9px;
+  font-size: 13px;
+}
+
+.pagination select,
+.pagination button {
+  height: 32px;
+  font-size: var(--list-control-font);
+}
+
+.pagination button { min-width: 32px; }
+
 .pagination .page-button {
   border-color: transparent;
   font-variant-numeric: tabular-nums;
@@ -917,13 +989,17 @@ onBeforeUnmount(() => { ++loadRequestToken })
   .summary-scope { grid-row: 1; }
 }
 
+@container (max-width: 710px) {
+  .summary-panel { padding: 12px; }
+  .summary-item-result { min-width: 0; }
+  .summary-item-result strong { font-size: 24px; }
+  .summary-item:not(.summary-item-result) strong { font-size: 16px; }
+}
+
 @container (max-width: 640px) {
-  .records-toolbar { grid-template-columns: minmax(0, 1fr); padding: 8px 10px; }
+  .records-toolbar { grid-template-columns: minmax(0, 1fr); padding: 10px; }
   .payable-filters { justify-content: flex-start; }
   .keyword-field { flex: 1; width: auto; }
-  .segment-button { min-height: 28px; }
-  .summary-scope .segment-button { min-height: 25px; }
-  .pagination select, .pagination button { height: 29px; }
 }
 
 </style>

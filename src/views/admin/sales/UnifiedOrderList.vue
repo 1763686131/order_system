@@ -4584,8 +4584,9 @@ svg {
 }
 
 .dropdown-option input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
   cursor: pointer;
   accent-color: var(--accent);
 }
@@ -5049,8 +5050,8 @@ svg {
 }
 
 .records-table input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   cursor: pointer;
   accent-color: var(--accent);
   margin: 0;
@@ -5251,9 +5252,7 @@ svg {
   height: 20px;
   padding: 0 6px;
   color: #475569;
-  background: #f1f5f9;
-  border: 1px solid #e2e8f0;
-  border-radius: 999px;
+  background: #edf2f7;
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
@@ -5336,6 +5335,11 @@ svg {
   color: #b91c1c;
   background: #fef2f2;
   border-color: #fecaca;
+}
+
+.record-row .status-tag,
+.status-tag.mobile-order-status {
+  border: 0;
 }
 
 /* 物流模式专属胶囊与单号 */
@@ -5553,8 +5557,8 @@ svg {
 }
 
 .mobile-order-select input {
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   margin: 0;
   accent-color: var(--accent);
 }
