@@ -2089,6 +2089,8 @@ def _ensure_material_outbound_schema(conn):
                 finished_warehouse_name TEXT NOT NULL DEFAULT '',
                 finished_remark TEXT NOT NULL DEFAULT '',
                 finished_linked INTEGER NOT NULL DEFAULT 1,
+                delete_requested_by INTEGER,
+                delete_requested_at TEXT,
                 updated_at TEXT
             )
             """
@@ -2108,6 +2110,8 @@ def _ensure_material_outbound_schema(conn):
             "finished_warehouse_name": "TEXT NOT NULL DEFAULT ''",
             "finished_remark": "TEXT NOT NULL DEFAULT ''",
             "finished_linked": "INTEGER NOT NULL DEFAULT 1",
+            "delete_requested_by": "INTEGER",
+            "delete_requested_at": "TEXT",
         }
         for column, definition in outbound_columns_to_add.items():
             if column not in outbound_columns:

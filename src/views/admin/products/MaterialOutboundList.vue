@@ -1,65 +1,6 @@
 <template>
   <div class="outbound-page">
-    <section class="page-toolbar">
-      <form class="search-group" @submit.prevent="applyFilters">
-        <label class="search-field">
-          <input
-            v-model="keywordInput"
-            type="text"
-            inputmode="search"
-            autocomplete="off"
-            placeholder="搜索单号、原材料、备注或录入人"
-          />
-        </label>
-        <button type="submit" class="button primary">搜索</button>
-        <label>
-          <span>开始日期</span>
-          <input v-model="filters.startDate" type="date" />
-        </label>
-        <label>
-          <span>结束日期</span>
-          <input v-model="filters.endDate" type="date" />
-        </label>
-        <div class="store-filter-control">
-          <span class="store-filter-label">门店</span>
-          <div class="store-filter-slider" role="tablist" aria-label="按门店筛选原材料出库单">
-            <button
-              type="button"
-              :class="{ active: filters.storeId === null }"
-              role="tab"
-              :aria-selected="filters.storeId === null"
-              @click="filters.storeId = null"
-            >
-              全部门店
-              <small>{{ records.length }}</small>
-            </button>
-            <button
-              v-for="store in storeFilterTabs"
-              :key="store.id"
-              type="button"
-              :class="{ active: String(filters.storeId) === String(store.id) }"
-              role="tab"
-              :aria-selected="String(filters.storeId) === String(store.id)"
-              @click="filters.storeId = store.id"
-            >
-              {{ store.name }}
-              <small>{{ store.count }}</small>
-            </button>
-          </div>
-        </div>
-        <button type="button" class="button secondary" @click="resetFilters">重置</button>
-      </form>
-      <div class="toolbar-actions">
-        <button type="button" class="button secondary" :disabled="loading" @click="loadData">
-          刷新
-        </button>
-        <button type="button" class="button primary" @click="openSettings">
-          触屏录入设置
-        </button>
-      </div>
-    </section>
-
-    <section class="stats-grid">
+    <section class="stats-grid" aria-label="原材料出库概览">
       <article>
         <span>全部出库单</span>
         <strong>{{ records.length }}</strong>
@@ -82,35 +23,119 @@
       </article>
     </section>
 
-    <section class="records-panel">
-      <header class="records-header">
-        <div class="status-tabs">
-          <button
-            v-for="tab in statusTabs"
-            :key="tab.value"
-            type="button"
-            :class="{ active: filters.status === tab.value }"
-            @click="filters.status = tab.value"
-          >
-            {{ tab.label }}
-            <span>{{ tab.count }}</span>
-          </button>
+    <section class="records-panel" aria-label="原材料出库单列表">
+      <header>
+        <div class="filter-row primary-filter-row">
+          <div class="search-field" role="search">
+            <Search :size="16" aria-hidden="true" />
+            <input
+              ref="searchInput"
+              v-model="filters.keyword"
+              type="search"
+              autocomplete="off"
+              aria-label="搜索原材料出库单"
+              placeholder="搜索单号、原材料、备注或录入人"
+            />
+            <button v-if="filters.keyword" type="button" class="clear-search" aria-label="清除搜索" @click="clearSearch">
+              <X :size="15" aria-hidden="true" />
+            </button>
+          </div>
+          <div class="date-filters">
+            <label class="filter-field">
+              <span>开始日期</span>
+              <input v-model="filters.startDate" type="date" />
+            </label>
+            <label class="filter-field">
+              <span>结束日期</span>
+              <input v-model="filters.endDate" type="date" />
+            </label>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" class="button secondary icon-button" title="刷新列表" aria-label="刷新列表" :disabled="loading || actionLoading" @click="loadData">
+              <RefreshCw :size="16" aria-hidden="true" />
+            </button>
+            <button type="button" class="button secondary" :class="{ 'is-filtered': hasActiveFilters }" @click="resetFilters">
+              <RotateCcw :size="16" aria-hidden="true" />重置筛选
+            </button>
+            <button type="button" class="button secondary" @click="openSettings">
+              <Settings2 :size="16" aria-hidden="true" />触屏录入设置
+            </button>
+            <button type="button" class="button primary" @click="openCreateOutbound">
+              <Plus :size="16" aria-hidden="true" />录入出库单
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          class="button primary create-outbound-button"
-          @click="openCreateOutbound"
-        >
-          录入出库单
-        </button>
+
+        <div class="filter-row secondary-filter-row">
+          <div class="record-filters">
+            <div class="filter-field">
+              <span>门店</span>
+              <div class="filter-tabs" role="group" aria-label="按门店筛选">
+                <button type="button" :class="{ active: filters.storeId === null }" :aria-pressed="filters.storeId === null" @click="filters.storeId = null">
+                  全部门店 <small>{{ records.length }}</small>
+                </button>
+                <button
+                  v-for="store in storeFilterTabs"
+                  :key="store.id"
+                  type="button"
+                  :class="{ active: filters.storeId === store.id }"
+                  :aria-pressed="filters.storeId === store.id"
+                  @click="filters.storeId = store.id"
+                >
+                  {{ store.name }} <small>{{ store.count }}</small>
+                </button>
+              </div>
+            </div>
+            <div class="filter-field">
+              <span>状态</span>
+              <div class="filter-tabs" role="group" aria-label="按出库单状态筛选">
+                <button
+                  v-for="tab in statusTabs"
+                  :key="tab.value"
+                  type="button"
+                  :class="{ active: filters.status === tab.value }"
+                  :aria-pressed="filters.status === tab.value"
+                  @click="filters.status = tab.value"
+                >
+                  {{ tab.label }} <small>{{ tab.count }}</small>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="batch-toolbar" role="group" aria-label="批量操作" :class="{ 'has-selection': selectedRecords.length }">
+            <span class="selection-count" role="status" aria-live="polite">{{ selectionLabel }}</span>
+            <button
+              type="button"
+              :class="['button', batchMode === 'approve' ? 'primary' : 'danger']"
+              :disabled="!batchMode || loading || actionLoading"
+              @click="requestBatchAction"
+            >
+              {{ batchMode === 'approve' ? '批量审核' : '批量删除' }}
+            </button>
+            <button type="button" class="button secondary" :disabled="actionLoading" @click="selectedIds = []">
+              取消选择
+            </button>
+          </div>
+        </div>
       </header>
 
-      <div v-if="loadError" class="load-error">{{ loadError }}</div>
+      <div v-if="loadError" class="load-error" role="alert">{{ loadError }}</div>
+      <div v-if="actionNotice" class="action-notice" role="status">{{ actionNotice }}</div>
 
       <div class="table-scroll">
         <table>
           <thead>
             <tr>
+              <th class="selection-column" scope="col">
+                <input
+                  type="checkbox"
+                  :checked="allSelected"
+                  :indeterminate.prop="partlySelected"
+                  :disabled="!selectableRecords.length || loading || actionLoading"
+                  aria-label="选择当前筛选结果中的可操作单据"
+                  @change="toggleAll($event.target.checked)"
+                />
+              </th>
               <th>出库单号</th>
               <th>录入时间</th>
               <th>原材料</th>
@@ -126,18 +151,28 @@
           </thead>
           <tbody>
             <tr v-if="loading">
-              <td colspan="11" class="empty-cell">正在加载原材料出库记录...</td>
+              <td colspan="12" class="empty-cell">正在加载原材料出库记录...</td>
             </tr>
             <tr v-else-if="filteredRecords.length === 0">
-              <td colspan="11" class="empty-cell">暂无匹配的原材料出库记录</td>
+              <td colspan="12" class="empty-cell">暂无匹配的原材料出库记录</td>
             </tr>
             <tr
               v-for="record in filteredRecords"
               v-else
               :key="record.id"
               class="record-row"
+              :class="{ 'is-selected': selectedIdSet.has(record.id) }"
               @click="openDetail(record)"
             >
+              <td class="selection-column" @click.stop>
+                <input
+                  v-model="selectedIds"
+                  type="checkbox"
+                  :value="record.id"
+                  :disabled="!isSelectable(record) || actionLoading"
+                  :aria-label="`选择出库单 ${record.documentNo}`"
+                />
+              </td>
               <td>
                 <button type="button" class="document-link" @click.stop="openDetail(record)">
                   {{ record.documentNo }}
@@ -175,8 +210,8 @@
               <td class="remark-cell" :title="record.remark">{{ record.remark || '-' }}</td>
               <td>{{ record.createdBy || '-' }}</td>
               <td>
-                <span :class="['status-badge', `status-${record.status}`]">
-                  {{ statusLabel(record.status) }}
+                <span :class="['status-badge', `status-${displayStatus(record)}`]">
+                  {{ statusLabel(displayStatus(record)) }}
                 </span>
               </td>
               <td class="muted">
@@ -188,35 +223,38 @@
               </td>
               <td class="actions-column">
                 <div class="row-actions" @click.stop>
-                  <button
-                    v-if="record.status === 'draft'"
-                    type="button"
-                    @click="requestAction('edit', record)"
-                  >
-                    修改
-                  </button>
-                  <button
-                    v-else-if="record.status === 'reviewed'"
-                    type="button"
-                    @click="requestAction('reverse', record)"
-                  >
-                    反审核
-                  </button>
-                  <button
-                    v-if="record.status === 'cancelled'"
-                    type="button"
-                    class="delete-action"
-                    @click="requestAction('delete', record)"
-                  >
-                    删除
-                  </button>
-                  <button
-                    v-if="record.status === 'cancelled'"
-                    type="button"
-                    @click="requestAction('restart', record)"
-                  >
-                    重新启用
-                  </button>
+                  <template v-if="record.deleteRequestedAt">
+                    <button
+                      v-if="record.canApproveDeletion"
+                      type="button"
+                      class="approve-action"
+                      @click="requestAction('approve-deletion', record)"
+                    >同意删除</button>
+                    <button
+                      v-if="record.canWithdrawDeletion"
+                      type="button"
+                      @click="requestAction('withdraw-deletion', record)"
+                    >撤销删除</button>
+                    <span v-if="!record.canApproveDeletion && !record.canWithdrawDeletion" class="muted">—</span>
+                  </template>
+                  <template v-else>
+                    <button v-if="record.status === 'draft'" type="button" @click="requestAction('edit', record)">
+                      修改
+                    </button>
+                    <button
+                      v-else-if="record.status === 'reviewed' && record.canRequestDeletion && canAuditOutbound"
+                      type="button"
+                      @click="requestAction('reverse', record)"
+                    >反审核</button>
+                    <button
+                      v-else-if="record.status === 'cancelled'"
+                      type="button"
+                      @click="requestAction('restart', record)"
+                    >重新启用</button>
+                    <button v-if="isSelectable(record)" type="button" class="delete-action" @click="requestAction('delete', record)">
+                      {{ record.status === 'reviewed' ? '申请删除' : '删除' }}
+                    </button>
+                  </template>
                 </div>
               </td>
             </tr>
@@ -392,7 +430,7 @@
                 <p>{{ detailRecord.createdAt }} · {{ detailRecord.createdBy || '未记录录入人' }}</p>
               </div>
             </div>
-            <button class="modal-close-button" type="button" aria-label="关闭" @click="detailRecord = null">
+            <button class="modal-close-button" type="button" aria-label="关闭" @click="closeDetail">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="m6 6 12 12M18 6 6 18"></path>
               </svg>
@@ -400,10 +438,11 @@
           </header>
           <div class="detail-body">
             <div class="detail-status-line">
-              <span :class="['status-badge', `status-${detailRecord.status}`]">
-                {{ statusLabel(detailRecord.status) }}
+              <span :class="['status-badge', `status-${displayStatus(detailRecord)}`]">
+                {{ statusLabel(displayStatus(detailRecord)) }}
               </span>
-              <span>
+              <span v-if="detailRecord.deleteRequestedAt">等待管理员审批，库存尚未回退</span>
+              <span v-else>
                 审核后扣减原材料库存<span v-if="detailRecord?.finishedLinked !== false">，并完成成品入库</span>
               </span>
             </div>
@@ -435,7 +474,7 @@
           </div>
           <footer class="modal-footer detail-footer">
             <button
-              v-if="detailRecord.status === 'draft'"
+              v-if="detailRecord.status === 'draft' && detailRecord.canRequestDeletion"
               type="button"
               class="button danger"
               @click="requestAction('cancel', detailRecord)"
@@ -501,8 +540,22 @@
                   </button>
                 </div>
               </template>
+              <template v-else-if="detailRecord.deleteRequestedAt">
+                <button
+                  v-if="detailRecord.canWithdrawDeletion"
+                  type="button"
+                  class="button secondary"
+                  @click="requestAction('withdraw-deletion', detailRecord)"
+                >撤销删除</button>
+                <button
+                  v-if="detailRecord.canApproveDeletion"
+                  type="button"
+                  class="button danger"
+                  @click="requestAction('approve-deletion', detailRecord)"
+                >同意删除</button>
+              </template>
               <button
-                v-else-if="detailRecord.status === 'reviewed'"
+                v-else-if="detailRecord.status === 'reviewed' && detailRecord.canRequestDeletion && canAuditOutbound"
                 type="button"
                 class="button secondary"
                 @click="requestAction('reverse', detailRecord)"
@@ -519,9 +572,10 @@
 
       <div v-if="pendingAction" class="modal-layer confirm-layer">
         <section class="confirm-modal" role="alertdialog" aria-modal="true">
-          <div :class="['confirm-icon', { danger: ['cancel', 'delete'].includes(pendingAction.type) }]">!</div>
+          <div :class="['confirm-icon', { danger: destructiveAction }]">!</div>
           <h3>{{ actionCopy.title }}</h3>
           <p>{{ actionCopy.message }}</p>
+          <p v-if="actionError" class="confirm-error" role="alert">{{ actionError }}</p>
           <div class="confirm-actions">
             <button type="button" class="button secondary" :disabled="actionLoading" @click="pendingAction = null">
               取消
@@ -530,7 +584,7 @@
               type="button"
               :class="[
                 'button',
-                ['cancel', 'delete'].includes(pendingAction.type) ? 'danger' : 'primary'
+                destructiveAction ? 'danger' : 'primary'
               ]"
               :disabled="actionLoading"
               @click="executeAction"
@@ -546,9 +600,15 @@
 
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { Plus, RefreshCw, RotateCcw, Search, Settings2, X } from '@lucide/vue'
+import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
 import MaterialOutboundAuditModal from '@/components/admin/MaterialOutboundAuditModal.vue'
+import { useUserStore } from '@/stores/user'
 
+const route = useRoute()
+const router = useRouter()
+const userStore = useUserStore()
 const loading = ref(false)
 const loadError = ref('')
 const records = ref([])
@@ -566,7 +626,11 @@ const filters = reactive({
   status: 'all',
   storeId: null
 })
-const keywordInput = ref('')
+const searchInput = ref(null)
+const hasActiveFilters = computed(() => Boolean(
+  filters.keyword.trim() || filters.startDate || filters.endDate
+  || filters.storeId !== null || filters.status !== 'all'
+))
 
 const settingsVisible = ref(false)
 const settingsSaving = ref(false)
@@ -584,11 +648,22 @@ const auditRecord = ref(null)
 const auditMode = ref('edit')
 const pendingAction = ref(null)
 const actionLoading = ref(false)
+const actionError = ref('')
+const actionNotice = ref('')
+const selectedIds = ref([])
 const auditSlideVisible = ref(false)
 const auditSlideValue = ref(0)
 const auditSlideInput = ref(null)
 const auditLoading = ref(false)
 const detailActionError = ref('')
+
+const canAuditOutbound = computed(() => (
+  userStore.canAccessAdmin && userStore.hasPerm('admin.inventory.material_outbound.audit')
+))
+const displayStatus = record => record.deleteRequestedAt ? 'delete-pending' : record.status
+const isSelectable = record => record.deleteRequestedAt
+  ? record.canApproveDeletion
+  : record.canRequestDeletion && ['draft', 'reviewed', 'cancelled'].includes(record.status)
 
 const recordsForSelectedStore = computed(() => records.value.filter(record => (
   filters.storeId === null
@@ -597,7 +672,8 @@ const recordsForSelectedStore = computed(() => records.value.filter(record => (
 
 const statusCount = computed(() => ({
   draft: recordsForSelectedStore.value.filter(item => item.status === 'draft').length,
-  reviewed: recordsForSelectedStore.value.filter(item => item.status === 'reviewed').length,
+  reviewed: recordsForSelectedStore.value.filter(item => item.status === 'reviewed' && !item.deleteRequestedAt).length,
+  deletePending: recordsForSelectedStore.value.filter(item => item.deleteRequestedAt).length,
   cancelled: recordsForSelectedStore.value.filter(item => item.status === 'cancelled').length
 }))
 
@@ -609,6 +685,7 @@ const statusTabs = computed(() => [
   { value: 'all', label: '全部', count: recordsForSelectedStore.value.length },
   { value: 'draft', label: '待审核', count: statusCount.value.draft },
   { value: 'reviewed', label: '已审核', count: statusCount.value.reviewed },
+  { value: 'delete-pending', label: '删除审核中', count: statusCount.value.deletePending },
   { value: 'cancelled', label: '已作废', count: statusCount.value.cancelled }
 ])
 
@@ -641,9 +718,9 @@ const storeFilterTabs = computed(() => {
 })
 
 const filteredRecords = computed(() => {
-  const keyword = filters.keyword.toLowerCase()
+  const keyword = filters.keyword.trim().toLowerCase()
   return recordsForSelectedStore.value.filter(record => {
-    const matchesStatus = filters.status === 'all' || record.status === filters.status
+    const matchesStatus = filters.status === 'all' || displayStatus(record) === filters.status
     const matchesStart = !filters.startDate || record.documentDate >= filters.startDate
     const matchesEnd = !filters.endDate || record.documentDate <= filters.endDate
     const matchesKeyword = !keyword || [
@@ -659,6 +736,32 @@ const filteredRecords = computed(() => {
   })
 })
 
+const selectableRecords = computed(() => filteredRecords.value.filter(isSelectable))
+const selectedIdSet = computed(() => new Set(selectedIds.value))
+const selectedRecords = computed(() => selectableRecords.value.filter(record => selectedIdSet.value.has(record.id)))
+const allSelected = computed(() => (
+  selectableRecords.value.length > 0 && selectedRecords.value.length === selectableRecords.value.length
+))
+const partlySelected = computed(() => selectedRecords.value.length > 0 && !allSelected.value)
+const batchMode = computed(() => {
+  if (!selectedRecords.value.length) return ''
+  if (selectedRecords.value.every(record => record.deleteRequestedAt)) return 'approve'
+  if (selectedRecords.value.every(record => !record.deleteRequestedAt)) return 'delete'
+  return ''
+})
+const selectionLabel = computed(() => !batchMode.value && selectedRecords.value.length
+  ? '请分开选择待审批单据'
+  : `已选 ${selectedRecords.value.length} 项`)
+
+const toggleAll = checked => {
+  selectedIds.value = checked ? selectableRecords.value.map(record => record.id) : []
+}
+
+watch(selectableRecords, current => {
+  const visibleIds = new Set(current.map(record => record.id))
+  selectedIds.value = selectedIds.value.filter(id => visibleIds.has(id))
+})
+
 const availableWarehouses = computed(() => settings.value.warehouses.filter(warehouse => (
   !settingsForm.defaultStoreId
   || String(warehouse.storeId) === String(settingsForm.defaultStoreId)
@@ -669,7 +772,11 @@ const selectedProducts = computed(() => settings.value.products.filter(product =
 )))
 
 const actionCopy = computed(() => {
-  const record = pendingAction.value?.record
+  const action = pendingAction.value
+  const record = action?.record
+  const targets = action?.records || []
+  const reviewedCount = targets.filter(item => item.status === 'reviewed').length
+  const directCount = targets.length - reviewedCount
   const copies = {
     audit: {
       title: '确认审核原材料出库单？',
@@ -687,9 +794,22 @@ const actionCopy = computed(() => {
       confirm: '确认作废'
     },
     delete: {
-      title: '确认删除已作废单据吗？',
-      message: '删除后将同时删除单据及其明细，此操作不可撤回。',
-      confirm: '确认删除'
+      title: reviewedCount === targets.length ? '提交删除申请？' : '确认删除所选单据？',
+      message: [
+        directCount ? `${directCount} 张未审核单据将直接删除，此操作不可撤回。` : '',
+        reviewedCount ? `${reviewedCount} 张已审核单据将通知管理员审批，审批前库存保持不变。` : ''
+      ].join(''),
+      confirm: directCount ? '确认删除' : '提交申请'
+    },
+    'approve-deletion': {
+      title: '同意删除所选单据？',
+      message: `将回补 ${targets.length} 张单据的原材料库存，并撤回关联的成品入库，然后删除单据。若任一单据无法回退，整批都不会删除。`,
+      confirm: '同意删除'
+    },
+    'withdraw-deletion': {
+      title: '撤销删除申请？',
+      message: '单据会恢复显示为已审核，库存不会变化。',
+      confirm: '撤销删除'
     },
     restart: {
       title: '确认重新启用？',
@@ -700,6 +820,10 @@ const actionCopy = computed(() => {
   return copies[pendingAction.value?.type] || { title: '', message: '', confirm: '确认' }
 })
 
+const destructiveAction = computed(() => (
+  ['cancel', 'delete', 'approve-deletion'].includes(pendingAction.value?.type)
+))
+
 const formatNumber = value => Number(value || 0).toLocaleString('zh-CN', {
   maximumFractionDigits: 3
 })
@@ -707,6 +831,7 @@ const formatNumber = value => Number(value || 0).toLocaleString('zh-CN', {
 const statusLabel = status => ({
   draft: '待审核',
   reviewed: '已审核',
+  'delete-pending': '删除审核中',
   cancelled: '已作废'
 }[status] || status)
 
@@ -758,7 +883,6 @@ const finishedQuantitySummary = record => {
 }
 
 const resetFilters = () => {
-  keywordInput.value = ''
   filters.keyword = ''
   filters.startDate = ''
   filters.endDate = ''
@@ -766,15 +890,16 @@ const resetFilters = () => {
   filters.storeId = null
 }
 
-const applyFilters = () => {
-  filters.keyword = keywordInput.value.trim()
+const clearSearch = () => {
+  filters.keyword = ''
+  searchInput.value?.focus()
 }
 
 const loadData = async () => {
   loading.value = true
   loadError.value = ''
   const results = await Promise.allSettled([
-    request({ url: '/material-outbounds', method: 'GET', params: { limit: 1000 } }),
+    request({ url: '/material-outbounds', method: 'GET', params: { limit: 1000, view: 'admin' } }),
     request({ url: '/material-outbound-settings', method: 'GET' })
   ])
   if (results[0].status === 'fulfilled') {
@@ -852,6 +977,7 @@ const openCreateOutbound = () => {
 }
 
 const requestAction = (type, record) => {
+  if (actionLoading.value) return
   if (type === 'audit') {
     pendingAction.value = null
     detailRecord.value = record
@@ -866,7 +992,17 @@ const requestAction = (type, record) => {
     auditRecord.value = record
     return
   }
-  pendingAction.value = { type, record }
+  actionError.value = ''
+  pendingAction.value = { type, record, records: [record] }
+}
+
+const requestBatchAction = () => {
+  if (!batchMode.value || actionLoading.value || loading.value) return
+  actionError.value = ''
+  pendingAction.value = {
+    type: batchMode.value === 'approve' ? 'approve-deletion' : 'delete',
+    records: [...selectedRecords.value]
+  }
 }
 
 const closeAuditModal = () => {
@@ -879,6 +1015,10 @@ const closeDetail = () => {
   closeAuditSlider()
   detailActionError.value = ''
   detailRecord.value = null
+  if (route.name === 'admin-inventory-material-outbounds' && route.query.documentId) {
+    const { documentId, documentNo, ...query } = route.query
+    router.replace({ query })
+  }
 }
 
 const handleEditSuccess = async response => {
@@ -996,22 +1136,36 @@ const executeAction = async () => {
   const action = pendingAction.value
   if (!action || actionLoading.value) return
   actionLoading.value = true
+  actionError.value = ''
+  actionNotice.value = ''
   try {
+    const ids = action.records.map(record => record.id)
+    const id = action.record?.id
     const requests = {
-      audit: { url: `/material-outbounds/${action.record.id}/audit`, method: 'POST' },
-      reverse: { url: `/material-outbounds/${action.record.id}/audit`, method: 'DELETE' },
-      cancel: { url: `/material-outbounds/${action.record.id}`, method: 'DELETE' },
-      delete: { url: `/material-outbounds/${action.record.id}`, method: 'DELETE' },
-      restart: { url: `/material-outbounds/${action.record.id}/restart`, method: 'POST' }
+      reverse: { url: `/material-outbounds/${id}/audit`, method: 'DELETE' },
+      cancel: { url: `/material-outbounds/${id}`, method: 'DELETE' },
+      restart: { url: `/material-outbounds/${id}/restart`, method: 'POST' },
+      delete: {
+        url: '/material-outbounds/deletion-requests',
+        method: 'POST',
+        data: { ids, reviewedIds: action.records.filter(record => record.status === 'reviewed').map(record => record.id) }
+      },
+      'withdraw-deletion': { url: `/material-outbounds/${id}/deletion-request`, method: 'DELETE' },
+      'approve-deletion': { url: '/material-outbounds/deletion-approvals', method: 'POST', data: { ids } }
     }
-    await request(requests[action.type])
+    const response = await request(requests[action.type])
+    const handledIds = new Set(ids)
+    selectedIds.value = selectedIds.value.filter(selectedId => !handledIds.has(selectedId))
     pendingAction.value = null
-    detailRecord.value = null
+    closeDetail()
+    actionNotice.value = [
+      response?.deletedCount ? `已删除 ${response.deletedCount} 张单据` : '',
+      response?.requestedCount ? `已提交 ${response.requestedCount} 张删除申请` : ''
+    ].filter(Boolean).join('，') || response?.message || ''
     await loadData()
     window.dispatchEvent(new CustomEvent('refresh-material-outbounds'))
   } catch (error) {
-    loadError.value = error?.response?.data?.message || `${actionCopy.value.title}失败`
-    pendingAction.value = null
+    actionError.value = error?.response?.data?.message || '操作失败，请重试。'
   } finally {
     actionLoading.value = false
   }
@@ -1045,7 +1199,29 @@ watch(
   }
 )
 
-onMounted(loadData)
+let notificationLoad = 0
+const openNotifiedDocument = async id => {
+  const requestNumber = ++notificationLoad
+  if (route.name !== 'admin-inventory-material-outbounds' || !/^\d+$/.test(String(id))) return
+  try {
+    const record = await request({ url: `/material-outbounds/${id}`, method: 'GET', params: { view: 'admin' } })
+    if (requestNumber !== notificationLoad) return
+    records.value = records.value.map(item => item.id === record.id ? record : item)
+    openDetail(record)
+  } catch (error) {
+    if (requestNumber === notificationLoad) {
+      actionNotice.value = error?.response?.status === 404
+        ? '该通知对应的单据已删除。'
+        : (error?.response?.data?.message || '无法打开通知对应的单据。')
+    }
+  }
+}
+
+watch(() => route.query.documentId, openNotifiedDocument)
+onMounted(() => {
+  loadData()
+  openNotifiedDocument(route.query.documentId)
+})
 
 defineExpose({ reload: loadData })
 </script>
@@ -1085,7 +1261,6 @@ svg {
   stroke-width: 1.8;
 }
 
-.page-toolbar,
 .records-panel,
 .stats-grid article {
   background: #fff;
@@ -1093,16 +1268,24 @@ svg {
   border-radius: 7px;
 }
 
-.page-toolbar {
+.filter-row {
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 18px;
-  padding: 15px 17px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
 }
 
-.search-group,
+.secondary-filter-row {
+  min-height: 48px;
+  padding-block: 7px;
+  background: #f8fafc;
+}
+
+.date-filters,
 .toolbar-actions,
+.record-filters,
 .row-actions,
 .modal-footer,
 .modal-footer > div,
@@ -1112,118 +1295,170 @@ svg {
   gap: 9px;
 }
 
-.search-group {
+.date-filters,
+.record-filters {
   min-width: 0;
-  flex: 1 1 720px;
-  align-items: flex-end;
   flex-wrap: wrap;
 }
 
+.record-filters {
+  flex: 1 1 auto;
+  gap: 8px 12px;
+}
+
 .toolbar-actions {
-  flex: 0 0 auto;
-  align-self: flex-end;
-  margin-left: auto;
-}
-
-.search-group > label:not(.search-field) {
-  display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   gap: 6px;
+  margin-inline-start: auto;
 }
 
-.search-group label > span {
-  color: #667085;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.store-filter-control {
+.filter-field {
   display: flex;
   min-width: 0;
-  flex-direction: column;
-  gap: 6px;
+  max-width: 100%;
+  align-items: center;
+  gap: 7px;
 }
 
-.store-filter-label {
-  color: #667085;
+.filter-field > span {
+  color: var(--text-secondary);
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
-.store-filter-slider {
+.filter-tabs {
   display: flex;
-  max-width: 360px;
-  min-height: 38px;
+  min-width: 0;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   overflow-x: auto;
-  padding: 3px;
+  padding: 2px;
   background: #f1f5f9;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
   scrollbar-width: thin;
 }
 
-.store-filter-slider button {
+.filter-tabs button {
   display: inline-flex;
-  height: 30px;
+  min-height: 28px;
   flex: 0 0 auto;
   align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  color: #526076;
+  gap: 5px;
+  padding: 0 8px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.filter-tabs button:hover {
+  color: var(--accent-dark);
+}
+
+.filter-tabs button.active {
+  color: var(--accent-dark);
+  background: var(--panel-bg);
+  border-color: var(--border);
+  box-shadow: 0 1px 2px #19283e16;
+}
+
+.filter-tabs small {
+  min-width: 19px;
+  padding: 2px 5px;
+  background: #e6ecf2;
+  border-radius: 999px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.filter-tabs button.active small {
+  background: var(--accent-soft);
+}
+
+.search-field {
+  display: flex;
+  height: 34px;
+  flex: 1 1 235px;
+  min-width: min(190px, 100%);
+  max-width: 300px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 10px;
+  color: var(--text-muted);
+  background: var(--panel-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+}
+
+.search-field > svg {
+  flex: 0 0 auto;
+  pointer-events: none;
+}
+
+.search-field input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  outline: none;
+  font-size: 13px;
+}
+
+.search-field input::placeholder {
+  color: var(--text-muted);
+}
+
+.search-field input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.search-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.search-field input:focus-visible {
+  outline: none;
+}
+
+.clear-search {
+  display: grid;
+  width: 23px;
+  height: 23px;
+  flex: 0 0 23px;
+  place-items: center;
+  padding: 0;
+  color: var(--text-secondary);
   background: transparent;
   border: 0;
   border-radius: 4px;
   cursor: pointer;
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-  transition: color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
 }
 
-.store-filter-slider button:hover {
-  color: var(--accent-dark);
-  background: #e4f6ef;
+.clear-search:hover {
+  background: #eef2f6;
 }
 
-.store-filter-slider button.active {
-  color: #fff;
-  background: var(--accent);
-  box-shadow: 0 2px 5px rgba(var(--accent-rgb), 0.22);
+.date-filters input {
+  height: 34px;
+  min-width: 0;
+  padding: 0 7px;
+  color: var(--text);
+  background: var(--panel-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  font-size: 13px;
 }
 
-.store-filter-slider small {
-  display: inline-flex;
-  min-width: 18px;
-  height: 18px;
-  align-items: center;
-  justify-content: center;
-  padding: 0 4px;
-  color: inherit;
-  background: rgba(15, 23, 42, 0.08);
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 750;
-  font-variant-numeric: tabular-nums;
-}
-
-.store-filter-slider button.active small {
-  background: rgba(255, 255, 255, 0.2);
-}
-
-.search-field {
-  position: relative;
-  display: block;
-  width: 280px;
-}
-
-.search-field input {
-  width: 100%;
-  padding: 0 10px;
-}
-
-.page-toolbar input,
 .settings-modal select {
   height: 38px;
   color: #344054;
@@ -1233,8 +1468,22 @@ svg {
   outline: none;
 }
 
-.page-toolbar input {
-  padding: 0 10px;
+.filter-row .button {
+  height: 32px;
+  gap: 5px;
+  padding-inline: 9px;
+  font-size: 12px;
+}
+
+.filter-row .icon-button {
+  width: 32px;
+  padding: 0;
+}
+
+.filter-row .button.is-filtered {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
 }
 
 .button {
@@ -1307,7 +1556,6 @@ select:focus-visible {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
-  margin-top: 12px;
 }
 
 .stats-grid article {
@@ -1340,53 +1588,36 @@ select:focus-visible {
   overflow: hidden;
 }
 
-.records-header {
+.batch-toolbar {
   display: flex;
-  min-height: 58px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 15px;
-  border-bottom: 1px solid var(--border);
-}
-
-.status-tabs {
-  display: flex;
-  gap: 4px;
-}
-
-.status-tabs button {
-  display: inline-flex;
-  min-height: 34px;
-  align-items: center;
-  gap: 7px;
-  padding: 0 11px;
-  color: #667085;
-  background: transparent;
-  border: 0;
-  border-radius: 5px;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 650;
-}
-
-.status-tabs button.active {
-  color: var(--accent-dark);
-  background: var(--accent-soft);
-}
-
-.status-tabs button span {
-  min-width: 19px;
-  padding: 2px 5px;
-  background: #eef2f6;
-  border-radius: 999px;
-  font-size: 11px;
-  text-align: center;
-}
-
-.create-outbound-button {
   flex: 0 0 auto;
-  margin-left: auto;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+  visibility: hidden;
+}
+
+.batch-toolbar.has-selection {
+  visibility: visible;
+}
+
+.selection-count {
+  width: 114px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: right;
+}
+
+.action-notice {
+  padding: 8px 12px;
+  color: #08745a;
+  background: #f1faf7;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.confirm-modal .confirm-error {
+  color: #b42318;
 }
 
 .load-error,
@@ -1404,7 +1635,7 @@ select:focus-visible {
 
 table {
   width: 100%;
-  min-width: 1380px;
+  min-width: 1296px;
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -1421,8 +1652,8 @@ th {
 }
 
 td {
-  height: 62px;
-  padding: 9px 11px;
+  height: 56px;
+  padding: 7px 11px;
   overflow: hidden;
   color: #344054;
   border-bottom: 1px solid #edf1f5;
@@ -1435,17 +1666,35 @@ tbody tr:hover {
   background: #fbfcfd;
 }
 
-th:nth-child(1) { width: 155px; }
-th:nth-child(2) { width: 148px; }
-th:nth-child(3) { width: 170px; }
+th:nth-child(2) { width: 145px; }
+th:nth-child(3) { width: 140px; }
 th:nth-child(4) { width: 145px; }
-th:nth-child(5) { width: 105px; }
-th:nth-child(6) { width: 105px; }
-th:nth-child(7) { width: 120px; }
-th:nth-child(8) { width: 95px; }
-th:nth-child(9) { width: 94px; }
-th:nth-child(10) { width: 145px; }
-th:nth-child(11) { width: 166px; }
+th:nth-child(5) { width: 126px; }
+th:nth-child(6),
+th:nth-child(7) { width: 87px; }
+th:nth-child(9) { width: 76px; }
+th:nth-child(10) { width: 95px; }
+th:nth-child(11) { width: 132px; }
+th.actions-column { width: 154px; }
+
+.selection-column {
+  width: 40px;
+  padding: 0;
+  text-align: center;
+}
+
+.selection-column input {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: auto;
+  accent-color: var(--accent-dark);
+  cursor: pointer;
+}
+
+.selection-column input:disabled {
+  cursor: not-allowed;
+}
 
 .number {
   text-align: right;
@@ -1541,6 +1790,11 @@ th:nth-child(11) { width: 166px; }
   background: var(--accent-soft);
 }
 
+.status-delete-pending {
+  color: #983b0e;
+  background: #fff0e6;
+}
+
 .status-cancelled {
   color: #b4232f;
   background: #f1f2f4;
@@ -1559,6 +1813,10 @@ th:nth-child(11) { width: 166px; }
   background: #f7fbfa;
 }
 
+.record-row.is-selected td {
+  background: #edf9f5;
+}
+
 .row-actions {
   justify-content: center;
 }
@@ -1572,6 +1830,13 @@ th:nth-child(11) { width: 166px; }
   border-radius: 4px;
   cursor: pointer;
   font-size: 12px;
+  white-space: nowrap;
+}
+
+.row-actions .approve-action {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
 }
 
 .row-actions .audit-action {
@@ -2260,49 +2525,42 @@ th:nth-child(11) { width: 166px; }
 }
 
 @media (max-width: 1100px) {
-  .page-toolbar {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .search-group {
-    width: 100%;
-  }
-
-  .toolbar-actions {
-    margin-left: 0;
-  }
-
   .stats-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 700px) {
-  .search-group {
-    align-items: stretch;
-    flex-direction: column;
+  .stats-grid article {
+    min-width: 0;
+    padding: 11px 12px;
+  }
+
+  .stats-grid strong {
+    margin-block: 5px 3px;
+    font-size: 22px;
   }
 
   .search-field {
+    flex-basis: 100%;
+    max-width: none;
+  }
+
+  .date-filters {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .date-filters .filter-field {
+    display: grid;
+    gap: 4px;
+  }
+
+  .date-filters input {
     width: 100%;
   }
 
-  .store-filter-control,
-  .store-filter-slider {
-    width: 100%;
-    max-width: 100%;
-  }
-
-  .toolbar-actions {
-    width: 100%;
-  }
-
-  .toolbar-actions .button {
-    flex: 1;
-  }
-
-  .stats-grid,
   .form-grid,
   .product-options,
   .detail-grid {
@@ -2314,9 +2572,22 @@ th:nth-child(11) { width: 166px; }
     border-right: 0;
   }
 
-  .records-header {
-    align-items: flex-start;
-    flex-direction: column;
+  .record-filters {
+    width: 100%;
+  }
+
+  .record-filters .filter-field {
+    width: 100%;
+    align-items: center;
+  }
+
+  .batch-toolbar { flex: 1 1 100%; }
+
+  .selection-count {
+    width: auto;
+    flex: 1;
+    line-height: 1.2;
+    text-align: left;
   }
 
   .settings-modal,

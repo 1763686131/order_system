@@ -2,8 +2,11 @@
 
 import json
 
+from utils.access_scope import can_access_scope
+from utils.auth import serialize_user
 from utils.permission_catalog import (
     ADMIN_AUDIT_NOTIFICATION_PERMISSIONS,
+    ADMIN_ROUTE_BRANCH_PERMISSIONS,
     ADMIN_SALES_ORDER_PERMISSIONS,
 )
 
@@ -29,6 +32,12 @@ AUDIT_NOTIFICATION_CONFIG = {
         "title": "原材料出库单待审核",
         "route": "admin-inventory-material-outbounds",
     },
+    "material_outbound_delete": {
+        "permission": ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["material_outbound"],
+        "title": "原材料出库单待审批删除",
+        "route": "admin-inventory-material-outbounds",
+        "entry_permission": ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["material_outbounds"],
+    },
     "payment_receipt": {
         "permission": ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["payment_receipt"],
         "title": "收款单待审核",
@@ -49,6 +58,7 @@ def create_audit_notifications(
     document_no,
     content="",
     event_version="submitted",
+    recipient_scope=None,
 ):
     """Notify active employees whose role can audit this document type."""
     config = AUDIT_NOTIFICATION_CONFIG.get(document_type)
@@ -57,7 +67,7 @@ def create_audit_notifications(
 
     recipients = conn.execute(
         """
-        SELECT DISTINCT employees.id
+        SELECT DISTINCT employees.id, users.id AS user_id
         FROM employees
         INNER JOIN users ON users.id = employees.user_id
         INNER JOIN employee_roles ON employee_roles.employee_id = employees.id
@@ -93,6 +103,22 @@ def create_audit_notifications(
     notification_content = content or f"单据 {document_no} 已提交，请及时审核。"
     created = 0
     for recipient in recipients:
+        if config.get("entry_permission") or recipient_scope:
+            user_row = conn.execute("SELECT * FROM users WHERE id = ?", (recipient["user_id"],)).fetchone()
+            if not user_row:
+                continue
+            user = serialize_user(conn, user_row)
+            if config.get("entry_permission") and not (
+                user["canAccessAdmin"] and (
+                    user["isSuperAdmin"] or config["entry_permission"] in user["permissions"]
+                )
+            ):
+                continue
+            if recipient_scope and not all(
+                can_access_scope(user, scope_type, scope_id)
+                for scope_type, scope_id in recipient_scope
+            ):
+                continue
         cursor = conn.execute(
             """
             INSERT OR IGNORE INTO notifications (

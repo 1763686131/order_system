@@ -4,12 +4,17 @@ import json
 import threading
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from uuid import uuid4
 
-from flask import Blueprint, Response, jsonify, request, stream_with_context
+from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
 from queue import Empty, Queue
 
+from utils.access_scope import accessible_scope_ids, can_access_scope
 from utils.auth import (
+    admin_permission_granted,
     current_identity,
+    get_current_user,
+    permission_granted,
     require_admin_access,
     require_admin_permission,
     require_any_permission,
@@ -17,7 +22,10 @@ from utils.auth import (
 )
 from utils.db import get_db
 from utils.notifications import create_audit_notifications, complete_audit_notifications
-from utils.permission_catalog import ADMIN_AUDIT_NOTIFICATION_PERMISSIONS
+from utils.permission_catalog import (
+    ADMIN_AUDIT_NOTIFICATION_PERMISSIONS,
+    ADMIN_ROUTE_BRANCH_PERMISSIONS,
+)
 
 
 material_outbounds_bp = Blueprint(
@@ -28,6 +36,9 @@ material_outbounds_bp = Blueprint(
 
 _write_lock = threading.Lock()
 _QUANTITY_EPSILON = 0.0000001
+_DELETION_NOTIFICATION_TYPE = "material_outbound_delete"
+_OUTBOUND_PAGE_PERMISSION = ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["material_outbounds"]
+_OUTBOUND_AUDIT_PERMISSION = ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["material_outbound"]
 material_outbound_event_subscribers = set()
 material_outbound_event_subscribers_lock = threading.Lock()
 
@@ -515,7 +526,7 @@ def _serialize_item(row):
     return item
 
 
-def _serialize_document(conn, row, include_items=True):
+def _serialize_document(conn, row, include_items=True, viewer=None):
     document = dict(row)
     document["documentNo"] = document.pop("document_no", "")
     document["documentDate"] = document.pop("document_date", "")
@@ -541,6 +552,17 @@ def _serialize_document(conn, row, include_items=True):
     document["finishedWarehouseName"] = document.pop("finished_warehouse_name", "") or ""
     document["finishedRemark"] = document.pop("finished_remark", "") or ""
     document["finishedLinked"] = bool(document.pop("finished_linked", 1))
+    requested_by = document.pop("delete_requested_by", None)
+    document["deleteRequestedAt"] = document.pop("delete_requested_at", None)
+    can_manage_deletion = bool(viewer and _can_delete_outbound(viewer, row))
+    deletion_pending = bool(document["deleteRequestedAt"])
+    document["canRequestDeletion"] = can_manage_deletion and not deletion_pending
+    document["canWithdrawDeletion"] = bool(
+        can_manage_deletion and deletion_pending and requested_by == viewer["id"]
+    )
+    document["canApproveDeletion"] = bool(
+        can_manage_deletion and deletion_pending and admin_permission_granted(_OUTBOUND_AUDIT_PERMISSION)
+    )
     document["updatedAt"] = document.pop("updated_at", None)
     if include_items:
         items = conn.execute(
@@ -1386,9 +1408,62 @@ def _reverse_finished_inbound(conn, document):
     )
 
 
+def _deletion_ids(data, field="ids"):
+    ids = data.get(field) if isinstance(data, dict) else None
+    if not isinstance(ids, list) or len(ids) > 1000 or any(
+        type(item) is not int or not 0 < item < 2**63 for item in ids
+    ):
+        raise ValueError("单据选择无效")
+    return list(dict.fromkeys(ids))
+
+
+def _deletion_documents(conn, ids):
+    placeholders = ",".join("?" for _ in ids)
+    records = conn.execute(
+        f"SELECT * FROM material_outbounds WHERE id IN ({placeholders})",
+        ids,
+    ).fetchall()
+    if len(records) != len(ids):
+        raise ValueError("部分单据已不存在，请刷新后重新选择")
+    return records
+
+
+def _outbound_scope(document):
+    return (("store", document["store_id"]), ("warehouse", document["warehouse_id"]))
+
+
+def _can_delete_outbound(user, document):
+    return user.get("canAccessAdmin") and (
+        user.get("isSuperAdmin") or _OUTBOUND_PAGE_PERMISSION in (user.get("permissions") or ())
+    ) and all(
+        can_access_scope(user, scope_type, scope_id)
+        for scope_type, scope_id in _outbound_scope(document)
+    )
+
+
+def _deletion_forbidden():
+    return jsonify({"success": False, "message": "无权操作该单据所属门店或仓库"}), 403
+
+
+def _broadcast_deletion_changes(ids, action):
+    if len(ids) == 1:
+        broadcast_material_outbound_event(action, outbound_id=ids[0])
+    elif ids:
+        broadcast_material_outbound_event("batch-changed")
+
+
+def _delete_document(conn, outbound_id):
+    complete_audit_notifications(conn, "material_outbound", outbound_id)
+    complete_audit_notifications(conn, _DELETION_NOTIFICATION_TYPE, outbound_id)
+    conn.execute("DELETE FROM material_outbound_items WHERE outbound_id = ?", (outbound_id,))
+    conn.execute("DELETE FROM material_outbounds WHERE id = ?", (outbound_id,))
+
+
 @material_outbounds_bp.route("/material-outbound-settings", methods=["GET"])
-@require_permission("touch.material.read")
+@require_any_permission("touch.material.read", _OUTBOUND_PAGE_PERMISSION)
 def get_material_outbound_settings():
+    if not permission_granted("touch.material.read") and not admin_permission_granted(_OUTBOUND_PAGE_PERMISSION):
+        return jsonify({"success": False, "message": "当前账号无权查看原材料出库设置"}), 403
     with get_db() as conn:
         return jsonify(_serialize_settings(conn))
 
@@ -1501,13 +1576,17 @@ def material_outbound_events():
 
 
 @material_outbounds_bp.route("/material-outbounds", methods=["GET"])
-@require_permission("touch.material.read")
+@require_any_permission("touch.material.read", _OUTBOUND_PAGE_PERMISSION)
 def list_material_outbounds():
     status = _text(request.args.get("status"), 20)
     start_date = _text(request.args.get("startDate"), 10)
     end_date = _text(request.args.get("endDate"), 10)
     limit = request.args.get("limit", default=200, type=int)
     limit = min(max(limit or 200, 1), 1000)
+    viewer = get_current_user()
+    admin_view = request.args.get("view") == "admin" or not permission_granted("touch.material.read")
+    if admin_view and not admin_permission_granted(_OUTBOUND_PAGE_PERMISSION):
+        return _deletion_forbidden()
 
     with get_db() as conn:
         sql = "SELECT * FROM material_outbounds WHERE 1 = 1"
@@ -1521,15 +1600,27 @@ def list_material_outbounds():
         if end_date:
             sql += " AND document_date <= ?"
             params.append(end_date)
+        if admin_view:
+            for scope_type in ("store", "warehouse"):
+                scope_ids = accessible_scope_ids(viewer, scope_type)
+                if scope_ids is None:
+                    continue
+                if not scope_ids:
+                    return jsonify([])
+                placeholders = ",".join("?" for _ in scope_ids)
+                sql += f" AND {scope_type}_id IN ({placeholders})"
+                params.extend(scope_ids)
         sql += " ORDER BY id DESC LIMIT ?"
         params.append(limit)
         rows = conn.execute(sql, params).fetchall()
-        return jsonify([_serialize_document(conn, row) for row in rows])
+        return jsonify([_serialize_document(conn, row, viewer=viewer) for row in rows])
 
 
 @material_outbounds_bp.route("/material-outbounds/<int:outbound_id>", methods=["GET"])
-@require_permission("touch.material.read")
+@require_any_permission("touch.material.read", _OUTBOUND_PAGE_PERMISSION)
 def get_material_outbound(outbound_id):
+    viewer = get_current_user()
+    admin_view = request.args.get("view") == "admin" or not permission_granted("touch.material.read")
     with get_db() as conn:
         row = conn.execute(
             "SELECT * FROM material_outbounds WHERE id = ?",
@@ -1537,7 +1628,9 @@ def get_material_outbound(outbound_id):
         ).fetchone()
         if not row:
             return jsonify({"success": False, "message": "原材料出库单不存在"}), 404
-        return jsonify(_serialize_document(conn, row))
+        if admin_view and not _can_delete_outbound(viewer, row):
+            return _deletion_forbidden()
+        return jsonify(_serialize_document(conn, row, viewer=viewer))
 
 
 @material_outbounds_bp.route("/material-outbounds/admin", methods=["POST"])
@@ -2006,6 +2099,10 @@ def reverse_audit_material_outbound(outbound_id):
                     return jsonify(
                         {"success": False, "message": "当前单据未审核"}
                     ), 409
+                if not _can_delete_outbound(get_current_user(), document):
+                    return _deletion_forbidden()
+                if document["delete_requested_at"]:
+                    return jsonify({"success": False, "message": "单据正在删除审核中，不能反审核"}), 409
                 _reverse_finished_inbound(conn, document)
                 _reverse_inventory(conn, document)
                 now = _now()
@@ -2068,20 +2165,14 @@ def cancel_material_outbound(outbound_id):
                 return jsonify(
                     {"success": False, "message": "原材料出库单不存在"}
                 ), 404
+            if not _can_delete_outbound(get_current_user(), document):
+                return _deletion_forbidden()
             if document["status"] == "reviewed":
                 return jsonify(
-                    {"success": False, "message": "已审核单据请先反审核"}
+                    {"success": False, "message": "已审核单据需要提交删除申请"}
                 ), 409
             if document["status"] == "cancelled":
-                complete_audit_notifications(conn, "material_outbound", outbound_id)
-                conn.execute(
-                    "DELETE FROM material_outbound_items WHERE outbound_id = ?",
-                    (outbound_id,),
-                )
-                conn.execute(
-                    "DELETE FROM material_outbounds WHERE id = ?",
-                    (outbound_id,),
-                )
+                _delete_document(conn, outbound_id)
                 conn.commit()
                 broadcast_material_outbound_event(
                     "deleted",
@@ -2108,6 +2199,141 @@ def cancel_material_outbound(outbound_id):
                 outbound=material_outbound,
             )
             return jsonify({"success": True, "message": "原材料出库草稿已作废"})
+
+
+@material_outbounds_bp.route("/material-outbounds/deletion-requests", methods=["POST"])
+@require_admin_permission(_OUTBOUND_PAGE_PERMISSION)
+def request_material_outbound_deletion():
+    data = request.get_json(silent=True)
+    try:
+        ids = _deletion_ids(data)
+        reviewed_ids = set(_deletion_ids(data, "reviewedIds"))
+        if not ids or not reviewed_ids.issubset(ids):
+            raise ValueError("请选择要删除的单据")
+    except ValueError as exc:
+        return jsonify({"success": False, "message": str(exc)}), 400
+
+    user = get_current_user()
+    try:
+        with _write_lock, get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            documents = _deletion_documents(conn, ids)
+            if any(not _can_delete_outbound(user, doc) for doc in documents):
+                return _deletion_forbidden()
+            for document in documents:
+                if document["delete_requested_at"]:
+                    raise ValueError(f"单据 {document['document_no']} 已提交删除申请")
+                if document["status"] not in ("draft", "cancelled", "reviewed") or (
+                    (document["status"] == "reviewed") != (document["id"] in reviewed_ids)
+                ):
+                    raise ValueError(f"单据 {document['document_no']} 状态已变化，请刷新后重试")
+
+            now = _now()
+            request_version = uuid4().hex
+            for document in documents:
+                outbound_id = document["id"]
+                if outbound_id not in reviewed_ids:
+                    _delete_document(conn, outbound_id)
+                    continue
+                conn.execute(
+                    """
+                    UPDATE material_outbounds
+                    SET delete_requested_by = ?, delete_requested_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (user["id"], now, now, outbound_id),
+                )
+                document_no = document["document_no"]
+                notified = create_audit_notifications(
+                    conn, _DELETION_NOTIFICATION_TYPE, outbound_id, document_no,
+                    f"原材料出库单 {document_no} 已申请删除，请审核。",
+                    event_version=request_version,
+                    recipient_scope=_outbound_scope(document),
+                )
+                if not notified:
+                    raise ValueError(f"单据 {document_no} 没有可处理删除申请的管理员，请检查审核权限和门店、仓库范围")
+            conn.commit()
+            action = "deletion-requested" if reviewed_ids else "deleted"
+            _broadcast_deletion_changes(ids, action)
+    except ValueError as exc:
+        return jsonify({"success": False, "message": str(exc)}), 409
+    except Exception:
+        current_app.logger.exception("Failed to request material outbound deletion")
+        return jsonify({"success": False, "message": "提交删除失败，请重试"}), 500
+    return jsonify({
+        "success": True,
+        "deletedCount": len(ids) - len(reviewed_ids),
+        "requestedCount": len(reviewed_ids),
+    })
+
+
+@material_outbounds_bp.route("/material-outbounds/<int:outbound_id>/deletion-request", methods=["DELETE"])
+@require_admin_permission(_OUTBOUND_PAGE_PERMISSION)
+def withdraw_material_outbound_deletion(outbound_id):
+    user = get_current_user()
+    with _write_lock, get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        document = conn.execute(
+            "SELECT * FROM material_outbounds WHERE id = ?", (outbound_id,),
+        ).fetchone()
+        if not document:
+            return jsonify({"success": False, "message": "原材料出库单不存在"}), 404
+        if not _can_delete_outbound(user, document):
+            return _deletion_forbidden()
+        if not document["delete_requested_at"]:
+            return jsonify({"success": False, "message": "删除申请已处理"}), 409
+        if document["delete_requested_by"] != user["id"]:
+            return jsonify({"success": False, "message": "只有申请人可以撤销删除"}), 403
+        conn.execute(
+            """
+            UPDATE material_outbounds
+            SET delete_requested_by = NULL, delete_requested_at = NULL, updated_at = ?
+            WHERE id = ?
+            """,
+            (_now(), outbound_id),
+        )
+        complete_audit_notifications(conn, _DELETION_NOTIFICATION_TYPE, outbound_id)
+        conn.commit()
+        broadcast_material_outbound_event("deletion-withdrawn", outbound_id=outbound_id)
+    return jsonify({"success": True, "message": "已撤销删除申请"})
+
+
+@material_outbounds_bp.route("/material-outbounds/deletion-approvals", methods=["POST"])
+@require_admin_permission(_OUTBOUND_PAGE_PERMISSION)
+@require_admin_permission(_OUTBOUND_AUDIT_PERMISSION)
+def approve_material_outbound_deletion():
+    try:
+        ids = _deletion_ids(request.get_json(silent=True))
+        if not ids:
+            raise ValueError("请选择要审批的删除申请")
+    except ValueError as exc:
+        return jsonify({"success": False, "message": str(exc)}), 400
+
+    try:
+        with _write_lock, get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            documents = _deletion_documents(conn, ids)
+            user = get_current_user()
+            if any(not _can_delete_outbound(user, doc) for doc in documents):
+                return _deletion_forbidden()
+            for document in documents:
+                document_no = document["document_no"]
+                if document["status"] != "reviewed" or not document["delete_requested_at"]:
+                    raise ValueError(f"单据 {document_no} 不在删除审核中，请刷新后重试")
+                try:
+                    _reverse_finished_inbound(conn, document)
+                    _reverse_inventory(conn, document)
+                except ValueError as exc:
+                    raise ValueError(f"单据 {document_no} 无法删除：{exc}") from exc
+                _delete_document(conn, document["id"])
+            conn.commit()
+            _broadcast_deletion_changes(ids, "deleted")
+    except ValueError as exc:
+        return jsonify({"success": False, "message": str(exc)}), 409
+    except Exception:
+        current_app.logger.exception("Failed to approve material outbound deletion")
+        return jsonify({"success": False, "message": "删除审核失败，请重试"}), 500
+    return jsonify({"success": True, "deletedCount": len(ids)})
 
 
 @material_outbounds_bp.route(
