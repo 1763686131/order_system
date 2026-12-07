@@ -75,17 +75,18 @@
                     <h3>发货与收货信息</h3>
                   </div>
                 </div>
-                <form ref="shipmentFormElement" class="card-body form-grid shipment-form" @submit.prevent="submitEditShipOrder">
-                  <label v-if="currentMode === 'create'" class="form-item shipment-full-width">
+                <form ref="shipmentFormElement" class="shipment-form" @submit.prevent="submitEditShipOrder">
+                  <label class="form-item">
                     <span class="form-label">所属门店</span>
-                    <select v-model="shipmentForm.store_id" class="modern-input" required>
+                    <select v-if="currentMode === 'create'" v-model="shipmentForm.store_id" class="modern-input" required>
                       <option disabled value="">请选择门店</option>
                       <option v-for="store in shipmentStores" :key="store.id" :value="store.id">{{ store.name }}</option>
                     </select>
+                    <input v-else :value="shipmentStoreName" class="modern-input" type="text" readonly />
                   </label>
-                  <label v-if="currentMode === 'create'" class="form-item shipment-full-width">
+                  <label class="form-item">
                     <span class="form-label">物流单编号</span>
-                    <input ref="shipmentNumberInput" v-model.trim="shipmentForm.shipment_no" class="modern-input" type="text" placeholder="保存时自动生成" :aria-invalid="Boolean(shipmentNumberError)" @input="onShipmentNumberInput" />
+                    <input ref="shipmentNumberInput" v-model.trim="shipmentForm.shipment_no" class="modern-input" type="text" :readonly="currentMode !== 'create'" placeholder="保存时自动生成" :aria-invalid="Boolean(shipmentNumberError)" @input="onShipmentNumberInput" />
                     <span v-if="shipmentNumberError" class="shipment-number-error" role="alert">{{ shipmentNumberError }}</span>
                   </label>
                   <label class="form-item">
@@ -97,6 +98,10 @@
                     <input v-model.trim="shipmentForm.receiver_name" class="modern-input" maxlength="120" required />
                   </label>
                   <label class="form-item shipment-full-width">
+                    <span class="form-label">收货电话 <span class="optional-text">选填</span></span>
+                    <input v-model.trim="shipmentForm.receiver_phone" class="modern-input" type="tel" autocomplete="tel" maxlength="40" />
+                  </label>
+                  <label class="form-item shipment-full-width">
                     <span class="form-label">发货地址</span>
                     <input v-model.trim="shipmentForm.sender_address" class="modern-input" maxlength="500" required />
                   </label>
@@ -106,7 +111,7 @@
                   </label>
                   <label class="form-item shipment-full-width">
                     <span class="form-label">物品信息</span>
-                    <textarea v-model.trim="shipmentForm.goods_description" class="modern-input" rows="3" maxlength="2000" placeholder="填写物品名称、规格或件数" required></textarea>
+                    <textarea v-model.trim="shipmentForm.goods_description" class="modern-input" rows="2" maxlength="2000" placeholder="填写物品名称、规格或件数" required></textarea>
                   </label>
                   <label class="form-item shipment-full-width">
                     <span class="form-label">备注 <span class="optional-text">选填</span></span>
@@ -615,6 +620,7 @@ const targetOrderId = ref(null)
 const targetShipmentId = ref(null)
 const shipmentFormElement = ref(null)
 const shipmentStores = ref([])
+const shipmentStoreName = ref('')
 const shipmentForm = ref({})
 const shipmentNumberInput = ref(null)
 const shipmentNumberError = ref('')
@@ -974,15 +980,17 @@ const open = (orderId, mode, selectedOrder) => {
   targetShipmentId.value = order?.shipmentId ?? null
   if (isStandaloneLogistics.value && isLogisticsEntryMode.value) {
     shipmentStores.value = mode === 'create' ? selectedOrder?.stores || [] : []
+    shipmentStoreName.value = order?.store_name || (order ? `门店 #${order.store_id}` : '')
     shipmentRequestKey = mode === 'create'
       ? Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
       : ''
     shipmentForm.value = {
       store_id: order?.store_id ?? selectedOrder?.store_id ?? '',
-      shipment_no: '',
+      shipment_no: order?.shipment_no || order?.order_number || '',
       sender_name: order?.sender_name || '',
       sender_address: order?.sender_address || '',
       receiver_name: order?.receiver_name || '',
+      receiver_phone: order?.receiver_phone || '',
       receiver_address: order?.receiver_address || '',
       goods_description: order?.goods_description || '',
       remark: order?.remark || ''
@@ -1871,6 +1879,31 @@ onUnmounted(() => {
   color: var(--text-muted);
 }
 
+.shipment-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 8px 10px;
+  padding: 12px 14px;
+}
+
+.shipment-form .form-item {
+  gap: 4px;
+}
+
+.shipment-form .form-label {
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.shipment-form .modern-input {
+  min-width: 0;
+  height: 32px;
+  padding-inline: 8px;
+}
+
 .shipment-full-width {
   grid-column: 1 / -1;
 }
@@ -1880,11 +1913,11 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
-.shipment-form textarea {
+.shipment-form textarea.modern-input {
   display: block;
   height: auto;
-  min-height: 62px;
-  padding-block: 9px;
+  min-height: 46px;
+  padding-block: 6px;
   resize: vertical;
 }
 

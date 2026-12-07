@@ -12,7 +12,7 @@ from utils.document_numbers import (
     DocumentNumberError, business_now, claim_document_number, entered_number,
     next_document_number,
 )
-from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
+from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS, ADMIN_SALES_ORDER_PERMISSIONS
 from utils.receipt_images import remove_receipt_image, replace_receipt_image
 
 
@@ -77,6 +77,7 @@ def _shipment_values(data):
         "sender_name": _text(data, "sender_name", "发货人", 120, required=True),
         "sender_address": _text(data, "sender_address", "发货地址", 500, required=True),
         "receiver_name": _text(data, "receiver_name", "收货人", 120, required=True),
+        "receiver_phone": _text(data, "receiver_phone", "收货电话", 40),
         "receiver_address": _text(data, "receiver_address", "收货地址", 500, required=True),
         "goods_description": _text(data, "goods_description", "物品信息", 2000, required=True),
         "remark": _text(data, "remark", "备注", 1000),
@@ -171,11 +172,11 @@ def create_logistics_shipment():
 
         cursor = conn.execute("""
             INSERT INTO logistics_shipments (
-                shipment_no, store_id, sender_name, sender_address, receiver_name, receiver_address,
+                shipment_no, store_id, sender_name, sender_address, receiver_name, receiver_phone, receiver_address,
                 goods_description, remark, shipping_method, shipping_custom, carrier_name,
                 tracking_number, freight_costs, created_by, request_key, created_at, updated_at
             ) VALUES (
-                :shipment_no, :store_id, :sender_name, :sender_address, :receiver_name, :receiver_address,
+                :shipment_no, :store_id, :sender_name, :sender_address, :receiver_name, :receiver_phone, :receiver_address,
                 :goods_description, :remark, :shipping_method, :shipping_custom, :carrier_name,
                 :tracking_number, :freight_costs, :created_by, :request_key, :now, :now
             )
@@ -200,18 +201,23 @@ def get_next_shipment_number():
 @require_admin_permission(_PAGE_PERMISSION)
 @require_permission(_WRITE_PERMISSION)
 def update_logistics_shipment(shipment_id):
+    data = request.get_json(silent=True)
     try:
-        values = _shipment_values(request.get_json(silent=True))
+        values = _shipment_values(data)
     except ValueError as error:
         return _error(str(error), 400)
 
     with get_db() as conn:
-        if _find_shipment(conn, shipment_id) is None:
+        conn.execute("BEGIN IMMEDIATE")
+        shipment = _find_shipment(conn, shipment_id)
+        if shipment is None:
             return _error("找不到该物流单或无权访问", 404)
+        if "receiver_phone" not in data:
+            values["receiver_phone"] = shipment["receiver_phone"]
         conn.execute("""
             UPDATE logistics_shipments SET
                 sender_name = :sender_name, sender_address = :sender_address,
-                receiver_name = :receiver_name, receiver_address = :receiver_address,
+                receiver_name = :receiver_name, receiver_phone = :receiver_phone, receiver_address = :receiver_address,
                 goods_description = :goods_description, remark = :remark,
                 shipping_method = :shipping_method, shipping_custom = :shipping_custom,
                 carrier_name = :carrier_name, tracking_number = :tracking_number,
@@ -220,6 +226,21 @@ def update_logistics_shipment(shipment_id):
         """, {**values, "id": shipment_id, "now": business_now().strftime("%Y-%m-%d %H:%M:%S")})
         shipment = _find_shipment(conn, shipment_id)
         return jsonify({"success": True, "data": _serialize_shipment(shipment)})
+
+
+@logistics_shipments_bp.route("/<int:shipment_id>", methods=["DELETE"])
+@require_admin_permission(_PAGE_PERMISSION)
+@require_permission(ADMIN_SALES_ORDER_PERMISSIONS["delete"])
+def delete_logistics_shipment(shipment_id):
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        shipment = _find_shipment(conn, shipment_id)
+        if shipment is None:
+            return _error("找不到该物流单或无权访问", 404)
+        conn.execute("DELETE FROM logistics_shipments WHERE id = ?", (shipment_id,))
+
+    remove_receipt_image(shipment["receipt_img_url"])
+    return jsonify({"success": True, "message": "物流单已删除"})
 
 
 def _update_receipt(shipment, image_url):

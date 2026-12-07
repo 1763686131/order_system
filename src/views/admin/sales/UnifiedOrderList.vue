@@ -104,11 +104,11 @@
       <div class="topbar-actions">
         <Teleport :to="pinnedOrderActions" :disabled="!searchPanelPinned">
           <button
-            v-if="mode === 'finance' && canDeleteSalesOrders"
+            v-if="canDeleteSalesOrders && (mode === 'finance' || selectedOrders.length > 0)"
             class="button button-delete"
             :class="{ 'has-selection': selectedOrders.length > 0, 'mobile-selection-action': true }"
             type="button"
-            :disabled="loading || selectedOrders.length === 0"
+            :disabled="loading || batchDeleting || selectedOrders.length === 0"
             @click="handleBatchDelete"
           >
             <svg aria-hidden="true" viewBox="0 0 24 24">
@@ -161,13 +161,13 @@
           <!-- 手机端多选入口 -->
           <div v-if="mode !== 'finance' || canDeleteSalesOrders" class="mobile-select-bar">
             <button
-              v-if="mobileSelecting && mode === 'finance' && canDeleteSalesOrders"
+              v-if="mobileSelecting && canDeleteSalesOrders && (mode === 'finance' || selectedOrders.length > 0)"
               class="mobile-batch-delete"
               type="button"
-              :disabled="loading || selectedOrders.length === 0"
+              :disabled="loading || batchDeleting || selectedOrders.length === 0"
               @click="handleBatchDelete"
             >
-              删除{{ selectedOrders.length ? `（${selectedOrders.length}）` : '' }}
+              {{ mode === 'logistics' ? '批量删除' : '删除' }}{{ selectedOrders.length ? `（${selectedOrders.length}）` : '' }}
             </button>
             <button
               class="mobile-select-toggle"
@@ -434,7 +434,7 @@
                   <input
                     type="checkbox"
                     :checked="isSelected(order.id)"
-                    :title="mode !== 'logistics' && isSalesOrderLocked(order) ? '已审核单据可勾选，删除前请先反审核' : '选择订单'"
+                    :title="isSalesOrderLocked(order) ? '已审核单据可勾选，删除前请先反审核' : '选择订单'"
                     @change="toggleSelect(order.id)"
                   />
                 </td>
@@ -649,7 +649,7 @@
                 type="checkbox"
                 :checked="isSelected(order.id)"
                 :aria-label="`选择订单 ${order.order_number || order.id}`"
-                :title="mode !== 'logistics' && isSalesOrderLocked(order) ? '已审核单据可勾选，删除前请先反审核' : '选择订单'"
+                :title="isSalesOrderLocked(order) ? '已审核单据可勾选，删除前请先反审核' : '选择订单'"
                 @change="toggleSelect(order.id)"
               />
             </label>
@@ -718,7 +718,7 @@
                   </button>
                 </div>
               </div>
-              <div v-if="!order.shipmentId" class="mobile-order-field">
+              <div class="mobile-order-field">
                 <span>收货电话</span>
                 <input
                   v-if="isMobileOrderEditing(order.id)"
@@ -1822,6 +1822,7 @@ const setHeaderActions = inject('setHeaderActions', null)
 // 订单数据
 const orders = ref([])
 const loading = ref(false)
+const batchDeleting = ref(false)
 let orderChangesDuringLoad = null
 const stores = ref([])
 const products = ref([]) // 商品列表，用于反查商品名称
@@ -2555,7 +2556,8 @@ const orderDetailContactFields = computed(() => {
   const fields = order.shipmentId ? [
     { label: '发货人', value: order.sender_name },
     { label: '发货地址', value: order.sender_address },
-    { label: '收货人', value: getContactPerson(order) }
+    { label: '收货人', value: getContactPerson(order) },
+    { label: '收货电话', value: getContactPhone(order) }
   ] : [
     { label: '客户名称', value: order.order_client || '-' },
     { label: '收货人', value: getContactPerson(order) },
@@ -3371,7 +3373,8 @@ const canEditLogistics = order => !order.shipmentId || canManageShipments.value
 const handleEdit = (order) => {
   if (!canEditLogistics(order)) return
   closeDetailModal()
-  window.triggerShippedActionModal(order.id, 'edit', order)
+  const record = order.shipmentId ? { ...order, store_name: getStoreName(order) } : order
+  window.triggerShippedActionModal(order.id, 'edit', record)
 }
 
 // 手机端在订单卡片中编辑，桌面端继续使用完整编辑页面。
@@ -3589,6 +3592,7 @@ const handleCopyOrderInfo = async (order, bindingTarget = 'logistics-info') => {
       `发货人：${order.sender_name}`,
       `发货地址：${order.sender_address}`,
       `收货人：${order.receiver_name}`,
+      order.receiver_phone && `收货电话：${order.receiver_phone}`,
       `收货地址：${order.receiver_address}`,
       `物品信息：${order.goods_description}`,
       `发货方式：${getShippingMethodText(order)}`,
@@ -4091,19 +4095,17 @@ const handleDelete = async (order) => {
 }
 
 const handleBatchDelete = async () => {
-  if (!canDeleteSalesOrders.value || loading.value) return
-  if (selectedOrders.value.length === 0) {
-    showNotice('请先选择要删除的订单', 'error')
-    return
-  }
+  if (!canDeleteSalesOrders.value || loading.value || batchDeleting.value || !selectedOrders.value.length) return
+  const mode = props.mode
+  const accountId = userStore.id
+  const selectedIds = new Set(selectedOrders.value)
 
-  // 统计新旧订单数量
-  const selectedOrdersData = orders.value.filter(o => selectedOrders.value.includes(o.id))
-  if (selectedOrdersData.length !== selectedOrders.value.length) {
+  const selectedRecords = orders.value.filter(order => selectedIds.has(order.id))
+  if (selectedRecords.length !== selectedIds.size) {
     showNotice('选中单据的数据尚未更新，请刷新列表后重试', 'error')
     return
   }
-  const lockedOrders = selectedOrdersData.filter(isSalesOrderLocked)
+  const lockedOrders = selectedRecords.filter(isSalesOrderLocked)
   if (lockedOrders.length > 0) {
     showNotice(
       `选中的订单中有 ${lockedOrders.length} 个已过账单据，请先反审核`,
@@ -4112,49 +4114,55 @@ const handleBatchDelete = async () => {
     return
   }
 
-  const newOrdersCount = selectedOrdersData.filter(o => o.order_goods && o.order_goods.length > 0).length
-  const oldOrdersCount = selectedOrders.value.length - newOrdersCount
+  const shipmentCount = selectedRecords.filter(order => order.shipmentId).length
+  const salesCount = selectedRecords.length - shipmentCount
+  const restoreStockCount = selectedRecords.filter(isNewOrder).length
+  const confirmMessage = [
+    `确定要删除选中的 ${selectedRecords.length} 个订单吗？`,
+    shipmentCount > 0 && `${shipmentCount} 个独立物流单及其回单将一并删除。`,
+    mode === 'logistics' && salesCount > 0 && `${salesCount} 个销售来源订单也会从销售列表移除。`,
+    restoreStockCount > 0 && `其中 ${restoreStockCount} 个含商品明细的销售单将恢复库存。`
+  ].filter(Boolean).join('\n')
 
-  // 构建提示信息
-  let confirmMsg = `确定要删除选中的 ${selectedOrders.value.length} 个订单吗？\n\n`
-  if (newOrdersCount > 0) {
-    confirmMsg += `其中包含 ${newOrdersCount} 个销售单（将恢复库存）\n`
-  }
-  if (oldOrdersCount > 0) {
-    confirmMsg += `其中包含 ${oldOrdersCount} 个普通订单`
-  }
-
-  const confirmed = await requestConfirmation({
-    title: '确认批量删除',
-    message: confirmMsg,
-    confirmText: '确定删除',
-    danger: true
-  })
-  if (!confirmed) return
-
+  batchDeleting.value = true
   try {
-    console.log('开始批量删除订单:', selectedOrders.value)
+    const confirmed = await requestConfirmation({
+      title: '确认批量删除',
+      message: confirmMessage,
+      confirmText: '确定删除',
+      danger: true
+    })
+    if (!confirmed || mode !== props.mode || accountId !== userStore.id || !canDeleteSalesOrders.value) return
 
     const results = await Promise.allSettled(
-      selectedOrders.value.map(id =>
-        request({ url: `/orders/${id}`, method: 'DELETE' })
+      selectedRecords.map(order =>
+        request.delete(order.shipmentId ? `/logistics-shipments/${order.shipmentId}` : `/orders/${order.id}`)
       )
     )
 
-    const failed = results.filter(r => r.status === 'rejected')
+    const failed = results.filter(result => result.status === 'rejected')
+    const deletedRecords = selectedRecords.filter((_, index) => results[index].status === 'fulfilled')
+    const deletedIds = new Set(deletedRecords.map(order => order.id))
+    const currentSelection = orderSelectionStore.selectedIdsFor(mode, accountId)
+    orderSelectionStore.setSelectedIds(mode, accountId, currentSelection.filter(id => !deletedIds.has(id)))
+    if (accountId !== userStore.id) return
+
+    for (const order of deletedRecords) {
+      if (!order.shipmentId) orderStore.deleteOrder(order.id)
+    }
+    orders.value = orders.value.filter(order => !deletedIds.has(order.id))
+    if (selectedOrder.value && deletedIds.has(selectedOrder.value.id)) closeDetailModal()
 
     if (failed.length > 0) {
-      console.error('部分删除失败:', failed)
-      showNotice(`删除完成，但有 ${failed.length} 个订单删除失败`, 'error')
+      const message = failed[0].reason?.response?.data?.message || '请重试'
+      showNotice(`已删除 ${deletedRecords.length} 项，${failed.length} 项删除失败。 ${message}`, 'error')
     } else {
-      showNotice('删除成功' + (newOrdersCount > 0 ? '，库存已恢复' : ''))
+      showNotice(`已删除 ${deletedRecords.length} 项` + (restoreStockCount > 0 ? '，库存已恢复' : ''))
     }
 
-    selectedOrders.value = []
-    await fetchOrdersData()
-  } catch (error) {
-    console.error('批量删除失败:', error)
-    showNotice('批量删除失败: ' + (error.message || '未知错误'), 'error')
+    if (deletedRecords.length) await fetchOrdersData()
+  } finally {
+    batchDeleting.value = false
   }
 }
 

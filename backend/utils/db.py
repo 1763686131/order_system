@@ -2900,6 +2900,7 @@ def _ensure_logistics_shipments_schema(conn):
     with _logistics_shipments_schema_lock:
         if _logistics_shipments_schema_ready:
             return
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS logistics_shipments (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2907,6 +2908,7 @@ def _ensure_logistics_shipments_schema(conn):
                 sender_name TEXT NOT NULL,
                 sender_address TEXT NOT NULL,
                 receiver_name TEXT NOT NULL,
+                receiver_phone TEXT NOT NULL DEFAULT '',
                 receiver_address TEXT NOT NULL,
                 goods_description TEXT NOT NULL,
                 remark TEXT NOT NULL DEFAULT '',
@@ -2923,6 +2925,9 @@ def _ensure_logistics_shipments_schema(conn):
                 UNIQUE (created_by, request_key)
             )
         """)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(logistics_shipments)")}
+        if "receiver_phone" not in columns:
+            conn.execute("ALTER TABLE logistics_shipments ADD COLUMN receiver_phone TEXT NOT NULL DEFAULT ''")
         conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_logistics_shipments_store_date
             ON logistics_shipments(store_id, created_at DESC, id DESC)

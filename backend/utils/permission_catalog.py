@@ -482,7 +482,7 @@ PERMISSION_MODULES = [
             {
                 "code": ADMIN_SALES_ORDER_PERMISSIONS["delete"],
                 "name": "删除订单",
-                "description": "删除未过账销售订单并恢复库存",
+                "description": "删除未过账销售订单或独立物流单，删除销售订单会恢复库存",
             },
             {
                 "code": ADMIN_SALES_ORDER_PERMISSIONS["print"],

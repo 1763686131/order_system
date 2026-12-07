@@ -1252,59 +1252,57 @@ def delete_order(order_id):
             ],
         }), 403
 
-    with get_db() as conn:
-        target_row = conn.execute(
-            'SELECT id, status, audit_state, order_number, order_goods FROM orders WHERE id = ?',
-            (order_id,)
-        ).fetchone()
-
-    if not target_row:
+    if not 0 < order_id < 2**63:
         return jsonify({"success": False, "message": "找不到订单"}), 404
 
-    try:
-        order_goods = json.loads(target_row['order_goods'] or '[]')
-    except (TypeError, ValueError):
-        order_goods = []
-    if not isinstance(order_goods, list):
-        order_goods = []
+    with orders_lock, get_db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        target_row = conn.execute(
+            'SELECT type, store_id, audit_state, order_number, order_goods FROM orders WHERE id = ?',
+            (order_id,)
+        ).fetchone()
+        if target_row is None or not can_access_scope(
+            get_current_user(), 'store', order_store_id(dict(target_row))
+        ):
+            return jsonify({"success": False, "message": "找不到订单或无权访问"}), 404
 
-    if target_row['order_number'] and order_goods and target_row['audit_state'] == 1:
-        return jsonify({"success": False, "message": "已过账单据不可删除，请先反审核"}), 409
+        try:
+            order_goods = json.loads(target_row['order_goods'] or '[]')
+        except (TypeError, ValueError):
+            order_goods = []
+        if not isinstance(order_goods, list):
+            order_goods = []
+        if str(target_row['order_number'] or '').strip() and order_goods and target_row['audit_state'] == 1:
+            return jsonify({"success": False, "message": "已过账单据不可删除，请先反审核"}), 409
 
-    with orders_lock:
-        with get_db() as conn:
-            cursor = conn.cursor()
-            complete_audit_notifications(conn, "sales_order", order_id)
-            cursor.execute('DELETE FROM orders WHERE id = ?', (order_id,))
-            if cursor.rowcount != 1:
-                return jsonify({"success": False, "message": "订单已不存在"}), 404
+        complete_audit_notifications(conn, "sales_order", order_id)
+        conn.execute('DELETE FROM orders WHERE id = ?', (order_id,))
 
-            # New-format orders reserve stock by product_id and quantity.
-            # Restore it when the order is removed.
-            for item in order_goods:
-                if not isinstance(item, dict):
-                    continue
-                product_id = item.get('product_id', item.get('productId'))
-                try:
-                    quantity = float(item.get('quantity', 0) or 0)
-                    product_id = int(product_id)
-                except (TypeError, ValueError):
-                    continue
-                if quantity == 0:
-                    continue
+        # Restore the stock reserved when the sales order was created.
+        for item in order_goods:
+            if not isinstance(item, dict):
+                continue
+            product_id = item.get('product_id', item.get('productId'))
+            try:
+                quantity = float(item.get('quantity', 0) or 0)
+                product_id = int(product_id)
+            except (TypeError, ValueError):
+                continue
+            if quantity == 0:
+                continue
 
-                cursor.execute(
-                    '''
-                    INSERT INTO inventory (
-                        product_id, stock, min_stock, max_stock, updated_at
-                    )
-                    VALUES (?, ?, 0, 0, CURRENT_TIMESTAMP)
-                    ON CONFLICT(product_id) DO UPDATE SET
-                        stock = COALESCE(inventory.stock, 0) + excluded.stock,
-                        updated_at = CURRENT_TIMESTAMP
-                    ''',
-                    (product_id, quantity),
+            conn.execute(
+                '''
+                INSERT INTO inventory (
+                    product_id, stock, min_stock, max_stock, updated_at
                 )
+                VALUES (?, ?, 0, 0, CURRENT_TIMESTAMP)
+                ON CONFLICT(product_id) DO UPDATE SET
+                    stock = COALESCE(inventory.stock, 0) + excluded.stock,
+                    updated_at = CURRENT_TIMESTAMP
+                ''',
+                (product_id, quantity),
+            )
 
     broadcast_order_event('deleted', order_id=order_id)
     return jsonify({"success": True, "message": "删除成功"})
