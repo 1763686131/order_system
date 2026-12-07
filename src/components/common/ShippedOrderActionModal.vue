@@ -83,6 +83,11 @@
                       <option v-for="store in shipmentStores" :key="store.id" :value="store.id">{{ store.name }}</option>
                     </select>
                   </label>
+                  <label v-if="currentMode === 'create'" class="form-item shipment-full-width">
+                    <span class="form-label">物流单编号</span>
+                    <input ref="shipmentNumberInput" v-model.trim="shipmentForm.shipment_no" class="modern-input" type="text" placeholder="保存时自动生成" :aria-invalid="Boolean(shipmentNumberError)" @input="onShipmentNumberInput" />
+                    <span v-if="shipmentNumberError" class="shipment-number-error" role="alert">{{ shipmentNumberError }}</span>
+                  </label>
                   <label class="form-item">
                     <span class="form-label">发货人</span>
                     <input v-model.trim="shipmentForm.sender_name" class="modern-input" maxlength="120" required />
@@ -593,11 +598,12 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useUserStore } from '@/stores/user'
 import { useOrderStore } from '@/stores/order'
 import request from '@/api/request'
 import CustomModal from '@/components/CustomModal.vue'
+import { documentNumberProblem } from '@/utils/documentNumbers'
 
 const userStore = useUserStore()
 const orderStore = useOrderStore()
@@ -610,6 +616,9 @@ const targetShipmentId = ref(null)
 const shipmentFormElement = ref(null)
 const shipmentStores = ref([])
 const shipmentForm = ref({})
+const shipmentNumberInput = ref(null)
+const shipmentNumberError = ref('')
+let shipmentNumberEdited = false
 let shipmentRequestKey = ''
 const logisticsSaving = ref(false)
 const modalTitle = ref('已出库订单管理')
@@ -931,6 +940,22 @@ const loadOrderLogistics = (order) => {
   })
 }
 
+const onShipmentNumberInput = () => {
+  shipmentNumberEdited = true
+  shipmentNumberError.value = ''
+}
+
+const fillShipmentNumber = async form => {
+  try {
+    const result = await request.get('/logistics-shipments/next-number')
+    if (visible.value && currentMode.value === 'create' && shipmentForm.value === form && !shipmentNumberEdited) {
+      form.shipment_no = result?.number || ''
+    }
+  } catch {
+    // Let the server assign the number on submit if a preview is unavailable.
+  }
+}
+
 // 打开弹窗
 const open = (orderId, mode, selectedOrder) => {
   if (receiptBusy.value || logisticsSaving.value) return
@@ -939,6 +964,8 @@ const open = (orderId, mode, selectedOrder) => {
   targetOrderId.value = orderId
   currentMode.value = mode
   deleteConfirmVisible.value = false
+  shipmentNumberEdited = false
+  shipmentNumberError.value = ''
 
   allOrdersLocal = orderStore.allOrders
   const order = mode === 'create' ? null : (
@@ -952,6 +979,7 @@ const open = (orderId, mode, selectedOrder) => {
       : ''
     shipmentForm.value = {
       store_id: order?.store_id ?? selectedOrder?.store_id ?? '',
+      shipment_no: '',
       sender_name: order?.sender_name || '',
       sender_address: order?.sender_address || '',
       receiver_name: order?.receiver_name || '',
@@ -1024,6 +1052,7 @@ const open = (orderId, mode, selectedOrder) => {
   loadModalPosition()
   updateModalViewportHeight()
   visible.value = true
+  if (mode === 'create') void fillShipmentNumber(shipmentForm.value)
 }
 
 // 关闭弹窗
@@ -1127,6 +1156,7 @@ const submitEditShipOrder = async () => {
   const standalone = isStandaloneLogistics.value
   const creating = currentMode.value === 'create'
   if (standalone && !shipmentFormElement.value?.reportValidity()) return
+  shipmentNumberError.value = ''
   const carrier = carrierName.value.trim()
   const no = logisticsNo.value.trim()
   const method = shippingMethod.value
@@ -1140,11 +1170,12 @@ const submitEditShipOrder = async () => {
   let response
   try {
     if (standalone) {
+      const { shipment_no: shipmentNumber, ...shipmentDetails } = shipmentForm.value
       const data = {
-        ...payload, ...shipmentForm.value, carrier_name: carrier, tracking_number: no
+        ...payload, ...shipmentDetails, carrier_name: carrier, tracking_number: no
       }
       response = creating
-        ? await request.post('/logistics-shipments', { ...data, request_key: shipmentRequestKey })
+        ? await request.post('/logistics-shipments', { ...data, shipment_no: shipmentNumber, request_key: shipmentRequestKey })
         : await request.put(documentEndpoint.value, data)
       if (!response?.data?.id) throw new Error('服务端未返回物流单')
     } else {
@@ -1158,6 +1189,16 @@ const submitEditShipOrder = async () => {
       })
     }
   } catch (error) {
+    const problem = creating && documentNumberProblem(error)
+    if (problem) {
+      shipmentNumberEdited = true
+      if (problem.suggestedNumber) shipmentForm.value.shipment_no = problem.suggestedNumber
+      shipmentNumberError.value = problem.message
+      logisticsSaving.value = false
+      await nextTick()
+      shipmentNumberInput.value?.focus()
+      return
+    }
     showMessage(error.response?.data?.message || '保存物流与运费信息失败，请重试', 'error')
     return
   } finally {
@@ -1832,6 +1873,11 @@ onUnmounted(() => {
 
 .shipment-full-width {
   grid-column: 1 / -1;
+}
+
+.shipment-number-error {
+  color: var(--error, #b42318);
+  font-size: 12px;
 }
 
 .shipment-form textarea {

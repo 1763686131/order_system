@@ -669,7 +669,7 @@
                 </span>
                 <span class="mobile-order-strip-line mobile-order-strip-meta">
                   <span class="mobile-order-date">{{ formatDate(order) }}</span>
-                  <span class="mobile-order-no">{{ isMobileOrderDraft(order.id) ? '新建订单' : order.order_number || order.id }}</span>
+                  <span class="mobile-order-no">{{ isMobileOrderDraft(order.id) ? editor.form.orderNumber || '新建订单' : order.order_number || order.id }}</span>
                   <span :class="['status-tag', 'mobile-order-status', getStatusClass(order)]">
                     <i aria-hidden="true"></i>
                     {{ isMobileOrderDraft(order.id) ? '待提交' : getStatusText(order) }}
@@ -689,6 +689,11 @@
               <span>{{ getStoreName(order) }}</span>
               <span>{{ getWarehouseName(order.warehouse_id) }}</span>
             </div>
+            <label v-if="isMobileOrderDraft(order.id)" class="mobile-order-field mobile-order-draft-number">
+              <span>单据编号</span>
+              <input v-model.trim="editor.form.orderNumber" :ref="editor.setNumberInput" class="mobile-order-inline-input" type="text" placeholder="保存时自动生成" :disabled="editor.saving" :aria-invalid="Boolean(editor.numberError)" @input="editor.onNumberInput" />
+              <span v-if="editor.numberError" class="mobile-order-save-error" role="alert">{{ editor.numberError }}</span>
+            </label>
             <div class="mobile-order-contact-row" :data-tutorial-target="isMobileOrderDraft(order.id) ? 'mobile-order-contact' : undefined">
               <div class="mobile-order-field">
                 <span>收货人</span>
@@ -5783,6 +5788,10 @@ svg {
   color: var(--muted, #647086);
   font-size: 12px;
   overflow-wrap: anywhere;
+}
+
+.mobile-order-draft-number {
+  margin-bottom: 10px;
 }
 
 .mobile-order-draft-empty {

@@ -30,6 +30,8 @@ _logistics_copy_schema_lock = Lock()
 _logistics_copy_schema_ready = False
 _logistics_shipments_schema_lock = Lock()
 _logistics_shipments_schema_ready = False
+_document_numbers_schema_lock = Lock()
+_document_numbers_schema_ready = False
 _bank_accounts_schema_lock = Lock()
 _bank_accounts_schema_ready = False
 _print_templates_schema_lock = Lock()
@@ -2929,6 +2931,40 @@ def _ensure_logistics_shipments_schema(conn):
         _logistics_shipments_schema_ready = True
 
 
+def _ensure_document_numbers_schema(conn):
+    global _document_numbers_schema_ready
+    if _document_numbers_schema_ready:
+        return
+    with _document_numbers_schema_lock:
+        if _document_numbers_schema_ready:
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS issued_document_numbers (
+                number TEXT PRIMARY KEY
+            ) WITHOUT ROWID
+        """)
+        shipment_columns = {row[1] for row in conn.execute("PRAGMA table_info(logistics_shipments)")}
+        if "shipment_no" not in shipment_columns:
+            conn.execute("ALTER TABLE logistics_shipments ADD COLUMN shipment_no TEXT")
+            conn.execute("""
+                UPDATE logistics_shipments
+                SET shipment_no = printf('WL%s%04d', replace(substr(created_at, 1, 10), '-', ''), id)
+            """)
+        conn.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_logistics_shipments_number
+            ON logistics_shipments(upper(trim(shipment_no)))
+        """)
+        order_columns = {row[1] for row in conn.execute("PRAGMA table_info(orders)")}
+        if "order_number" in order_columns:
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_orders_number
+                ON orders(upper(trim(order_number)))
+            """)
+        conn.commit()
+        _document_numbers_schema_ready = True
+
+
 @contextmanager
 def get_db():
     """数据库连接上下文管理器"""
@@ -2945,6 +2981,7 @@ def get_db():
         _ensure_system_settings_schema(conn)
         _ensure_logistics_copy_schema(conn)
         _ensure_logistics_shipments_schema(conn)
+        _ensure_document_numbers_schema(conn)
         _ensure_bank_accounts_schema(conn)
         _ensure_raw_material_products_schema(conn)
         _ensure_stock_inbound_schema(conn)

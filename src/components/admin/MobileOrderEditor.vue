@@ -5,6 +5,9 @@
     :saving="saving"
     :units-ready="unitsReady"
     :error="errorMessage"
+    :number-error="numberError"
+    :set-number-input="setNumberInput"
+    :on-number-input="onNumberInput"
     :add-item="addItem"
     :edit-item="editItem"
     :remove-item="removeItem"
@@ -109,6 +112,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, ChevronDown, Search, X } from '@lucide/vue'
 import request from '@/api/request'
 import { money } from '@/composables/documents/documentModels'
+import { documentNumberProblem, previewSalesOrderNumber } from '@/utils/documentNumbers'
 
 const props = defineProps({
   order: { type: Object, required: true },
@@ -123,6 +127,15 @@ const number = value => Number(value) || 0
 const round = value => Number(value.toFixed(2))
 const saving = ref(false)
 const errorMessage = ref('')
+const numberError = ref('')
+const numberInput = ref(null)
+let numberEdited = false
+const setNumberInput = element => { numberInput.value = element }
+const onNumberInput = () => {
+  numberEdited = true
+  numberError.value = ''
+}
+const orderDate = computed(() => (props.order.order_date || props.order.date || '').substring(0, 10))
 const dialogElement = ref(null)
 const itemDraft = ref(null)
 const itemDraftIndex = ref(-1)
@@ -148,6 +161,7 @@ const defaultTaxRate = taxEnabled
   : 0
 
 const createForm = () => ({
+  orderNumber: props.order.order_number || '',
   contactPerson: String(props.order.contact_person || props.order.receiver_name || ''),
   contactPhone: String(props.order.contact_phone || props.order.receiver_phone || ''),
   contactAddress: props.order.contact_address || props.order.receiver_address || '',
@@ -428,6 +442,14 @@ watch(() => props.editing, async editing => {
   if (!editing) return
   form.value = createForm()
   errorMessage.value = ''
+  numberError.value = ''
+  numberEdited = false
+  if (props.creating) {
+    const draft = form.value
+    previewSalesOrderNumber(orderDate.value).then(number => {
+      if (props.editing && form.value === draft && !numberEdited) draft.orderNumber = number
+    }).catch(() => {})
+  }
   if (unitsReady.value) return
   try {
     const response = await request({ url: '/products/units/measurements', method: 'GET' })
@@ -443,6 +465,7 @@ onBeforeUnmount(closeItemDialog)
 const saveOrder = async () => {
   if (!props.editing || saving.value || itemDraft.value) return
   errorMessage.value = ''
+  numberError.value = ''
   if (!form.value.contactPerson.trim() || !form.value.contactPhone.trim()) {
     errorMessage.value = '请填写收货人和收货电话。'
     return
@@ -474,8 +497,8 @@ const saveOrder = async () => {
         storeId: props.order.store_id,
         customerId: props.order.customer_id,
         warehouseId: props.order.warehouse_id,
-        orderDate: (props.order.order_date || props.order.date || '').substring(0, 10),
-        orderNumber: props.order.order_number,
+        orderDate: orderDate.value,
+        orderNumber: form.value.orderNumber,
         contactPerson: form.value.contactPerson,
         contactPhone: form.value.contactPhone,
         contactAddress: form.value.contactAddress,
@@ -512,6 +535,16 @@ const saveOrder = async () => {
     if (!response?.success || !response.data) throw new Error(response?.message || '订单保存失败，请重试。')
     emit('saved', response.data)
   } catch (error) {
+    const problem = props.creating && documentNumberProblem(error)
+    if (problem) {
+      numberEdited = true
+      if (problem.suggestedNumber) form.value.orderNumber = problem.suggestedNumber
+      numberError.value = problem.message
+      saving.value = false
+      await nextTick()
+      numberInput.value?.focus()
+      return
+    }
     errorMessage.value = error.response?.data?.message || error.message || '订单保存失败，请重试。'
   } finally {
     saving.value = false

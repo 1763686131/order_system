@@ -43,9 +43,12 @@
               <option class="create-select-option" value="__create_warehouse__">+新增仓库</option>
             </select>
           </label>
-          <label class="info-group"><span>{{ ui.config.dateLabel || '单据日期' }}<b v-if="isPurchaseOrder || isPurchaseReturn"> *</b></span><input v-model="ui.form[ui.config.dateField]" :disabled="isWarehouseInboundAudit && ui.lockRequestedItems" :ref="element => setFieldRef('documentDate', element)" type="date" :required="isPurchaseReturn" @change="ui.onDateChange?.(); dismissHint('documentDate')" /></label>
+          <label class="info-group"><span>{{ ui.config.dateLabel || '单据日期' }}<b v-if="isPurchaseOrder || isPurchaseReturn"> *</b></span><input v-model="ui.form[ui.config.dateField]" :disabled="isWarehouseInboundAudit && ui.lockRequestedItems" :ref="element => setFieldRef('documentDate', element)" type="date" :required="isPurchaseReturn" @change="ui.onDateChange?.($event.target.value); dismissHint('documentDate')" /></label>
           <label v-if="isPurchaseOrder" class="info-group"><span>预计到货日期</span><input v-model="ui.form.expectedDate" :readonly="isWarehouseInboundAudit" type="date" @input="ui.onExpectedDateInput()" /></label>
-          <label class="info-group"><span>单据编号</span><input v-model="ui.form[ui.config.numberField]" type="text" :readonly="!isSale" :placeholder="isSale ? '单据编号' : '保存后自动生成'" /></label>
+          <label class="info-group">
+            <span>单据编号</span>
+            <input v-model.trim="ui.form[ui.config.numberField]" :ref="element => isSale && setFieldRef('documentNumber', element)" type="text" :readonly="!isSale" placeholder="保存时自动生成" @input="ui.onOrderNumberInput?.()" />
+          </label>
           <label v-if="isReturn" class="info-group"><span>原订单编号</span><input v-model.trim="ui.form.originalOrderNumber" :ref="element => setFieldRef('originalOrderNumber', element)" type="text" /></label>
         </fieldset>
         <div class="toolbar-actions">

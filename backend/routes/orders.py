@@ -2,7 +2,7 @@
 订单管理 API 路由
 """
 from flask import Blueprint, request, jsonify, Response, stream_with_context
-from utils.db_helper import read_orders, serialize_order, write_orders, read_customers, read_carrier_tags, write_carrier_tags
+from utils.db_helper import read_orders, save_order, serialize_order, read_carrier_tags, write_carrier_tags
 from utils.db import get_db
 from utils.access_scope import can_access_scope, filter_records_by_scope
 from utils.auth import (
@@ -17,6 +17,10 @@ from utils.auth import (
 from utils.bank_account_helpers import (
     adjust_bank_account_balance,
     resolve_settlement_account,
+)
+from utils.document_numbers import (
+    DocumentNumberError, business_now, claim_document_number, entered_number,
+    next_document_number, numbering_date,
 )
 from utils.permission_catalog import ADMIN_SALES_ORDER_PERMISSIONS
 from utils.notifications import create_audit_notifications, complete_audit_notifications
@@ -120,6 +124,17 @@ def get_orders():
         get_current_user(),
     )
     return jsonify(orders)
+
+
+@orders_bp.route('/next-number', methods=['GET'])
+@require_admin_permission(ADMIN_SALES_ORDER_PERMISSIONS["create"])
+def get_next_order_number():
+    try:
+        day = numbering_date(request.args.get('date'))
+    except DocumentNumberError as error:
+        return jsonify(error.payload), error.status
+    with get_db() as conn:
+        return jsonify({"number": next_document_number(conn, "ZG", day), "date": day})
 
 
 @orders_bp.route('/history-price', methods=['GET'])
@@ -244,26 +259,23 @@ def get_order(order_id):
 @require_admin_permission(ADMIN_SALES_ORDER_PERMISSIONS["create"])
 def add_order():
     """创建新订单 - 支持新旧两种格式"""
-    with orders_lock:
-        req_data = request.json
-
-        # 判断是新格式还是旧格式
-        is_new_format = 'items' in req_data and 'customerId' in req_data
-
-        if is_new_format:
-            return create_new_format_order(req_data)
-        else:
+    req_data = request.get_json(silent=True)
+    if not isinstance(req_data, dict):
+        return jsonify({"success": False, "message": "订单数据无效"}), 400
+    try:
+        with orders_lock:
+            if 'items' in req_data and 'customerId' in req_data:
+                return create_new_format_order(req_data)
             return create_old_format_order(req_data)
+    except DocumentNumberError as error:
+        return jsonify(error.payload), error.status
+
 
 def create_old_format_order(req_data):
     """创建旧格式订单（兼容旧代码）"""
-    orders_data = read_orders()
-    orders_list = orders_data.get('orders', [])
     ct = datetime.now().strftime('%Y-%m-%d %H:%M')
-    new_id = max([x['id'] for x in orders_list], default=0) + 1
 
     new_order = {
-        "id": new_id,
         "title": req_data.get('title', ''),
         "status": "pending",
         "type": req_data.get('type', 0),
@@ -286,55 +298,28 @@ def create_old_format_order(req_data):
         "remark": req_data.get('remark', '')
     }
 
-    orders_list.append(new_order)
-    orders_data['orders'] = orders_list
-    write_orders(orders_data)
+    with get_db() as conn:
+        new_order['id'] = save_order(conn, new_order)
     broadcast_order_event('created', order=new_order)
     return jsonify({"success": True, "data": new_order})
 
+
+def _order_contact_and_account(conn, customer_id, store_id, settlement_account):
+    customer = conn.execute(
+        "SELECT customer_name, receivable FROM customers WHERE id = ?", (customer_id,)
+    ).fetchone()
+    store = conn.execute("SELECT name FROM stores WHERE id = ?", (store_id,)).fetchone()
+    store_name = store['name'] if store else ''
+    account = resolve_settlement_account(conn, store_id, settlement_account, f'{store_name}结算账户')
+    return customer['customer_name'] if customer else '', customer['receivable'] if customer else 0, account
+
+
 def create_new_format_order(req_data):
     """创建新格式订单 - 新旧字段并存"""
-    from utils.db_helper import read_products, write_products
-
-    # 读取数据
-    orders_data = read_orders()
-    orders_list = orders_data.get('orders', [])
-    products_data = read_products()
-    products_list = products_data.get('products', [])
-
-    # 读取客户数据
-    customers_data = read_customers()
-    customers_list = customers_data.get('customers', [])
-
-    # 读取门店数据
-    from utils.db_helper import read_stores
-    stores_list = read_stores()
-
-    # 生成订单ID
-    new_id = max([x['id'] for x in orders_list], default=0) + 1
-
-    # 生成订单编号
-    order_number = req_data.get('orderNumber', '')
-    if not order_number:
-        now = datetime.now()
-        date_str = now.strftime('%Y%m%d')
-        order_number = f"ZG{date_str}{str(new_id).zfill(3)}"
-
-    # 获取客户信息
+    now = business_now()
+    order_date = numbering_date(req_data.get('orderDate'), now.date().isoformat())
     customer_id = req_data.get('customerId')
-    customer = next((c for c in customers_list if c['id'] == customer_id), None)
-    customer_name = customer['customerName'] if customer else ''
-    customer_receivable = customer['receivable'] if customer else 0
-
-    # 获取门店名称
     store_id = req_data.get('storeId')
-    store = next((s for s in stores_list if s['id'] == store_id), None)
-    store_name = store['name'] if store else ''
-    settlement_account = req_data.get('settlementAccount') or ''
-    with get_db() as conn:
-        settlement_account = resolve_settlement_account(
-            conn, store_id, settlement_account, f'{store_name}结算账户'
-        )
 
     # 处理商品明细
     items = req_data.get('items', [])
@@ -343,7 +328,6 @@ def create_new_format_order(req_data):
     goods_name_parts = []
     total_quantity = 0
 
-    # 库存检查和扣减
     for item in items:
         product_id = item.get('productId')
         quantity = item.get('quantity', 0)
@@ -352,13 +336,6 @@ def create_new_format_order(req_data):
         # 只校验商品ID，数量和仓库允许为空
         if not product_id:
             continue
-
-        # 查找商品
-        product = next((p for p in products_list if p['id'] == product_id), None)
-        if not product:
-            return jsonify({"success": False, "message": f"商品ID {product_id} 不存在"}), 400
-
-        # 不检查库存,允许负库存
 
         # 构建商品明细
         order_goods.append({
@@ -409,20 +386,13 @@ def create_new_format_order(req_data):
     goods_weight = f"{total_quantity}{order_goods[0]['unit']}" if order_goods else ""
     goods_quantity = f"{total_packages}件"
 
-    # 获取第一个商品的单位作为默认单位
-    first_unit = order_goods[0]['unit'] if order_goods else 'kg'
-
     # 构建完整订单数据（新旧字段并存）
-    ct = datetime.now().strftime('%Y-%m-%d %H:%M')
-    order_date = req_data.get('orderDate', ct.split(' ')[0])
-
     new_order = {
         # 基础字段
-        "id": new_id,
         "title": "",
         "status": "pending",  # 默认未完成状态
         "type": 1,  # 新订单标识
-        "date": f"{order_date} {ct.split(' ')[1]}",
+        "date": f"{order_date} {now:%H:%M}",
         "completed_date": "",
         "completed_by": "",
         "shipped_date": "",
@@ -433,7 +403,6 @@ def create_new_format_order(req_data):
         "store_id": store_id,
 
         # 旧字段（兼容性保留）
-        "order_client": customer_name,
         "receiver_name": req_data.get('contactPerson', ''),
         "receiver_phone": req_data.get('contactPhone', ''),
         "receiver_address": req_data.get('contactAddress', ''),
@@ -452,14 +421,12 @@ def create_new_format_order(req_data):
         # 新字段（规范化结构）
         "customer_id": customer_id,
         "warehouse_id": req_data.get('warehouseId'),
-        "order_number": order_number,
         "contact_person": req_data.get('contactPerson', ''),
         "contact_phone": req_data.get('contactPhone', ''),
         "contact_address": req_data.get('contactAddress', ''),
         "project_name": req_data.get('projectName', ''),
         "sales_person": req_data.get('salesPerson', ''),
         "creator": req_data.get('creator', ''),
-        "settlement_account": settlement_account,
         "total_packages": total_packages,  # 🎯 核心修复：保存用户手动修改的总件数
 
         # 商品明细
@@ -474,52 +441,41 @@ def create_new_format_order(req_data):
         "should_receive": round(should_receive, 2),
         "current_payment": round(current_payment, 2),
         "balance_applied": 0,
-        "current_debt": round(current_debt, 2),
-        "customer_receivable": customer_receivable
+        "current_debt": round(current_debt, 2)
     }
 
-    # 扣减库存（从 inventory 对象中扣减）
-    if 'inventory' not in products_data:
-        products_data['inventory'] = {}
+    with get_db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        for product_id in {item['product_id'] for item in order_goods}:
+            if conn.execute('SELECT id FROM products WHERE id = ?', (product_id,)).fetchone() is None:
+                return jsonify({"success": False, "message": f"商品ID {product_id} 不存在"}), 400
 
-    inventory_list = products_data['inventory']
+        customer_name, customer_receivable, settlement_account = _order_contact_and_account(
+            conn, customer_id, store_id, req_data.get('settlementAccount')
+        )
+        order_number = claim_document_number(conn, "ZG", order_date, req_data.get('orderNumber'))
+        new_order.update(
+            order_client=customer_name, customer_receivable=customer_receivable,
+            settlement_account=settlement_account, order_number=order_number,
+        )
+        new_id = save_order(conn, new_order)
+        new_order['id'] = new_id
 
-    for item in items:
-        product_id = item.get('productId')
-        quantity = item.get('quantity', 0)
+        for item in order_goods:
+            delta = -max(item['quantity'], 0)
+            conn.execute(
+                """
+                INSERT INTO inventory (product_id, stock, min_stock, max_stock, updated_at)
+                VALUES (?, ?, 0, 0, ?)
+                ON CONFLICT(product_id) DO UPDATE SET
+                    stock = COALESCE(inventory.stock, 0) + excluded.stock,
+                    updated_at = excluded.updated_at
+                WHERE excluded.stock < 0
+                """,
+                (item['product_id'], delta, now.strftime('%Y-%m-%d %H:%M:%S')),
+            )
 
-        # 只校验商品ID，数量为0时也要处理（不扣减库存）
-        if not product_id:
-            continue
-
-        product_id_str = str(product_id)
-
-        # 如果 inventory 中没有该商品记录，初始化为0
-        if product_id_str not in inventory_list:
-            inventory_list[product_id_str] = {
-                'stock': 0,
-                'minStock': 0,
-                'maxStock': 0,
-                'updatedAt': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            }
-
-        # 扣减库存（允许负数，quantity为0时不扣减）
-        if quantity > 0:
-            current_stock = inventory_list[product_id_str].get('stock', 0)
-            inventory_list[product_id_str]['stock'] = current_stock - quantity
-            inventory_list[product_id_str]['updatedAt'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-
-    products_data['inventory'] = inventory_list
-
-    # 保存订单
-    orders_list.append(new_order)
-    orders_data['orders'] = orders_list
-    write_orders(orders_data)
     broadcast_order_event('created', order=new_order)
-
-    # 保存库存（只保存 inventory，不需要保存整个 products 数组）
-    write_products(products_data)
-
     return jsonify({
         "success": True,
         "message": "订单保存成功",
@@ -1113,50 +1069,21 @@ def update_order_status_only(order_id, req_data):
 
 def update_full_order(order_id, req_data):
     """完整更新订单（编辑模式）"""
-    from utils.db_helper import read_products, write_products
-
-    with orders_lock:
-        # 读取数据
-        orders_data = read_orders()
-        orders_list = orders_data.get('orders', [])
-
-        # 查找要更新的订单
-        order_index = None
-        for i, order in enumerate(orders_list):
-            if order.get('id') == order_id:
-                order_index = i
-                break
-
-        if order_index is None:
+    with orders_lock, get_db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row = conn.execute('SELECT * FROM orders WHERE id = ?', (order_id,)).fetchone()
+        if row is None:
             return jsonify({"success": False, "message": "订单不存在"}), 404
 
-        old_order = orders_list[order_index]
+        old_order = serialize_order(row)
         if old_order.get('audit_state') == 1:
             return jsonify({"success": False, "message": "已过账单据不可修改，请先反审核"}), 409
 
-        # 读取客户数据
-        customers_data = read_customers()
-        customers_list = customers_data.get('customers', [])
-
-        # 读取门店数据
-        from utils.db_helper import read_stores
-        stores_list = read_stores()
-
-        # 获取客户信息
         customer_id = req_data.get('customerId')
-        customer = next((c for c in customers_list if c['id'] == customer_id), None)
-        customer_name = customer['customerName'] if customer else ''
-        customer_receivable = customer['receivable'] if customer else 0
-
-        # 获取门店名称
         store_id = req_data.get('storeId')
-        store = next((s for s in stores_list if s['id'] == store_id), None)
-        store_name = store['name'] if store else ''
-        settlement_account = req_data.get('settlementAccount') or ''
-        with get_db() as conn:
-            settlement_account = resolve_settlement_account(
-                conn, store_id, settlement_account, f'{store_name}结算账户'
-            )
+        customer_name, customer_receivable, settlement_account = _order_contact_and_account(
+            conn, customer_id, store_id, req_data.get('settlementAccount')
+        )
 
         # 处理商品明细
         items = req_data.get('items', [])
@@ -1216,9 +1143,18 @@ def update_full_order(order_id, req_data):
         goods_weight = f"{total_quantity}{order_goods[0]['unit']}" if order_goods else ""
         goods_quantity = f"{total_packages}件"
 
-        # 更新订单数据（保留原有的 id, status, date 等）
-        order_date = req_data.get('orderDate', old_order.get('date', '').split(' ')[0])
-        order_time = old_order.get('date', '').split(' ')[1] if ' ' in old_order.get('date', '') else datetime.now().strftime('%H:%M')
+        original_date, _, original_time = (old_order.get('date') or '').partition(' ')
+        order_date = req_data.get('orderDate', original_date)
+        order_time = original_time or business_now().strftime('%H:%M')
+        order_number = old_order.get('order_number') or ''
+        try:
+            requested_number = entered_number(req_data.get('orderNumber', order_number))
+            if requested_number.upper() != order_number.strip().upper():
+                order_number = claim_document_number(
+                    conn, "ZG", numbering_date(order_date), requested_number, allow_custom=True,
+                )
+        except DocumentNumberError as error:
+            return jsonify(error.payload), error.status
 
         updated_order = {
             # 保留原有字段
@@ -1257,7 +1193,7 @@ def update_full_order(order_id, req_data):
             # 更新新字段
             "customer_id": customer_id,
             "warehouse_id": req_data.get('warehouseId'),
-            "order_number": req_data.get('orderNumber', old_order.get('order_number', '')),
+            "order_number": order_number,
             "contact_person": req_data.get('contactPerson', ''),
             "contact_phone": req_data.get('contactPhone', ''),
             "contact_address": req_data.get('contactAddress', ''),
@@ -1287,17 +1223,14 @@ def update_full_order(order_id, req_data):
             "freight_costs": old_order.get('freight_costs', [])
         }
 
-        # 替换订单
-        orders_list[order_index] = updated_order
-        orders_data['orders'] = orders_list
-        write_orders(orders_data)
-        broadcast_order_event('updated', order=updated_order)
+        save_order(conn, updated_order)
 
-        return jsonify({
-            "success": True,
-            "message": "订单更新成功",
-            "data": updated_order
-        })
+    broadcast_order_event('updated', order=updated_order)
+    return jsonify({
+        "success": True,
+        "message": "订单更新成功",
+        "data": updated_order
+    })
 
 
 @orders_bp.route('/<int:order_id>', methods=['DELETE'])
@@ -1381,31 +1314,21 @@ def delete_order(order_id):
 def edit_order_content(order_id):
     """编辑订单内容"""
     req_data = request.json
-    orders_data = read_orders()
-    orders_list = orders_data.get('orders', [])
-    changed_order = None
-    for x in orders_list:
-        if x['id'] == order_id:
-            x['title'] = req_data.get('title', '')
-            x['type'] = req_data.get('type', 1)
-            x['store_id'] = req_data.get('type', 1)
-            x['date'] = req_data.get('date', '')
-            x['order_client'] = req_data.get('order_client', '')
-            x['receiver_name'] = req_data.get('receiver_name', '')
-            x['receiver_phone'] = req_data.get('receiver_phone', '')
-            x['receiver_address'] = req_data.get('receiver_address', '')
-            x['goods_name'] = req_data.get('goods_name', '')
-            x['goods_weight'] = req_data.get('goods_weight', '')
-            x['goods_quantity'] = req_data.get('goods_quantity', '')
-            x['goods_packaging'] = req_data.get('goods_packaging', '')
-            x['logistics_service'] = req_data.get('logistics_service', '')
-            x['remark'] = req_data.get('remark', '')
-            changed_order = dict(x)
-            break
-    orders_data['orders'] = orders_list
-    write_orders(orders_data)
-    if changed_order is not None:
-        broadcast_order_event('updated', order=changed_order)
+    with orders_lock, get_db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row = conn.execute('SELECT * FROM orders WHERE id = ?', (order_id,)).fetchone()
+        if row is None:
+            return jsonify({"success": True})
+        changed_order = serialize_order(row)
+        for field in (
+            'title', 'date', 'order_client', 'receiver_name', 'receiver_phone',
+            'receiver_address', 'goods_name', 'goods_weight', 'goods_quantity',
+            'goods_packaging', 'logistics_service', 'remark',
+        ):
+            changed_order[field] = req_data.get(field, '')
+        changed_order['type'] = changed_order['store_id'] = req_data.get('type', 1)
+        save_order(conn, changed_order)
+    broadcast_order_event('updated', order=changed_order)
     return jsonify({"success": True})
 
 def _find_receipt_order(order_id):

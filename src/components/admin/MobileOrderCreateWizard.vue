@@ -100,6 +100,7 @@ import { ArrowLeft, ArrowRight, RefreshCw, Search, X } from '@lucide/vue'
 import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
 import { filterAccessibleOptions } from '@/utils/accessControl'
+import { currentBusinessDate } from '@/utils/documentNumbers'
 
 const props = defineProps({
   stores: { type: Array, default: () => [] },
@@ -126,10 +127,9 @@ try {
 } catch {
   // Invalid saved preferences must not block a new order.
 }
-const now = new Date()
 const form = ref({
   storeId: '', customerId: '', warehouseId: '',
-  orderDate: [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-'),
+  orderDate: currentBusinessDate(),
   projectName: '', packaging: String(defaults.packaging || '桶装'),
   logisticsService: logisticsOptions.includes(defaults.logisticsService) ? defaults.logisticsService : logisticsOptions[0],
   salesPerson: '', settlementAccount: '', taxEnabled: false, taxRate: 13

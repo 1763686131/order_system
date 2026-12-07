@@ -7,6 +7,7 @@ import { toChineseMoney } from '@/utils/chineseMoney'
 import { useDocumentValidation } from './useDocumentValidation'
 import { captureDocumentViewport, restoreDocumentViewport } from './useDocumentDraft'
 import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
+import { currentBusinessDate as getCurrentOrderDate, documentNumberProblem, previewSalesOrderNumber } from '@/utils/documentNumbers'
 
 export function useSalesDocument(props) {
   const router = useRouter()
@@ -169,11 +170,6 @@ export function useSalesDocument(props) {
   
   const orderFormDefaults = ref(readOrderFormDefaults())
   
-  const getCurrentOrderDate = () => {
-    const now = new Date()
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-  }
-  
   // 表单数据
   const formData = ref({
     storeId: '',
@@ -316,6 +312,8 @@ export function useSalesDocument(props) {
   
   const draftReady = ref(false)
   let draftSaveTimer = null
+  let orderNumberEdited = false
+  let numberPreviewRequest = 0
   
   const cloneDraftValue = (value) => JSON.parse(JSON.stringify(value))
   
@@ -340,6 +338,7 @@ export function useSalesDocument(props) {
       mode: isEditMode.value ? 'edit' : 'create',
       orderId: props.orderId,
       formData: getDraftFormData(),
+      orderNumberEdited,
       viewport: captureDocumentViewport(),
       showTaxColumns: showTaxColumns.value,
       totalPackages: totalPackages.value,
@@ -363,6 +362,7 @@ export function useSalesDocument(props) {
   
   const restoreDraft = async (draft) => {
     const restoredFormData = cloneDraftValue(draft.formData)
+    orderNumberEdited = Boolean(draft.orderNumberEdited)
     formData.value = {
       ...formData.value,
       ...restoredFormData
@@ -788,23 +788,6 @@ export function useSalesDocument(props) {
       left: `${Math.round(left)}px`,
       width: `${Math.round(dropdownWidth)}px`,
       maxHeight: `${Math.round(maxHeight)}px`
-    }
-  }
-  
-  // 生成订单编号
-  function generateOrderNumber(orderId) {
-    const now = new Date()
-    const year = now.getFullYear()
-    const month = String(now.getMonth() + 1).padStart(2, '0')
-    const day = String(now.getDate()).padStart(2, '0')
-  
-    if (orderId && orderId !== 'TEMP') {
-      // 有订单ID：使用三位数ID（不足三位补0）
-      const id = String(orderId).padStart(3, '0')
-      return `ZG${year}${month}${day}${id}`
-    } else {
-      // 新增模式：使用临时标识
-      return `ZG${year}${month}${day}TEMP`
     }
   }
   
@@ -1635,7 +1618,12 @@ export function useSalesDocument(props) {
   // 表单校验
   const validateForm = () => {
     dismissValidationHint()
-  
+
+    if (!isEditMode.value && !formData.value.orderDate) {
+      showValidationHint('documentDate', '请选择单据日期。')
+      return false
+    }
+
     // 1. 检查门店
     if (!formData.value.storeId) {
       showValidationHint('storeId', '请选择门店。')
@@ -1817,6 +1805,15 @@ export function useSalesDocument(props) {
         showErrorModal('订单保存失败：' + (response?.message || '未知错误'))
       }
     } catch (error) {
+      const problem = documentNumberProblem(error)
+      if (problem) {
+        orderNumberEdited = true
+        if (problem.suggestedNumber) formData.value.orderNumber = problem.suggestedNumber
+        saving.value = false
+        await nextTick()
+        showValidationHint('documentNumber', problem.message)
+        return
+      }
       console.error('保存订单失败:', error)
   
       // 错误处理
@@ -1895,6 +1892,7 @@ export function useSalesDocument(props) {
   const confirmClear = () => {
     showClearConfirmModal.value = false
     resetOrderFields()
+    if (!isEditMode.value) void generateNewOrderNumber()
   }
 
   const readGuGuOrderDraft = () => {
@@ -1959,7 +1957,6 @@ export function useSalesDocument(props) {
     })
     totalPackages.value = totalPackagesCalculated.value
     totalPackagesManuallyEdited.value = false
-    await generateNewOrderNumber()
   }
   
   watch(
@@ -2037,10 +2034,10 @@ export function useSalesDocument(props) {
           applyNewOrderDefaults()
         }
   
-        // 从订单列表中获取最大ID+1，生成正式订单编号
-        await generateNewOrderNumber()
       }
     }
+
+    if (!isEditMode.value && !orderNumberEdited) await generateNewOrderNumber()
   
     draftReady.value = true
     persistDraft()
@@ -2064,36 +2061,34 @@ export function useSalesDocument(props) {
     persistDraft()
   })
   
-  // 生成新订单编号（从现有订单中找最大ID+1）
   async function generateNewOrderNumber() {
+    const requestId = ++numberPreviewRequest
+    const date = formData.value.orderDate
+    orderNumberEdited = false
+    formData.value.orderNumber = ''
+    if (!date) return
+
     try {
-      const response = await request({
-        url: '/orders',
-        method: 'GET'
-      })
-  
-      if (response && Array.isArray(response)) {
-        // 从订单列表中找到最大的ID
-        let maxId = 0
-        response.forEach(order => {
-          if (order.id && order.id > maxId) {
-            maxId = order.id
-          }
-        })
-  
-        // 下一个订单ID = 最大ID + 1
-        const nextId = maxId + 1
-        formData.value.orderNumber = generateOrderNumber(nextId)
-        console.log('生成订单编号:', formData.value.orderNumber, '(基于最大ID:', maxId, ')')
-      } else {
-        // 如果没有订单，从1开始
-        formData.value.orderNumber = generateOrderNumber(1)
+      const number = await previewSalesOrderNumber(date)
+      if (requestId === numberPreviewRequest && !orderNumberEdited && formData.value.orderDate === date) {
+        formData.value.orderNumber = number
       }
     } catch (error) {
-      console.error('获取订单列表失败:', error)
-      // 不复用固定的临时编号；提交时由后端按新订单 ID 生成正式编号。
-      formData.value.orderNumber = ''
+      console.warn('获取销售单预填编号失败:', error)
     }
+  }
+
+  const onDateChange = date => {
+    formData.value.orderDate = date
+    if (!isEditMode.value) {
+      dismissValidationHint('documentNumber')
+      void generateNewOrderNumber()
+    }
+  }
+
+  const onOrderNumberInput = () => {
+    orderNumberEdited = true
+    dismissValidationHint('documentNumber')
   }
 
   return {
@@ -2205,7 +2200,8 @@ export function useSalesDocument(props) {
     setProductInputRef,
     activeProductRow,
     updateProductDropdownPosition,
-    generateOrderNumber,
+    onDateChange,
+    onOrderNumberInput,
     initEmptyRows,
     loadStores,
     loadCustomers,

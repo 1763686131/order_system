@@ -9,7 +9,6 @@ from threading import Lock
 from utils.db import get_db
 
 # 线程锁
-orders_lock = Lock()
 users_lock = Lock()
 products_lock = Lock()
 customers_lock = Lock()
@@ -627,181 +626,68 @@ def read_orders():
         return {'orders': [serialize_order(row) for row in rows]}
 
 
-def write_orders(orders_data):
-    """写入订单数据"""
-    with orders_lock:
-        with get_db() as conn:
-            cursor = conn.cursor()
+def save_order(conn, order):
+    """Insert or update a single order using the caller's transaction."""
+    logistics_service = order.get('logistics_service', '')
+    fields = {
+        'title': order.get('title', ''),
+        'status': order.get('status', 'pending'),
+        'type': order.get('type', 0),
+        'date': order.get('date'),
+        'completed_date': order.get('completed_date'),
+        'shipped_date': order.get('shipped_date'),
+        'shipping_method': order.get('shipping_method'),
+        'shipping_custom': order.get('shipping_custom', ''),
+        'logistics_no': order.get('logistics_no', ''),
+        'audit_state': order.get('audit_state', 0),
+        'store_id': order.get('store_id'),
+        'order_client': order.get('order_client', ''),
+        'receiver_name': order.get('receiver_name', ''),
+        'receiver_phone': order.get('receiver_phone', ''),
+        'receiver_address': order.get('receiver_address', ''),
+        'goods_name': order.get('goods_name', ''),
+        'goods_weight': order.get('goods_weight', ''),
+        'goods_quantity': order.get('goods_quantity', ''),
+        'goods_packaging': order.get('goods_packaging', ''),
+        'logistics_service': (
+            logistics_service if isinstance(logistics_service, str)
+            else json.dumps(logistics_service, ensure_ascii=False)
+        ),
+        'remark': order.get('remark', ''),
+        'customer_id': order.get('customer_id'),
+        'warehouse_id': order.get('warehouse_id'),
+        'order_number': order.get('order_number', ''),
+        'contact_person': order.get('contact_person', ''),
+        'contact_phone': order.get('contact_phone', ''),
+        'contact_address': order.get('contact_address', ''),
+        'project_name': order.get('project_name', ''),
+        'sales_person': order.get('sales_person', ''),
+        'creator': order.get('creator', ''),
+        'settlement_account': order.get('settlement_account', ''),
+        'order_goods': json.dumps(order.get('order_goods', [])),
+        'subtotal_amount': order.get('subtotal_amount'),
+        'tax_amount': order.get('tax_amount'),
+        'total_amount': order.get('total_amount'),
+        'discount_amount': order.get('discount_amount'),
+        'other_fees': order.get('other_fees'),
+        'should_receive': order.get('should_receive'),
+        'current_payment': order.get('current_payment'),
+        'current_debt': order.get('current_debt'),
+        'customer_receivable': order.get('customer_receivable'),
+        'freight_costs': json.dumps(order.get('freight_costs', [])),
+        'total_packages': order.get('total_packages', 0),
+    }
+    if 'id' in order:
+        # The receipt endpoint updates receipt_img_url independently.
+        assignments = ', '.join(f'{column} = :{column}' for column in fields)
+        conn.execute(f'UPDATE orders SET {assignments} WHERE id = :id', {**fields, 'id': order['id']})
+        return order['id']
 
-            orders = orders_data.get('orders', [])
-            for order in orders:
-                # 检查订单是否存在
-                cursor.execute('SELECT id FROM orders WHERE id = ?', (order['id'],))
-                exists = cursor.fetchone()
-
-                if exists:
-                    # 回单地址由回单接口独立更新，避免旧订单快照覆盖它。
-                    cursor.execute('''
-                    UPDATE orders SET
-                        title = ?, status = ?, type = ?, date = ?, completed_date = ?,
-                        shipped_date = ?, shipping_method = ?, shipping_custom = ?,
-                        logistics_no = ?, audit_state = ?, store_id = ?, order_client = ?,
-                        receiver_name = ?, receiver_phone = ?, receiver_address = ?,
-                        goods_name = ?, goods_weight = ?, goods_quantity = ?,
-                        goods_packaging = ?, logistics_service = ?, remark = ?,
-                        customer_id = ?, warehouse_id = ?, order_number = ?,
-                        contact_person = ?, contact_phone = ?, contact_address = ?,
-                        project_name = ?, sales_person = ?, creator = ?,
-                        settlement_account = ?, order_goods = ?, subtotal_amount = ?,
-                        tax_amount = ?, total_amount = ?, discount_amount = ?,
-                        other_fees = ?, should_receive = ?, current_payment = ?,
-                        current_debt = ?, customer_receivable = ?,
-                        freight_costs = ?
-                    WHERE id = ?
-                    ''', (
-                        order.get('title', ''),
-                        order.get('status', 'pending'),
-                        order.get('type', 0),
-                        order.get('date'),
-                        order.get('completed_date'),
-                        order.get('shipped_date'),
-                        order.get('shipping_method'),
-                        order.get('shipping_custom', ''),
-                        order.get('logistics_no', ''),
-                        order.get('audit_state', 0),
-                        order.get('store_id'),
-                        order.get('order_client', ''),
-                        order.get('receiver_name', ''),
-                        order.get('receiver_phone', ''),
-                        order.get('receiver_address', ''),
-                        order.get('goods_name', ''),
-                        order.get('goods_weight', ''),
-                        order.get('goods_quantity', ''),
-                        order.get('goods_packaging', ''),
-                        (
-                            order.get('logistics_service', '')
-                            if isinstance(order.get('logistics_service', ''), str)
-                            else json.dumps(order.get('logistics_service', []), ensure_ascii=False)
-                        ),
-                        order.get('remark', ''),
-                        order.get('customer_id'),
-                        order.get('warehouse_id'),
-                        order.get('order_number', ''),
-                        order.get('contact_person', ''),
-                        order.get('contact_phone', ''),
-                        order.get('contact_address', ''),
-                        order.get('project_name', ''),
-                        order.get('sales_person', ''),
-                        order.get('creator', ''),
-                        order.get('settlement_account', ''),
-                        json.dumps(order.get('order_goods', [])),
-                        order.get('subtotal_amount'),
-                        order.get('tax_amount'),
-                        order.get('total_amount'),
-                        order.get('discount_amount'),
-                        order.get('other_fees'),
-                        order.get('should_receive'),
-                        order.get('current_payment'),
-                        order.get('current_debt'),
-                        order.get('customer_receivable'),
-                        json.dumps(order.get('freight_costs', [])),
-                        order['id']
-                    ))
-                else:
-                    # 插入新订单
-                    cursor.execute('''
-                    INSERT INTO orders (
-                        id, title, status, type, date, completed_date, shipped_date,
-                        shipping_method, shipping_custom, logistics_no, audit_state,
-                        store_id, order_client, receiver_name, receiver_phone,
-                        receiver_address, goods_name, goods_weight, goods_quantity,
-                        goods_packaging, logistics_service, remark, customer_id,
-                        warehouse_id, order_number, contact_person, contact_phone,
-                        contact_address, project_name, sales_person, creator,
-                        settlement_account, order_goods, subtotal_amount, tax_amount,
-                        total_amount, discount_amount, other_fees, should_receive,
-                        current_payment, current_debt, customer_receivable,
-                        receipt_img_url, freight_costs
-                    ) VALUES (
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?, ?, ?, ?
-                    )
-                    ''', (
-                        order.get('id'),
-                        order.get('title', ''),
-                        order.get('status', 'pending'),
-                        order.get('type', 0),
-                        order.get('date'),
-                        order.get('completed_date'),
-                        order.get('shipped_date'),
-                        order.get('shipping_method'),
-                        order.get('shipping_custom', ''),
-                        order.get('logistics_no', ''),
-                        order.get('audit_state', 0),
-                        order.get('store_id'),
-                        order.get('order_client', ''),
-                        order.get('receiver_name', ''),
-                        order.get('receiver_phone', ''),
-                        order.get('receiver_address', ''),
-                        order.get('goods_name', ''),
-                        order.get('goods_weight', ''),
-                        order.get('goods_quantity', ''),
-                        order.get('goods_packaging', ''),
-                        (
-                            order.get('logistics_service', '')
-                            if isinstance(order.get('logistics_service', ''), str)
-                            else json.dumps(order.get('logistics_service', []), ensure_ascii=False)
-                        ),
-                        order.get('remark', ''),
-                        order.get('customer_id'),
-                        order.get('warehouse_id'),
-                        order.get('order_number', ''),
-                        order.get('contact_person', ''),
-                        order.get('contact_phone', ''),
-                        order.get('contact_address', ''),
-                        order.get('project_name', ''),
-                        order.get('sales_person', ''),
-                        order.get('creator', ''),
-                        order.get('settlement_account', ''),
-                        json.dumps(order.get('order_goods', [])),
-                        order.get('subtotal_amount'),
-                        order.get('tax_amount'),
-                        order.get('total_amount'),
-                        order.get('discount_amount'),
-                        order.get('other_fees'),
-                        order.get('should_receive'),
-                        order.get('current_payment'),
-                        order.get('current_debt'),
-                        order.get('customer_receivable'),
-                        order.get('receipt_img_url', ''),
-                        json.dumps(order.get('freight_costs', []))
-                    ))
-
-                # total_packages 是订单头上的可编辑合计，不能从明细重新计算覆盖。
-                cursor.execute(
-                    'UPDATE orders SET total_packages = ? WHERE id = ?',
-                    (order.get('total_packages', 0), order['id'])
-                )
-
-            # The order list is a full snapshot. Remove rows omitted by a
-            # delete operation after all remaining rows have been upserted.
-            if 'orders' in orders_data:
-                order_ids = []
-                for order in orders:
-                    try:
-                        order_ids.append(int(order['id']))
-                    except (KeyError, TypeError, ValueError):
-                        continue
-
-                if order_ids:
-                    placeholders = ','.join('?' for _ in order_ids)
-                    cursor.execute(
-                        f'DELETE FROM orders WHERE id NOT IN ({placeholders})',
-                        order_ids,
-                    )
-                else:
-                    cursor.execute('DELETE FROM orders')
+    fields['receipt_img_url'] = order.get('receipt_img_url', '')
+    columns = ', '.join(fields)
+    placeholders = ', '.join(f':{column}' for column in fields)
+    cursor = conn.execute(f'INSERT INTO orders ({columns}) VALUES ({placeholders})', fields)
+    return cursor.lastrowid
 
 
 # ==========================================

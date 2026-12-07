@@ -1,7 +1,6 @@
 """Standalone logistics records entered from the admin logistics list."""
 
 import json
-from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from flask import Blueprint, current_app, jsonify, request
@@ -9,6 +8,10 @@ from flask import Blueprint, current_app, jsonify, request
 from utils.access_scope import accessible_scope_ids, can_access_scope
 from utils.auth import get_current_user, require_admin_permission, require_permission
 from utils.db import get_db
+from utils.document_numbers import (
+    DocumentNumberError, business_now, claim_document_number, entered_number,
+    next_document_number,
+)
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
 from utils.receipt_images import remove_receipt_image, replace_receipt_image
 
@@ -85,16 +88,10 @@ def _shipment_values(data):
     }
 
 
-def _shipment_number(row):
-    date = row["created_at"][:10].replace("-", "")
-    return f"WL{date}{row['id']:04d}"
-
-
 def _serialize_shipment(row):
     result = dict(row)
     result.pop("request_key")
     result.pop("created_by")
-    result["shipment_no"] = _shipment_number(row)
     result["freight_costs"] = json.loads(row["freight_costs"])
     return result
 
@@ -134,10 +131,13 @@ def create_logistics_shipment():
     data = request.get_json(silent=True)
     try:
         values = _shipment_values(data)
+        requested_number = entered_number(data.get("shipment_no")).upper()
         request_key = _text(data, "request_key", "提交标识", 64) or None
         store_id = data.get("store_id")
         if type(store_id) is not int or not 0 < store_id < 2**63:
             raise ValueError("请选择所属门店")
+    except DocumentNumberError as error:
+        return jsonify(error.payload), error.status
     except ValueError as error:
         return _error(str(error), 400)
 
@@ -151,7 +151,11 @@ def create_logistics_shipment():
                 SELECT * FROM logistics_shipments WHERE created_by = ? AND request_key = ?
             """, (user["id"], request_key)).fetchone()
             if existing is not None:
-                if existing["store_id"] != store_id or any(existing[field] != value for field, value in values.items()):
+                if (
+                    existing["store_id"] != store_id
+                    or (requested_number and existing["shipment_no"] != requested_number)
+                    or any(existing[field] != value for field, value in values.items())
+                ):
                     return _error("此表单已保存，请关闭后重新录入", 409)
                 return jsonify({"success": True, "data": _serialize_shipment(existing)})
 
@@ -159,20 +163,37 @@ def create_logistics_shipment():
             "SELECT id FROM stores WHERE id = ? AND status = 'active'", (store_id,)
         ).fetchone():
             return _error("所属门店已停用或不存在", 400)
-        now = datetime.now().isoformat(" ", timespec="seconds")
+        now = business_now()
+        try:
+            shipment_no = claim_document_number(conn, "WL", now.date().isoformat(), requested_number)
+        except DocumentNumberError as error:
+            return jsonify(error.payload), error.status
+
         cursor = conn.execute("""
             INSERT INTO logistics_shipments (
-                store_id, sender_name, sender_address, receiver_name, receiver_address,
+                shipment_no, store_id, sender_name, sender_address, receiver_name, receiver_address,
                 goods_description, remark, shipping_method, shipping_custom, carrier_name,
                 tracking_number, freight_costs, created_by, request_key, created_at, updated_at
             ) VALUES (
-                :store_id, :sender_name, :sender_address, :receiver_name, :receiver_address,
+                :shipment_no, :store_id, :sender_name, :sender_address, :receiver_name, :receiver_address,
                 :goods_description, :remark, :shipping_method, :shipping_custom, :carrier_name,
                 :tracking_number, :freight_costs, :created_by, :request_key, :now, :now
             )
-        """, {**values, "store_id": store_id, "created_by": user["id"], "request_key": request_key, "now": now})
+        """, {
+            **values, "shipment_no": shipment_no, "store_id": store_id, "created_by": user["id"],
+            "request_key": request_key, "now": now.strftime("%Y-%m-%d %H:%M:%S"),
+        })
         shipment = _find_shipment(conn, cursor.lastrowid)
         return jsonify({"success": True, "data": _serialize_shipment(shipment)}), 201
+
+
+@logistics_shipments_bp.route("/next-number", methods=["GET"])
+@require_admin_permission(_PAGE_PERMISSION)
+@require_permission(_WRITE_PERMISSION)
+def get_next_shipment_number():
+    day = business_now().date().isoformat()
+    with get_db() as conn:
+        return jsonify({"number": next_document_number(conn, "WL", day), "date": day})
 
 
 @logistics_shipments_bp.route("/<int:shipment_id>", methods=["PUT"])
@@ -196,7 +217,7 @@ def update_logistics_shipment(shipment_id):
                 carrier_name = :carrier_name, tracking_number = :tracking_number,
                 freight_costs = :freight_costs, updated_at = :now
             WHERE id = :id
-        """, {**values, "id": shipment_id, "now": datetime.now().isoformat(" ", timespec="seconds")})
+        """, {**values, "id": shipment_id, "now": business_now().strftime("%Y-%m-%d %H:%M:%S")})
         shipment = _find_shipment(conn, shipment_id)
         return jsonify({"success": True, "data": _serialize_shipment(shipment)})
 
@@ -207,7 +228,7 @@ def _update_receipt(shipment, image_url):
             UPDATE logistics_shipments SET receipt_img_url = ?, updated_at = ?
             WHERE id = ? AND receipt_img_url = ?
         """, (
-            image_url, datetime.now().isoformat(" ", timespec="seconds"),
+            image_url, business_now().strftime("%Y-%m-%d %H:%M:%S"),
             shipment["id"], shipment["receipt_img_url"],
         ))
         return changed.rowcount == 1
@@ -227,7 +248,7 @@ def upload_logistics_receipt(shipment_id):
 
     try:
         image_url = replace_receipt_image(
-            file, f"{_shipment_number(shipment)}_回单", shipment["receipt_img_url"],
+            file, f"{shipment['shipment_no']}_回单", shipment["receipt_img_url"],
             lambda url: _update_receipt(shipment, url),
         )
     except OSError:
