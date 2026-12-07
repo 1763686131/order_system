@@ -451,7 +451,18 @@
                   {{ order.order_client || '-' }}
                 </td>
                 <td v-else-if="column.key === 'contact-person'" class="party-cell" :title="getContactPerson(order)">
-                  {{ getContactPerson(order) }}
+                  <span class="recipient-inline">
+                    <span class="recipient-name">{{ getContactPerson(order) }}</span>
+                    <button
+                      class="recipient-copy"
+                      type="button"
+                      title="复制收货信息"
+                      aria-label="复制收货人姓名、电话和地址"
+                      @click.stop="copyRecipientInfo(order)"
+                    >
+                      <Copy :size="14" aria-hidden="true" />
+                    </button>
+                  </span>
                 </td>
                 <td v-else-if="column.key === 'phone'" class="phone-cell">{{ getContactPhone(order) }}</td>
                 <td v-else-if="column.key === 'address'" class="address-cell" :title="getContactAddress(order)">
@@ -677,7 +688,18 @@
                   :disabled="editor.saving"
                   required
                 />
-                <strong v-else>{{ getContactPerson(order) }}</strong>
+                <div v-else class="recipient-inline">
+                  <strong class="recipient-name">{{ getContactPerson(order) }}</strong>
+                  <button
+                    class="recipient-copy"
+                    type="button"
+                    title="复制收货信息"
+                    aria-label="复制收货人姓名、电话和地址"
+                    @click.stop="copyRecipientInfo(order)"
+                  >
+                    <Copy :size="14" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
               <div class="mobile-order-field">
                 <span>收货电话</span>
@@ -3310,24 +3332,40 @@ const copyTextWithExecCommand = text => {
   return copied
 }
 
-const copyOrderDetailValue = async (event, maxLength) => {
+const copyOrderText = async text => {
+  try {
+    await navigator.clipboard.writeText(text)
+    showCopyMessage('复制成功')
+  } catch {
+    if (copyTextWithExecCommand(text)) {
+      showCopyMessage('复制成功')
+    } else {
+      showCopyMessage('复制失败，请手动复制', 'error')
+    }
+  }
+}
+
+const copyRecipientInfo = order => {
+  const [name, phone, address] = [
+    getContactPerson(order),
+    getContactPhone(order),
+    getContactAddress(order)
+  ].map(value => value === '-' ? '' : String(value).trim())
+  if (!name && !phone && !address) {
+    showCopyMessage('暂无收货信息可复制', 'error')
+    return
+  }
+  return copyOrderText(`姓名：${name}  电话：${phone}  地址：${address}`)
+}
+
+const copyOrderDetailValue = (event, maxLength) => {
   // 点击由键盘或辅助技术触发时，detail 为 0。
   if (event.type === 'click' && event.detail !== 0) return
 
   const text = event.currentTarget.textContent.trim()
   if (!text || text === '-') return
 
-  const copiedText = maxLength ? Array.from(text).slice(0, maxLength).join('') : text
-  try {
-    await navigator.clipboard.writeText(copiedText)
-    showCopyMessage('复制成功')
-  } catch {
-    if (copyTextWithExecCommand(copiedText)) {
-      showCopyMessage('复制成功')
-    } else {
-      showCopyMessage('复制失败，请手动复制', 'error')
-    }
-  }
+  return copyOrderText(maxLength ? Array.from(text).slice(0, maxLength).join('') : text)
 }
 
 // 复制字段配置异步读取，剪贴板写入必须在点击事件同步阶段发起，以兼容 iOS Safari。
@@ -4948,6 +4986,16 @@ svg {
   background-color: var(--store-bg-color, #fff);
 }
 
+.records-table .record-row > td {
+  box-sizing: border-box;
+  height: 60px;
+  font-size: 14px;
+}
+
+.records-table .record-row :is(.document-link, .goods-summary-name, .goods-count-badge, .status-tag, .shipping-tag, .tracking-number, .receipt-status) {
+  font-size: inherit;
+}
+
 .record-row:hover {
   background-color: #d4eee7;
   background-color: color-mix(in srgb, rgb(var(--accent-rgb)) 18%, var(--panel-bg));
@@ -5087,6 +5135,65 @@ svg {
 .customer-cell {
   color: #0f172a !important;
   font-weight: 600;
+}
+
+.recipient-inline {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  vertical-align: middle;
+}
+
+.recipient-name { min-width: 0; }
+
+.party-cell .recipient-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recipient-copy {
+  display: inline-grid;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  padding: 0;
+  color: var(--accent-dark, #08745a);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.recipient-copy:hover,
+.recipient-copy:focus-visible {
+  background: var(--accent-soft, #e9f8f3);
+}
+
+.recipient-copy:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .recipient-copy {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .party-cell:hover .recipient-copy,
+  .recipient-inline:hover .recipient-copy,
+  .recipient-copy:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (pointer: coarse) {
+  .recipient-copy { width: 30px; height: 30px; }
 }
 
 .date-cell,
