@@ -138,10 +138,10 @@
           </button>
 
           <button
-            v-if="mode === 'finance' && canCreateSalesOrders"
+            v-if="canCreateListRecord"
             class="button button-primary create-button mobile-overflow-action"
             type="button"
-            data-tutorial-target="sales-add"
+            :data-tutorial-target="mode === 'finance' ? 'sales-add' : undefined"
             @click="handleAdd"
           >
             <svg aria-hidden="true" viewBox="0 0 24 24">
@@ -447,8 +447,8 @@
                   </button>
                 </td>
                 <td v-else-if="column.key === 'date'" class="date-cell">{{ formatDate(order) }}</td>
-                <td v-else-if="column.key === 'customer'" class="customer-cell" :title="order.order_client || '-'">
-                  {{ order.order_client || '-' }}
+                <td v-else-if="column.key === 'customer'" class="customer-cell" :title="getOrderPartyName(order) || '-'">
+                  {{ getOrderPartyName(order) || '-' }}
                 </td>
                 <td v-else-if="column.key === 'contact-person'" class="party-cell" :title="getContactPerson(order)">
                   <span class="recipient-inline">
@@ -509,11 +509,13 @@
                 </td>
                 <td v-else-if="column.key === 'tracking-number'" class="tracking-cell">
                   <span
-                    v-if="order.logistics_no"
+                    v-if="getTrackingLines(order).length"
                     class="tracking-number clickable"
                     @click.stop="copyLogisticsNo(order)"
-                    v-html="order.logistics_no.replace(/-/g, '<br>')"
                   >
+                    <template v-for="(part, index) in getTrackingLines(order)" :key="index">
+                      <br v-if="index > 0" />{{ part }}
+                    </template>
                   </span>
                   <span v-else>-</span>
                 </td>
@@ -563,7 +565,7 @@
                       <Copy :size="15" aria-hidden="true" />
                     </button>
                     <button
-                      v-if="canPrintSalesOrders"
+                      v-if="canPrintSalesOrders && !order.shipmentId"
                       class="table-action-button"
                       type="button"
                       title="打印订单"
@@ -661,8 +663,9 @@
             >
               <span class="mobile-order-strip-text">
                 <span class="mobile-order-strip-line">
-                  <strong class="mobile-order-customer">{{ order.order_client || '-' }}</strong>
-                  <strong class="mobile-order-total">{{ withThousands(getShouldReceive(editor.order)) }}</strong>
+                  <strong class="mobile-order-customer">{{ getOrderPartyName(order) || '-' }}</strong>
+                  <strong v-if="order.shipmentId" class="mobile-order-total">费用 ¥{{ formatMobileMoney(getFreightTotal(order)) }}</strong>
+                  <strong v-else class="mobile-order-total">{{ withThousands(getShouldReceive(editor.order)) }}</strong>
                 </span>
                 <span class="mobile-order-strip-line mobile-order-strip-meta">
                   <span class="mobile-order-date">{{ formatDate(order) }}</span>
@@ -710,7 +713,7 @@
                   </button>
                 </div>
               </div>
-              <div class="mobile-order-field">
+              <div v-if="!order.shipmentId" class="mobile-order-field">
                 <span>收货电话</span>
                 <input
                   v-if="isMobileOrderEditing(order.id)"
@@ -729,7 +732,7 @@
                 <strong v-else>{{ getContactPhone(order) }}</strong>
               </div>
               <div class="mobile-order-field mobile-order-address-field">
-                <span>客户地址</span>
+                <span>{{ order.shipmentId ? '收货地址' : '客户地址' }}</span>
                 <textarea
                   v-if="isMobileOrderEditing(order.id)"
                   v-model.trim="editor.form.contactAddress"
@@ -740,9 +743,17 @@
                 ></textarea>
                 <strong v-else>{{ getContactAddress(order) }}</strong>
               </div>
+              <div v-if="order.shipmentId" class="mobile-order-field mobile-order-address-field">
+                <span>发货地址</span>
+                <strong>{{ order.sender_address }}</strong>
+              </div>
             </div>
 
-            <section class="mobile-order-products" aria-label="商品明细">
+            <section v-if="order.shipmentId" class="mobile-order-products" aria-label="物品信息">
+              <div class="mobile-order-products-head"><span>物品信息</span></div>
+              <p class="shipment-goods-text">{{ order.goods_description }}</p>
+            </section>
+            <section v-else class="mobile-order-products" aria-label="商品明细">
               <div class="mobile-order-products-head">
                 <span>商品明细 · 共 {{ editor.order.order_goods?.length ?? getMobileGoodsItems(order).length }} 项</span>
                 <span v-if="hasMobileTax(order)" class="mobile-order-tax-tag">含税价</span>
@@ -776,7 +787,7 @@
               <p v-if="isMobileOrderDraft(order.id) && !editor.form.items.length" class="mobile-order-draft-empty">暂无商品</p>
             </section>
 
-            <div class="mobile-order-summary" :class="{ 'is-finance': mode === 'finance' }">
+            <div v-if="!order.shipmentId" class="mobile-order-summary" :class="{ 'is-finance': mode === 'finance' }">
               <div class="mobile-order-field mobile-order-money">
                 <span>应收金额</span>
                 <input
@@ -815,7 +826,7 @@
             </div>
 
             <div v-if="mode === 'logistics'" class="mobile-order-logistics">
-              <div class="mobile-order-field">
+              <div v-if="!order.shipmentId" class="mobile-order-field">
                 <span>重量</span>
                 <strong>{{ getTotalWeight(order) }}</strong>
               </div>
@@ -846,7 +857,7 @@
                   title="点击复制单号"
                   @click="copyLogisticsNo(order)"
                 >
-                  <span v-for="(part, partIndex) in getMobileLogisticsNumbers(order)" :key="partIndex">{{ part }}</span>
+                  <span v-for="(part, partIndex) in getTrackingLines(order)" :key="partIndex">{{ part }}</span>
                 </button>
                 <strong v-else>-</strong>
               </div>
@@ -968,7 +979,7 @@
                   复制
                 </button>
                 <button
-                  v-if="canPrintSalesOrders"
+                  v-if="canPrintSalesOrders && !order.shipmentId"
                   class="mobile-order-action"
                   type="button"
                   @click="handlePrintOrder(order)"
@@ -997,13 +1008,13 @@
       </div>
 
       <button
-        v-if="mode === 'finance' && canCreateSalesOrders"
+        v-if="canCreateListRecord"
         ref="mobileCreateFab"
         class="mobile-create-fab"
         :class="{ 'is-dragging': mobileCreateFabDragging }"
         :style="mobileCreateFabStyle"
         type="button"
-        data-tutorial-target="sales-add"
+        :data-tutorial-target="mode === 'finance' ? 'sales-add' : undefined"
         :aria-label="addButtonText"
         @pointerdown="handleMobileCreateFabPointerDown"
         @pointermove="handleMobileCreateFabPointerMove"
@@ -1088,7 +1099,7 @@
           审核
         </button>
         <button
-          v-if="mode === 'logistics'"
+          v-if="mode === 'logistics' && canEditLogistics(actionMenuOrder)"
           type="button"
           role="menuitem"
           @click="runActionMenuAction('logistics', actionMenuOrder)"
@@ -1157,7 +1168,7 @@
                   </svg>
                 </span>
                 <div>
-                  <span>{{ mode === 'logistics' ? '物流详情' : '订单详情' }}</span>
+                  <span>{{ selectedOrder.shipmentId ? '独立物流单' : mode === 'logistics' ? '物流详情' : '订单详情' }}</span>
                   <h2>{{ selectedOrder.order_number || selectedOrder.id }}</h2>
                 </div>
               </div>
@@ -1180,20 +1191,20 @@
                     <button
                       class="detail-copy-button"
                       type="button"
-                      title="复制订单信息"
+                      :title="selectedOrder.shipmentId ? '复制物流信息' : '复制订单信息'"
                       @click="handleCopyOrderInfo(selectedOrder, 'order-info')"
                     >
                       <svg aria-hidden="true" viewBox="0 0 24 24">
                         <rect x="8" y="8" width="12" height="12" rx="2"></rect>
                         <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"></path>
                       </svg>
-                      订单信息复制
+                      {{ selectedOrder.shipmentId ? '复制物流信息' : '订单信息复制' }}
                     </button>
                   </div>
                 </div>
                 <dl class="meta-grid">
                   <div>
-                    <dt>订单日期</dt>
+                    <dt>{{ selectedOrder.shipmentId ? '录入日期' : '订单日期' }}</dt>
                     <dd>{{ formatDate(selectedOrder) }}</dd>
                   </div>
                   <div v-for="field in orderDetailContactFields" :key="field.label">
@@ -1230,6 +1241,11 @@
                   </div>
                 </dl>
 
+              </section>
+
+              <section v-if="selectedOrder.shipmentId" class="detail-section">
+                <div class="section-heading"><h3>物品信息</h3></div>
+                <p class="shipment-goods-text">{{ selectedOrder.goods_description }}</p>
               </section>
 
               <!-- 商品明细 -->
@@ -1356,14 +1372,18 @@
                     <dd>{{ getShippingMethodText(selectedOrder) }}</dd>
                   </div>
                   <div>
-                    <dt>发货日期</dt>
-                    <dd>{{ selectedOrder.shipped_date || selectedOrder.completed_date || '-' }}</dd>
+                    <dt>{{ selectedOrder.shipmentId ? '录入时间' : '发货日期' }}</dt>
+                    <dd>{{ selectedOrder.shipmentId ? formatDateTime(selectedOrder.created_at.replace(' ', 'T')) : selectedOrder.shipped_date || selectedOrder.completed_date || '-' }}</dd>
                   </div>
                   <div>
                     <dt>物流单号</dt>
-                    <dd>{{ selectedOrder.logistics_no || '-' }}</dd>
+                    <dd>{{ (selectedOrder.shipmentId ? selectedOrder.tracking_number : selectedOrder.logistics_no) || '-' }}</dd>
                   </div>
-                  <div>
+                  <div v-if="selectedOrder.shipmentId && selectedOrder.carrier_name">
+                    <dt>物流公司 / 承运车队</dt>
+                    <dd>{{ selectedOrder.carrier_name }}</dd>
+                  </div>
+                  <div v-if="!selectedOrder.shipmentId">
                     <dt>总重量</dt>
                     <dd>{{ getTotalWeight(selectedOrder) }}</dd>
                   </div>
@@ -1414,7 +1434,7 @@
               </div>
               <div class="detail-modal-actions">
                 <button
-                  v-if="canPrintSalesOrders"
+                  v-if="canPrintSalesOrders && !selectedOrder.shipmentId"
                   class="button button-secondary mobile-order-print-action"
                   type="button"
                   @click="handlePrintOrder(selectedOrder)"
@@ -1515,7 +1535,7 @@
                   录入物流
                 </button>
                 <button
-                  v-if="mode === 'logistics' && hasLogistics(selectedOrder)"
+                  v-if="mode === 'logistics' && hasLogistics(selectedOrder) && canEditLogistics(selectedOrder)"
                   class="button button-primary"
                   type="button"
                   @click="handleEdit(selectedOrder)"
@@ -1523,7 +1543,7 @@
                   修改物流
                 </button>
                 <button
-                  v-if="mode === 'logistics'"
+                  v-if="mode === 'logistics' && (!selectedOrder.shipmentId || hasReceipt(selectedOrder) || canUploadReceipt)"
                   class="button button-secondary"
                   type="button"
                   @click="handleShippingTagClick(selectedOrder)"
@@ -1571,11 +1591,11 @@
         <div class="freight-modal-body">
           <div class="freight-info">
             <div class="info-row">
-              <span class="label">订单编号：</span>
+              <span class="label">{{ freightDetailData?.standalone ? '物流单号' : '订单编号' }}：</span>
               <span class="value">{{ freightDetailData?.orderId }}</span>
             </div>
             <div class="info-row">
-              <span class="label">订单归属：</span>
+              <span class="label">{{ freightDetailData?.standalone ? '发货人' : '订单归属' }}：</span>
               <span class="value">{{ freightDetailData?.orderClient }}</span>
             </div>
           </div>
@@ -1719,6 +1739,7 @@ import { useOrderStore } from '@/stores/order'
 import { useOrderDraftStore } from '@/stores/orderDraft'
 import { useOrderSelectionStore } from '@/stores/orderSelection'
 import { useUserStore } from '@/stores/user'
+import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
 import {
   ADMIN_SALES_ORDER_PERMISSIONS,
   filterAccessibleOptions,
@@ -1756,6 +1777,15 @@ const userStore = useUserStore()
 const canCreateSalesOrders = computed(() =>
   userStore.hasPerm(ADMIN_SALES_ORDER_PERMISSIONS.CREATE)
 )
+const canManageShipments = computed(() => (
+  userStore.canAccessAdmin &&
+  userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.SALES.LOGISTICS) &&
+  userStore.hasPerm('touch.shipment.audit')
+))
+const canCreateListRecord = computed(() =>
+  props.mode === 'logistics' ? canManageShipments.value : canCreateSalesOrders.value
+)
+const canUploadReceipt = computed(() => userStore.hasPerm('touch.receipt.upload'))
 const canEditSalesOrders = computed(() =>
   userStore.hasPerm(ADMIN_SALES_ORDER_PERMISSIONS.EDIT)
 )
@@ -1787,7 +1817,7 @@ const setHeaderActions = inject('setHeaderActions', null)
 // 订单数据
 const orders = ref([])
 const loading = ref(false)
-let receiptChangesDuringLoad = null
+let orderChangesDuringLoad = null
 const stores = ref([])
 const products = ref([]) // 商品列表，用于反查商品名称
 const warehouses = ref([])
@@ -1979,6 +2009,7 @@ onUnmounted(() => {
 
 // 切换列表时恢复顶部布局并重新获取数据
 watch(() => props.mode, () => {
+  if (props.mode === 'finance') orders.value = orders.value.filter(order => !order.shipmentId)
   resetSearchPanel()
   closeActionMenu()
   mobileAuditOrderId.value = null
@@ -2148,7 +2179,7 @@ const tableColumns = computed(() => {
   const columns = [
     { key: 'order-number', label: '订单编号', width: 140, minWidth: 100, headerClass: 'document-column' },
     { key: 'date', label: '日期', width: 110, minWidth: 100 },
-    { key: 'customer', label: '客户', width: 140, minWidth: 80 },
+    { key: 'customer', label: props.mode === 'logistics' ? '客户 / 发货人' : '客户', width: 140, minWidth: 80 },
     { key: 'contact-person', label: '收货人', width: 100 },
     { key: 'phone', label: '电话', width: 120, minWidth: 100 },
     { key: 'address', label: '地址', width: 140, minWidth: 80, headerClass: 'address-column' },
@@ -2185,31 +2216,33 @@ const tableColumns = computed(() => {
 const orderedColumns = tableColumns
 const columnCount = computed(() => orderedColumns.value.length)
 
-// 获取订单数据
+const toLogisticsRow = shipment => ({
+  ...shipment,
+  id: `shipment:${shipment.id}`,
+  shipmentId: shipment.id,
+  order_number: shipment.shipment_no,
+  date: shipment.created_at,
+  status: 'shipped',
+  goods_name: shipment.goods_description,
+  logistics_no: [shipment.carrier_name, shipment.tracking_number].filter(Boolean).join('-')
+})
+
 const fetchOrdersData = async () => {
-  const receiptChanges = new Map()
-  receiptChangesDuringLoad = receiptChanges
+  const logisticsMode = props.mode === 'logistics'
+  const changes = { receipts: new Map(), shipments: new Map() }
+  orderChangesDuringLoad = changes
   loading.value = true
   try {
-    // 并行加载订单、门店、商品和仓库数据
-    const [ordersResponse, storesData, productsData, warehousesData] = await Promise.all([
-      request({
-        url: '/orders',
-        method: 'GET'
-      }),
+    const [salesResult, shipmentsResult, storesResult, productsResult, warehousesResult] = await Promise.allSettled([
+      request.get('/orders'),
+      logisticsMode ? request.get('/logistics-shipments') : Promise.resolve([]),
       getStores(),
-      request({
-        url: '/products/inventory',
-        method: 'GET'
-      }),
-      request({
-        url: '/warehouses',
-        method: 'GET'
-      })
+      request.get('/products/inventory'),
+      request.get('/warehouses')
     ])
-    if (receiptChangesDuringLoad !== receiptChanges) return
+    if (orderChangesDuringLoad !== changes) return
 
-    // 只显示当前账号有权访问且状态为 active 的门店
+    const storesData = Array.isArray(storesResult.value) ? storesResult.value : []
     stores.value = filterAccessibleOptions(
       storesData.filter(store => store.status === 'active'),
       userStore,
@@ -2222,49 +2255,60 @@ const fetchOrdersData = async () => {
       filters.value.category = ''
     }
 
-    // 保存商品列表
-    if (productsData && Array.isArray(productsData)) {
-      products.value = productsData
-    }
-    warehouses.value = Array.isArray(warehousesData) ? warehousesData : []
+    if (Array.isArray(productsResult.value)) products.value = productsResult.value
+    if (Array.isArray(warehousesResult.value)) warehouses.value = warehousesResult.value
 
-    if (ordersResponse && Array.isArray(ordersResponse)) {
+    let salesRows = salesResult.reason?.response?.status === 403
+      ? []
+      : filterRecordsByScope(orders.value.filter(order => !order.shipmentId), userStore, 'store', getOrderStoreId)
+    if (Array.isArray(salesResult.value)) {
       const scopedOrders = filterRecordsByScope(
-        ordersResponse,
+        salesResult.value,
         userStore,
         'store',
         getOrderStoreId
       )
-      if (receiptChanges.size) {
-        for (const order of scopedOrders) {
-          const id = String(order.id)
-          if (receiptChanges.has(id)) order.receipt_img_url = receiptChanges.get(id)
-        }
+      for (const order of scopedOrders) {
+        const key = String(order.id)
+        if (changes.receipts.has(key)) order.receipt_img_url = changes.receipts.get(key)
       }
-      // 更新 orderStore 的所有订单数据
       orderStore.setOrders(scopedOrders)
-
-      // 完成后的订单直接进入物流列表，录入物流信息后再转为已发货。
-      if (props.mode === 'logistics') {
-        orders.value = scopedOrders.filter(order =>
-          order.status === 'completed' || order.status === 'shipped'
-        )
-      } else {
-        orders.value = scopedOrders
-      }
-      const availableIds = new Set(orders.value.map(order => order.id))
-      selectedOrders.value = selectedOrders.value.filter(id => availableIds.has(id))
-    } else {
-      orders.value = []
+      salesRows = scopedOrders
+    } else if (!logisticsMode) {
+      throw salesResult.reason || new Error('销售订单数据格式无效')
     }
+
+    if (logisticsMode) {
+      const shipmentRows = Array.isArray(shipmentsResult.value)
+        ? shipmentsResult.value.map(toLogisticsRow)
+        : []
+      const byId = new Map(shipmentRows.map(row => [row.id, row]))
+      for (const [id, row] of changes.shipments) byId.set(id, row)
+      for (const row of byId.values()) {
+        if (changes.receipts.has(row.id)) row.receipt_img_url = changes.receipts.get(row.id)
+      }
+      orders.value = [
+        ...salesRows.filter(order => ['completed', 'shipped'].includes(order.status)),
+        ...byId.values()
+      ]
+      if (shipmentsResult.status === 'rejected') {
+        showNotice('独立物流单加载失败，可刷新重试', 'error')
+      } else if (salesResult.status === 'rejected' && salesResult.reason?.response?.status !== 403) {
+        showNotice('销售订单的物流记录加载失败，可刷新重试', 'error')
+      }
+    } else {
+      orders.value = salesRows
+    }
+    const availableIds = new Set(orders.value.map(order => order.id))
+    selectedOrders.value = selectedOrders.value.filter(id => availableIds.has(id))
   } catch (error) {
-    if (receiptChangesDuringLoad === receiptChanges) {
+    if (orderChangesDuringLoad === changes) {
       console.error('获取订单失败:', error)
       orders.value = []
     }
   } finally {
-    if (receiptChangesDuringLoad === receiptChanges) {
-      receiptChangesDuringLoad = null
+    if (orderChangesDuringLoad === changes) {
+      orderChangesDuringLoad = null
       loading.value = false
       await openNotificationOrderFromRoute()
     }
@@ -2302,6 +2346,8 @@ const getCategoryText = (order) => {
   return getStoreName(order) + '订单'
 }
 
+const getOrderPartyName = order => order.shipmentId ? order.sender_name : order.order_client
+
 // 获取发货方式文本
 const getShippingMethodText = (order) => {
   const methodMap = { 0: '物流', 1: '零担快运', 2: '快递', 3: '专车', 4: '其它' }
@@ -2338,7 +2384,7 @@ const filteredOrders = computed(() => {
       if (order.order_number && order.order_number.toLowerCase().includes(keyword)) return true
 
       // 客户名称
-      if ((order.order_client || '').toLowerCase().includes(keyword)) return true
+      if ((getOrderPartyName(order) || '').toLowerCase().includes(keyword)) return true
 
       // 联系人（新旧字段）
       if ((order.contact_person || '').toLowerCase().includes(keyword)) return true
@@ -2351,6 +2397,7 @@ const filteredOrders = computed(() => {
       // 联系地址（新旧字段）
       if ((order.contact_address || '').toLowerCase().includes(keyword)) return true
       if ((order.receiver_address || '').toLowerCase().includes(keyword)) return true
+      if ((order.sender_address || '').toLowerCase().includes(keyword)) return true
 
       // 工程项目（新订单）
       if (order.project_name && order.project_name.toLowerCase().includes(keyword)) return true
@@ -2394,7 +2441,8 @@ const filteredOrders = computed(() => {
   if (props.mode === 'logistics' && filters.value.shippingMethods.length > 0) {
     result = result.filter(order => {
       const method = getShippingMethodText(order)
-      return filters.value.shippingMethods.includes(method)
+      const methodGroup = Number(order.shipping_method) === 4 ? '其它' : method
+      return filters.value.shippingMethods.includes(methodGroup)
     })
   }
 
@@ -2499,7 +2547,11 @@ const orderDetailContactFields = computed(() => {
   const order = selectedOrder.value
   if (!order) return []
 
-  const fields = [
+  const fields = order.shipmentId ? [
+    { label: '发货人', value: order.sender_name },
+    { label: '发货地址', value: order.sender_address },
+    { label: '收货人', value: getContactPerson(order) }
+  ] : [
     { label: '客户名称', value: order.order_client || '-' },
     { label: '收货人', value: getContactPerson(order) },
     { label: '联系电话', value: getContactPhone(order) }
@@ -2521,10 +2573,9 @@ const getMobilePhoneHref = (order) => {
   return /^\+?\d{6,15}$/.test(phone) ? `tel:${phone}` : ''
 }
 
-// 多个物流单号以 - 连接，与桌面端一致分行显示
-const getMobileLogisticsNumbers = (order) => {
-  return String(order.logistics_no || '').split('-').filter(Boolean)
-}
+const getTrackingLines = order => order.shipmentId
+  ? [order.carrier_name, order.tracking_number].filter(Boolean)
+  : String(order.logistics_no || '').split('-').filter(Boolean)
 
 const getMobileGoodsItems = (order) => {
   if (Array.isArray(order.order_goods) && order.order_goods.length > 0) {
@@ -3161,6 +3212,20 @@ const getCategoryCount = (category) => {
 }
 
 const handleAdd = () => {
+  if (props.mode === 'logistics') {
+    if (!canManageShipments.value || loading.value) return
+    if (!stores.value.length) {
+      showNotice('当前账号没有可录入物流单的启用门店', 'error')
+      return
+    }
+    const selectedStore = stores.value.find(store => filters.value.category === `${store.name}订单`)
+    const initialStore = selectedStore || (stores.value.length === 1 ? stores.value[0] : null)
+    window.triggerShippedActionModal(null, 'create', {
+      stores: stores.value,
+      store_id: initialStore?.id ?? ''
+    })
+    return
+  }
   if (!canCreateSalesOrders.value) return
   if (props.mode === 'finance' && window.matchMedia('(max-width: 780px)').matches) {
     if (mobileOrderDraft.value) {
@@ -3296,13 +3361,12 @@ const startMobileOrderDraft = async setup => {
   document.querySelector(`[data-order-editor-id="${mobileOrderDraft.value?.id}"]`)?.scrollIntoView({ block: 'nearest' })
 }
 
+const canEditLogistics = order => !order.shipmentId || canManageShipments.value
+
 const handleEdit = (order) => {
-  // 物流模式：沿用原有物流修改功能
-  orderStore.allOrders = orders.value
+  if (!canEditLogistics(order)) return
   closeDetailModal()
-  window.dispatchEvent(new CustomEvent('open-shipped-action-modal', {
-    detail: { orderId: order.id, mode: 'edit' }
-  }))
+  window.triggerShippedActionModal(order.id, 'edit', order)
 }
 
 // 手机端在订单卡片中编辑，桌面端继续使用完整编辑页面。
@@ -3325,6 +3389,7 @@ const handleEditOrder = async (order) => {
 
 // 打印订单
 const handlePrintOrder = (order) => {
+  if (order.shipmentId) return
   if (!canPrintSalesOrders.value) return
   if (isNewOrder(order)) {
     printTargetOrder.value = order
@@ -3371,8 +3436,9 @@ const showFreightDetail = (order) => {
     return
   }
   freightDetailData.value = {
-    orderId: order.id,
-    orderClient: order.order_client,
+    orderId: order.shipmentId ? order.order_number : order.id,
+    orderClient: getOrderPartyName(order),
+    standalone: Boolean(order.shipmentId),
     costs: order.freight_costs,
     total: getFreightTotal(order)
   }
@@ -3386,6 +3452,7 @@ const closeFreightDetail = () => {
 
 // 判断订单是否已录入物流单号
 const hasLogistics = (order) => {
+  if (order.shipmentId) return true
   const logistics = order.logistics_no || ''
   return logistics &&
          logistics !== '暂未录入单号' &&
@@ -3511,6 +3578,20 @@ const copyOrderDetailValue = (event, maxLength) => {
 
 // 复制字段配置异步读取，剪贴板写入必须在点击事件同步阶段发起，以兼容 iOS Safari。
 const handleCopyOrderInfo = async (order, bindingTarget = 'logistics-info') => {
+  if (order.shipmentId) {
+    return copyOrderText([
+      `物流单：${order.order_number}`,
+      `发货人：${order.sender_name}`,
+      `发货地址：${order.sender_address}`,
+      `收货人：${order.receiver_name}`,
+      `收货地址：${order.receiver_address}`,
+      `物品信息：${order.goods_description}`,
+      `发货方式：${getShippingMethodText(order)}`,
+      order.carrier_name && `承运商：${order.carrier_name}`,
+      order.tracking_number && `运单号：${order.tracking_number}`,
+      order.remark && `备注：${order.remark}`
+    ].filter(Boolean).join('\n'))
+  }
   try {
     const formatText = fields => formatLogisticsOrderForCopy(order, {
       storeName: getStoreName(order),
@@ -3583,7 +3664,7 @@ const handleReceiptClick = (order) => {
 
 const updateOrderReceipt = ({ orderId, imageUrl }) => {
   const id = String(orderId)
-  receiptChangesDuringLoad?.set(id, imageUrl)
+  orderChangesDuringLoad?.receipts.set(id, imageUrl)
   const order = orders.value.find(item => String(item.id) === id)
   if (order) order.receipt_img_url = imageUrl
   if (selectedOrder.value && String(selectedOrder.value.id) === id) {
@@ -3591,13 +3672,25 @@ const updateOrderReceipt = ({ orderId, imageUrl }) => {
   }
 }
 
+const updateLogisticsShipment = ({ shipment, created }) => {
+  if (props.mode !== 'logistics') return
+  const row = toLogisticsRow(shipment)
+  orderChangesDuringLoad?.shipments.set(row.id, row)
+  orders.value = [row, ...orders.value.filter(item => item.id !== row.id)]
+  if (!created) return
+  const index = filteredOrders.value.findIndex(item => item.id === row.id)
+  if (index < 0) {
+    showNotice('物流单已保存，当前筛选条件下未显示该单据', 'info')
+  } else if (!showAll.value) {
+    currentPage.value = Math.floor(index / pageSize.value) + 1
+  }
+}
+
 const handleShippingClick = (order) => {
-  // 更新 orderStore 数据
-  orderStore.allOrders = orders.value
   closeDetailModal()
 
   // 物流录入与订单审核相互独立
-  window.triggerShippedActionModal(order.id, 'entry')
+  window.triggerShippedActionModal(order.id, 'entry', order)
 }
 
 const handleLogisticsAction = (order) => {
@@ -3616,7 +3709,7 @@ const canAuditOrder = (order) => {
 }
 
 const hasRowMenuActions = (order) => (
-  props.mode === 'logistics' ||
+  (props.mode === 'logistics' && canEditLogistics(order)) ||
   (
     props.mode === 'finance' &&
     (
@@ -3751,32 +3844,18 @@ const handleShippingTagClick = (order) => {
     return
   }
   closeDetailModal()
+  if (order.shipmentId && !canUploadReceipt.value) {
+    if (hasReceipt(order)) handleReceiptClick(order)
+    else showNotice('当前账号没有上传回单权限', 'error')
+    return
+  }
   window.triggerShippedActionModal(order.id, 'receipt', order)
 }
 
 // 复制单号
-const copyLogisticsNo = async (order) => {
-  if (!order.logistics_no) return
-
-  try {
-    await navigator.clipboard.writeText(order.logistics_no)
-    showCopyMessage('复制成功')
-  } catch (err) {
-    // 如果 clipboard API 不可用，使用备用方法
-    const textarea = document.createElement('textarea')
-    textarea.value = order.logistics_no
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
-    textarea.select()
-    try {
-      document.execCommand('copy')
-      showCopyMessage('复制成功')
-    } catch (e) {
-      showCopyMessage('复制失败', 'error')
-    }
-    document.body.removeChild(textarea)
-  }
+const copyLogisticsNo = (order) => {
+  const value = order.shipmentId ? order.tracking_number || order.carrier_name : order.logistics_no
+  if (value) return copyOrderText(value)
 }
 
 // 显示复制消息
@@ -4097,7 +4176,7 @@ const handleExport = () => {
       { title: '序号', width: 8, value: (order, item, orderIndex) => orderIndex + 1 },
       { title: '订单编号', width: 22, value: order => String(order.order_number || order.id) },
       { title: '日期', width: 12, value: formatDate },
-      { title: '客户', width: 20, value: order => order.order_client || '' },
+      { title: props.mode === 'logistics' ? '客户 / 发货人' : '客户', width: 20, value: order => getOrderPartyName(order) || '' },
       { title: '收货人', width: 14, value: getContactPerson },
       { title: '电话', width: 18, value: order => String(getContactPhone(order)) },
       { title: '地址', width: 40, value: getContactAddress },
@@ -4150,7 +4229,8 @@ const handleExport = () => {
         { title: '发货方式', width: 16, value: getShippingMethodText },
         { title: '单号', width: 24, value: order => String(order.logistics_no || '') },
         { title: '回单', width: 12, value: order => hasReceipt(order) ? '有回单' : '' },
-        { title: '运费', width: 16, value: order => Number(getFreightTotal(order).toFixed(2)) }
+        { title: '运费', width: 16, value: order => Number(getFreightTotal(order).toFixed(2)) },
+        { title: '发货地址', width: 40, value: order => order.sender_address || '' }
       )
     }
     columns.push({ title: '备注', width: 40, value: order => order.remark || '' })
@@ -4258,7 +4338,8 @@ const changePageSize = (size) => {
 defineExpose({
   canExport: computed(() => props.mode !== 'finance' || canExportSalesOrders.value),
   exportOrders: handleExport,
-  updateOrderReceipt
+  updateOrderReceipt,
+  updateLogisticsShipment
 })
 </script>
 
@@ -6703,6 +6784,16 @@ textarea.mobile-order-inline-input {
 .logistics-meta-grid {
   margin: 0;
   padding: 16px 18px;
+}
+
+.shipment-goods-text {
+  margin: 0;
+  padding: 12px 14px;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .meta-grid > div {

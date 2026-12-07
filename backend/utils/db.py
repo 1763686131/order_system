@@ -28,6 +28,8 @@ _system_settings_schema_lock = Lock()
 _system_settings_schema_ready = False
 _logistics_copy_schema_lock = Lock()
 _logistics_copy_schema_ready = False
+_logistics_shipments_schema_lock = Lock()
+_logistics_shipments_schema_ready = False
 _bank_accounts_schema_lock = Lock()
 _bank_accounts_schema_ready = False
 _print_templates_schema_lock = Lock()
@@ -2889,6 +2891,44 @@ def _remove_retired_finance_schema(conn):
         raise
 
 
+def _ensure_logistics_shipments_schema(conn):
+    global _logistics_shipments_schema_ready
+    if _logistics_shipments_schema_ready:
+        return
+    with _logistics_shipments_schema_lock:
+        if _logistics_shipments_schema_ready:
+            return
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS logistics_shipments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                store_id INTEGER NOT NULL REFERENCES stores(id),
+                sender_name TEXT NOT NULL,
+                sender_address TEXT NOT NULL,
+                receiver_name TEXT NOT NULL,
+                receiver_address TEXT NOT NULL,
+                goods_description TEXT NOT NULL,
+                remark TEXT NOT NULL DEFAULT '',
+                shipping_method INTEGER NOT NULL CHECK (shipping_method BETWEEN 0 AND 4),
+                shipping_custom TEXT NOT NULL DEFAULT '',
+                carrier_name TEXT NOT NULL DEFAULT '',
+                tracking_number TEXT NOT NULL DEFAULT '',
+                freight_costs TEXT NOT NULL DEFAULT '[]',
+                receipt_img_url TEXT NOT NULL DEFAULT '',
+                created_by INTEGER NOT NULL,
+                request_key TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (created_by, request_key)
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_logistics_shipments_store_date
+            ON logistics_shipments(store_id, created_at DESC, id DESC)
+        """)
+        conn.commit()
+        _logistics_shipments_schema_ready = True
+
+
 @contextmanager
 def get_db():
     """数据库连接上下文管理器"""
@@ -2904,6 +2944,7 @@ def get_db():
         _ensure_hr_qualifications_schema(conn)
         _ensure_system_settings_schema(conn)
         _ensure_logistics_copy_schema(conn)
+        _ensure_logistics_shipments_schema(conn)
         _ensure_bank_accounts_schema(conn)
         _ensure_raw_material_products_schema(conn)
         _ensure_stock_inbound_schema(conn)

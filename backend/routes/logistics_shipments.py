@@ -1,0 +1,252 @@
+"""Standalone logistics records entered from the admin logistics list."""
+
+import json
+from datetime import datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+from flask import Blueprint, current_app, jsonify, request
+
+from utils.access_scope import accessible_scope_ids, can_access_scope
+from utils.auth import get_current_user, require_admin_permission, require_permission
+from utils.db import get_db
+from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
+from utils.receipt_images import remove_receipt_image, replace_receipt_image
+
+
+logistics_shipments_bp = Blueprint(
+    "logistics_shipments", __name__, url_prefix="/api/logistics-shipments"
+)
+_PAGE_PERMISSION = ADMIN_ROUTE_BRANCH_PERMISSIONS["sales"]["logistics"]
+_WRITE_PERMISSION = "touch.shipment.audit"
+
+
+def _error(message, status):
+    return jsonify({"success": False, "message": message}), status
+
+
+def _text(data, field, label, limit, required=False):
+    value = data.get(field, "")
+    if not isinstance(value, str) or len(value) > limit:
+        raise ValueError(f"{label}不能超过 {limit} 个字符")
+    value = value.strip()
+    if required and not value:
+        raise ValueError(f"请填写{label}")
+    return value
+
+
+def _freight_costs(costs):
+    if not isinstance(costs, list) or len(costs) > 50:
+        raise ValueError("费用格式无效，最多填写 50 项")
+    result = []
+    has_freight = False
+    for item in costs:
+        if not isinstance(item, dict) or item.get("type") not in ("freight", "other"):
+            raise ValueError("费用类型无效")
+        kind = item["type"]
+        if kind == "freight":
+            if has_freight:
+                raise ValueError("运费只能填写一项")
+            has_freight = True
+        try:
+            amount = Decimal(str(item.get("amount")))
+            if not amount.is_finite() or not 0 <= amount <= Decimal("999999999.99"):
+                raise ValueError
+            amount = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        except (InvalidOperation, ValueError):
+            raise ValueError("请填写有效的非负费用金额") from None
+        note = _text(item, "note", "费用说明", 120)
+        if amount:
+            result.append({
+                "type": kind,
+                "note": note or ("运费" if kind == "freight" else "其它费用"),
+                "amount": float(amount),
+            })
+    return json.dumps(result, ensure_ascii=False)
+
+
+def _shipment_values(data):
+    if not isinstance(data, dict):
+        raise ValueError("物流单数据无效")
+    method = data.get("shipping_method")
+    if type(method) is not int or method not in range(5):
+        raise ValueError("请选择有效的发货方式")
+    return {
+        "sender_name": _text(data, "sender_name", "发货人", 120, required=True),
+        "sender_address": _text(data, "sender_address", "发货地址", 500, required=True),
+        "receiver_name": _text(data, "receiver_name", "收货人", 120, required=True),
+        "receiver_address": _text(data, "receiver_address", "收货地址", 500, required=True),
+        "goods_description": _text(data, "goods_description", "物品信息", 2000, required=True),
+        "remark": _text(data, "remark", "备注", 1000),
+        "shipping_method": method,
+        "shipping_custom": _text(data, "shipping_custom", "发货方式名称", 120) if method == 4 else "",
+        "carrier_name": _text(data, "carrier_name", "承运公司或车队", 120),
+        "tracking_number": _text(data, "tracking_number", "物流单号", 160),
+        "freight_costs": _freight_costs(data.get("freight_costs", [])),
+    }
+
+
+def _shipment_number(row):
+    date = row["created_at"][:10].replace("-", "")
+    return f"WL{date}{row['id']:04d}"
+
+
+def _serialize_shipment(row):
+    result = dict(row)
+    result.pop("request_key")
+    result.pop("created_by")
+    result["shipment_no"] = _shipment_number(row)
+    result["freight_costs"] = json.loads(row["freight_costs"])
+    return result
+
+
+def _find_shipment(conn, shipment_id):
+    if not 0 < shipment_id < 2**63:
+        return None
+    row = conn.execute(
+        "SELECT * FROM logistics_shipments WHERE id = ?", (shipment_id,)
+    ).fetchone()
+    if row is not None and can_access_scope(get_current_user(), "store", row["store_id"]):
+        return row
+    return None
+
+
+@logistics_shipments_bp.route("", methods=["GET"])
+@require_admin_permission(_PAGE_PERMISSION)
+def list_logistics_shipments():
+    stores = accessible_scope_ids(get_current_user(), "store")
+    if stores is not None and not stores:
+        return jsonify([])
+    sql = "SELECT * FROM logistics_shipments"
+    params = []
+    if stores is not None:
+        placeholders = ",".join("?" for _ in stores)
+        sql += f" WHERE store_id IN ({placeholders})"
+        params.extend(stores)
+    sql += " ORDER BY created_at DESC, id DESC"
+    with get_db() as conn:
+        return jsonify([_serialize_shipment(row) for row in conn.execute(sql, params)])
+
+
+@logistics_shipments_bp.route("", methods=["POST"])
+@require_admin_permission(_PAGE_PERMISSION)
+@require_permission(_WRITE_PERMISSION)
+def create_logistics_shipment():
+    data = request.get_json(silent=True)
+    try:
+        values = _shipment_values(data)
+        request_key = _text(data, "request_key", "提交标识", 64) or None
+        store_id = data.get("store_id")
+        if type(store_id) is not int or not 0 < store_id < 2**63:
+            raise ValueError("请选择所属门店")
+    except ValueError as error:
+        return _error(str(error), 400)
+
+    user = get_current_user()
+    if not can_access_scope(user, "store", store_id):
+        return _error("当前账号无权为该门店录入物流单", 403)
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if request_key:
+            existing = conn.execute("""
+                SELECT * FROM logistics_shipments WHERE created_by = ? AND request_key = ?
+            """, (user["id"], request_key)).fetchone()
+            if existing is not None:
+                if existing["store_id"] != store_id or any(existing[field] != value for field, value in values.items()):
+                    return _error("此表单已保存，请关闭后重新录入", 409)
+                return jsonify({"success": True, "data": _serialize_shipment(existing)})
+
+        if not conn.execute(
+            "SELECT id FROM stores WHERE id = ? AND status = 'active'", (store_id,)
+        ).fetchone():
+            return _error("所属门店已停用或不存在", 400)
+        now = datetime.now().isoformat(" ", timespec="seconds")
+        cursor = conn.execute("""
+            INSERT INTO logistics_shipments (
+                store_id, sender_name, sender_address, receiver_name, receiver_address,
+                goods_description, remark, shipping_method, shipping_custom, carrier_name,
+                tracking_number, freight_costs, created_by, request_key, created_at, updated_at
+            ) VALUES (
+                :store_id, :sender_name, :sender_address, :receiver_name, :receiver_address,
+                :goods_description, :remark, :shipping_method, :shipping_custom, :carrier_name,
+                :tracking_number, :freight_costs, :created_by, :request_key, :now, :now
+            )
+        """, {**values, "store_id": store_id, "created_by": user["id"], "request_key": request_key, "now": now})
+        shipment = _find_shipment(conn, cursor.lastrowid)
+        return jsonify({"success": True, "data": _serialize_shipment(shipment)}), 201
+
+
+@logistics_shipments_bp.route("/<int:shipment_id>", methods=["PUT"])
+@require_admin_permission(_PAGE_PERMISSION)
+@require_permission(_WRITE_PERMISSION)
+def update_logistics_shipment(shipment_id):
+    try:
+        values = _shipment_values(request.get_json(silent=True))
+    except ValueError as error:
+        return _error(str(error), 400)
+
+    with get_db() as conn:
+        if _find_shipment(conn, shipment_id) is None:
+            return _error("找不到该物流单或无权访问", 404)
+        conn.execute("""
+            UPDATE logistics_shipments SET
+                sender_name = :sender_name, sender_address = :sender_address,
+                receiver_name = :receiver_name, receiver_address = :receiver_address,
+                goods_description = :goods_description, remark = :remark,
+                shipping_method = :shipping_method, shipping_custom = :shipping_custom,
+                carrier_name = :carrier_name, tracking_number = :tracking_number,
+                freight_costs = :freight_costs, updated_at = :now
+            WHERE id = :id
+        """, {**values, "id": shipment_id, "now": datetime.now().isoformat(" ", timespec="seconds")})
+        shipment = _find_shipment(conn, shipment_id)
+        return jsonify({"success": True, "data": _serialize_shipment(shipment)})
+
+
+def _update_receipt(shipment, image_url):
+    with get_db() as conn:
+        changed = conn.execute("""
+            UPDATE logistics_shipments SET receipt_img_url = ?, updated_at = ?
+            WHERE id = ? AND receipt_img_url = ?
+        """, (
+            image_url, datetime.now().isoformat(" ", timespec="seconds"),
+            shipment["id"], shipment["receipt_img_url"],
+        ))
+        return changed.rowcount == 1
+
+
+@logistics_shipments_bp.route("/<int:shipment_id>/upload_receipt", methods=["POST"])
+@require_admin_permission(_PAGE_PERMISSION)
+@require_permission("touch.receipt.upload")
+def upload_logistics_receipt(shipment_id):
+    file = request.files.get("receipt_image")
+    if not file:
+        return _error("没有找到图片文件", 400)
+    with get_db() as conn:
+        shipment = _find_shipment(conn, shipment_id)
+    if shipment is None:
+        return _error("找不到该物流单或无权访问", 404)
+
+    try:
+        image_url = replace_receipt_image(
+            file, f"{_shipment_number(shipment)}_回单", shipment["receipt_img_url"],
+            lambda url: _update_receipt(shipment, url),
+        )
+    except OSError:
+        current_app.logger.exception("Unable to save logistics receipt")
+        return _error("无法保存回单图片", 500)
+    if not image_url:
+        return _error("回单已发生变化，请刷新后重试", 409)
+    return jsonify({"success": True, "image_url": image_url})
+
+
+@logistics_shipments_bp.route("/<int:shipment_id>/receipt", methods=["DELETE"])
+@require_admin_permission(_PAGE_PERMISSION)
+@require_permission("touch.receipt.delete")
+def delete_logistics_receipt(shipment_id):
+    with get_db() as conn:
+        shipment = _find_shipment(conn, shipment_id)
+    if shipment is None:
+        return _error("找不到该物流单或无权访问", 404)
+    if not _update_receipt(shipment, ""):
+        return _error("回单已发生变化，请刷新后重试", 409)
+    remove_receipt_image(shipment["receipt_img_url"])
+    return jsonify({"success": True, "message": "回单图片已彻底删除"})

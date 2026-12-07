@@ -90,6 +90,13 @@ _RULES = (
         "carrier_tag",
     ),
     (
+        r"/api/logistics-shipments(?:/\d+(?:/(?:upload_receipt|receipt))?)?",
+        {"POST", "PUT", "DELETE"},
+        "logistics",
+        "物流管理",
+        "logistics_order",
+    ),
+    (
         r"/api/raw-material-products(?:/\d+)?",
         {"POST", "PUT", "DELETE"},
         "raw_materials",

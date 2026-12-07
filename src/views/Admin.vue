@@ -423,6 +423,7 @@
     <ShippedOrderActionModal
       ref="shippedActionModal"
       @refresh="handleRefresh"
+      @shipment-saved="activeContentRef?.updateLogisticsShipment?.($event)"
       @receipt-changed="activeContentRef?.updateOrderReceipt?.($event)"
     />
     <StockInOrderModal ref="stockRecordModal" @saved="handleStockRecordSaved" />

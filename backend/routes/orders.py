@@ -1,7 +1,7 @@
 """
 订单管理 API 路由
 """
-from flask import Blueprint, current_app, request, jsonify, Response, stream_with_context
+from flask import Blueprint, request, jsonify, Response, stream_with_context
 from utils.db_helper import read_orders, serialize_order, write_orders, read_customers, read_carrier_tags, write_carrier_tags
 from utils.db import get_db
 from utils.access_scope import can_access_scope, filter_records_by_scope
@@ -20,20 +20,14 @@ from utils.bank_account_helpers import (
 )
 from utils.permission_catalog import ADMIN_SALES_ORDER_PERMISSIONS
 from utils.notifications import create_audit_notifications, complete_audit_notifications
-from utils.runtime_paths import upload_directory
+from utils.receipt_images import remove_receipt_image, replace_receipt_image
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-import os
-import uuid
 import json
 import threading
-from pathlib import Path
 from queue import Queue, Empty
 
 orders_bp = Blueprint('orders', __name__, url_prefix='/api/orders')
-
-# 文件上传目录
-BASE_UPLOAD_DIR = upload_directory()
 
 # 线程锁
 orders_lock = threading.Lock()
@@ -1447,26 +1441,6 @@ def _save_receipt_url(order, image_url):
         return True
 
 
-def _receipt_file_path(image_url):
-    if not image_url or not image_url.startswith('/uploads/'):
-        return None
-    root = Path(BASE_UPLOAD_DIR).resolve()
-    path = root / image_url.removeprefix('/uploads/')
-    try:
-        resolved = path.resolve()
-    except (OSError, ValueError, RuntimeError):
-        return None
-    return path if resolved != root and resolved.is_relative_to(root) else None
-
-
-def _remove_receipt_file(path):
-    if path is not None:
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            current_app.logger.warning('Could not remove a replaced receipt file', exc_info=True)
-
-
 @orders_bp.route('/<int:order_id>/upload_receipt', methods=['POST'])
 @require_permission('touch.receipt.upload')
 def upload_receipt(order_id):
@@ -1479,34 +1453,18 @@ def upload_receipt(order_id):
     if order is None:
         return jsonify({'success': False, 'message': '找不到该订单信息'}), 404
 
-    # 浏览器现在直接提交原文件。沿用安全的图片后缀，避免按可执行内容类型提供回单。
-    extension = Path(file.filename).suffix.lower()
-    if extension not in {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif', '.heic', '.heif', '.tif', '.tiff', '.ico'}:
-        extension = '.jpg'
-
     client_name = sanitize_filename(order['order_client'])
     receiver_name = sanitize_filename(order['receiver_name'])
-    date_str = datetime.now().date().isoformat()
-    short_code = uuid.uuid4().hex[:12]
-    filename = f"{client_name}订单_{receiver_name}_{date_str}_{short_code}{extension}"
-    image_url = f"/uploads/{date_str[:7]}/{filename}"
-    path = _receipt_file_path(image_url)
-    if path is None:
-        return jsonify({'success': False, 'message': '回单存储路径不可用'}), 500
-
-    saved = False
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        file.save(path)
-        saved = _save_receipt_url(order, image_url)
-    finally:
-        if not saved:
-            _remove_receipt_file(path)
-
-    if not saved:
+        image_url = replace_receipt_image(
+            file, f"{client_name}订单_{receiver_name}", order['receipt_img_url'],
+            lambda url: _save_receipt_url(order, url),
+        )
+    except OSError:
+        return jsonify({'success': False, 'message': '无法保存回单图片'}), 500
+    if not image_url:
         return jsonify({'success': False, 'message': '订单或回单已发生变化，请刷新后重试'}), 409
 
-    _remove_receipt_file(_receipt_file_path(order['receipt_img_url']))
     return jsonify({
         'success': True,
         'message': '回单上传成功',
@@ -1523,7 +1481,7 @@ def delete_order_receipt(order_id):
     if not _save_receipt_url(order, ''):
         return jsonify({'success': False, 'message': '订单或回单已发生变化，请刷新后重试'}), 409
 
-    _remove_receipt_file(_receipt_file_path(order['receipt_img_url']))
+    remove_receipt_image(order['receipt_img_url'])
     return jsonify({'success': True, 'message': '回单图片已彻底删除'})
 
 

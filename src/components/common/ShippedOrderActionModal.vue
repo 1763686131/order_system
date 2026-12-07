@@ -44,7 +44,7 @@
               class="modal-close-button"
               title="关闭"
               aria-label="关闭弹窗"
-              :disabled="receiptBusy"
+              :disabled="receiptBusy || logisticsSaving"
               @mousedown.stop
               @click="closeShippedActionModal"
             >
@@ -59,6 +59,7 @@
               'action-modal-body',
               { 'logistics-modal-body': isLogisticsMode }
             ]"
+            :inert="logisticsSaving"
           >
             <input id="actionTargetOrderId" type="hidden" :value="targetOrderId" />
 
@@ -68,7 +69,48 @@
               class="logistics-layout"
               aria-label="物流与费用信息"
             >
-              <div class="logistics-display-column">
+              <section v-if="isStandaloneLogistics" class="content-card" aria-label="发货与收货信息">
+                <div class="card-header">
+                  <div>
+                    <h3>发货与收货信息</h3>
+                  </div>
+                </div>
+                <form ref="shipmentFormElement" class="card-body form-grid shipment-form" @submit.prevent="submitEditShipOrder">
+                  <label v-if="currentMode === 'create'" class="form-item shipment-full-width">
+                    <span class="form-label">所属门店</span>
+                    <select v-model="shipmentForm.store_id" class="modern-input" required>
+                      <option disabled value="">请选择门店</option>
+                      <option v-for="store in shipmentStores" :key="store.id" :value="store.id">{{ store.name }}</option>
+                    </select>
+                  </label>
+                  <label class="form-item">
+                    <span class="form-label">发货人</span>
+                    <input v-model.trim="shipmentForm.sender_name" class="modern-input" maxlength="120" required />
+                  </label>
+                  <label class="form-item">
+                    <span class="form-label">收货人</span>
+                    <input v-model.trim="shipmentForm.receiver_name" class="modern-input" maxlength="120" required />
+                  </label>
+                  <label class="form-item shipment-full-width">
+                    <span class="form-label">发货地址</span>
+                    <input v-model.trim="shipmentForm.sender_address" class="modern-input" maxlength="500" required />
+                  </label>
+                  <label class="form-item shipment-full-width">
+                    <span class="form-label">收货地址</span>
+                    <input v-model.trim="shipmentForm.receiver_address" class="modern-input" maxlength="500" required />
+                  </label>
+                  <label class="form-item shipment-full-width">
+                    <span class="form-label">物品信息</span>
+                    <textarea v-model.trim="shipmentForm.goods_description" class="modern-input" rows="3" maxlength="2000" placeholder="填写物品名称、规格或件数" required></textarea>
+                  </label>
+                  <label class="form-item shipment-full-width">
+                    <span class="form-label">备注 <span class="optional-text">选填</span></span>
+                    <textarea v-model.trim="shipmentForm.remark" class="modern-input" rows="2" maxlength="1000"></textarea>
+                  </label>
+                </form>
+              </section>
+
+              <div v-else class="logistics-display-column">
                 <section class="content-card logistics-card" aria-label="客户与收货信息">
               <div class="card-header">
                 <div>
@@ -180,6 +222,7 @@
                       id="shippingCustom"
                       v-model="shippingCustom"
                       class="modern-input"
+                      :maxlength="isStandaloneLogistics ? 120 : undefined"
                       placeholder="请输入发货方式名称"
                     />
                   </div>
@@ -206,6 +249,7 @@
                       id="auditCarrierName"
                       v-model="carrierName"
                       class="modern-input"
+                      :maxlength="isStandaloneLogistics ? 120 : undefined"
                       placeholder="如：三志物流、顺丰快递"
                     />
                   </div>
@@ -219,6 +263,7 @@
                       id="auditLogisticsNo"
                       v-model="logisticsNo"
                       class="modern-input"
+                      :maxlength="isStandaloneLogistics ? 160 : undefined"
                       placeholder="请输入运单号、司机电话等"
                     />
                   </div>
@@ -410,7 +455,7 @@
             <button
               type="button"
               class="button button-secondary"
-              :disabled="receiptBusy"
+              :disabled="receiptBusy || logisticsSaving"
               @click="closeShippedActionModal"
             >
               关闭
@@ -435,13 +480,14 @@
                 确认审核
               </button>
               <button
-                v-if="currentMode === 'entry' || currentMode === 'edit'"
+                v-if="isLogisticsEntryMode"
                 id="btnEditConfirm"
                 type="button"
                 class="button button-primary"
+                :disabled="logisticsSaving"
                 @click="submitEditShipOrder"
               >
-                {{ logisticsSubmitText }}
+                {{ logisticsSaving ? '正在保存…' : logisticsSubmitText }}
               </button>
               <button
                 v-if="currentMode === 'receipt'"
@@ -556,10 +602,16 @@ import CustomModal from '@/components/CustomModal.vue'
 const userStore = useUserStore()
 const orderStore = useOrderStore()
 
-const emit = defineEmits(['refresh', 'receipt-changed'])
+const emit = defineEmits(['refresh', 'receipt-changed', 'shipment-saved'])
 
 const visible = ref(false)
 const targetOrderId = ref(null)
+const targetShipmentId = ref(null)
+const shipmentFormElement = ref(null)
+const shipmentStores = ref([])
+const shipmentForm = ref({})
+let shipmentRequestKey = ''
+const logisticsSaving = ref(false)
 const modalTitle = ref('已出库订单管理')
 const modalSubtitle = ref('请选择对当前出库订单的操作指令')
 const logisticsSubmitText = ref('修改完成')
@@ -567,9 +619,14 @@ const currentMode = ref('entry')
 const deleteConfirmVisible = ref(false)
 const goodsExpanded = ref(false)
 
-const isLogisticsMode = computed(() =>
-  ['audit', 'entry', 'edit'].includes(currentMode.value)
+const isLogisticsEntryMode = computed(() =>
+  ['create', 'entry', 'edit'].includes(currentMode.value)
 )
+const isLogisticsMode = computed(() => currentMode.value === 'audit' || isLogisticsEntryMode.value)
+const isStandaloneLogistics = computed(() => currentMode.value === 'create' || targetShipmentId.value !== null)
+const documentEndpoint = computed(() => targetShipmentId.value === null
+  ? `/orders/${targetOrderId.value}`
+  : `/logistics-shipments/${targetShipmentId.value}`)
 const isReceiptMode = computed(() =>
   ['receipt', 'view_receipt'].includes(currentMode.value)
 )
@@ -740,6 +797,24 @@ const totalCost = computed(() => {
   return freight + othersSum
 })
 
+const buildFreightCosts = (includeInvalid = false) => [
+  { type: 'freight', note: '运费', amount: Number(freightCost.value || 0) },
+  ...otherCosts.value.map(item => ({
+    type: 'other',
+    note: item.note.trim() || '其它费用',
+    amount: Number(item.amount || 0)
+  }))
+].filter(item => includeInvalid ? item.amount !== 0 : item.amount > 0)
+
+const saveCarrierTag = async (method, carrier) => {
+  if (!['0', '1', '2'].includes(method) || !carrier) return
+  try {
+    await request.post('/carrier_tags', { tag: carrier })
+  } catch (error) {
+    console.error('保存承运商快捷标签失败:', error)
+  }
+}
+
 // 回单相关
 const receiptInput = ref(null)
 const receiptPreviewImageRef = ref(null)
@@ -830,7 +905,10 @@ const loadOrderLogistics = (order) => {
     fullNo = ''
   }
 
-  if (fullNo.includes('-')) {
+  if (targetShipmentId.value !== null) {
+    carrierName.value = order.carrier_name || ''
+    logisticsNo.value = order.tracking_number || ''
+  } else if (fullNo.includes('-')) {
     const parts = fullNo.split('-')
     carrierName.value = parts[0] || ''
     logisticsNo.value = parts.slice(1).join('-') || ''
@@ -855,7 +933,7 @@ const loadOrderLogistics = (order) => {
 
 // 打开弹窗
 const open = (orderId, mode, selectedOrder) => {
-  if (receiptBusy.value) return
+  if (receiptBusy.value || logisticsSaving.value) return
   clearReceiptImage()
   receiptOriginalUrl.value = ''
   targetOrderId.value = orderId
@@ -863,7 +941,25 @@ const open = (orderId, mode, selectedOrder) => {
   deleteConfirmVisible.value = false
 
   allOrdersLocal = orderStore.allOrders
-  const order = selectedOrder ?? allOrdersLocal.find(o => String(o.id) === String(orderId))
+  const order = mode === 'create' ? null : (
+    selectedOrder ?? allOrdersLocal.find(o => String(o.id) === String(orderId))
+  )
+  targetShipmentId.value = order?.shipmentId ?? null
+  if (isStandaloneLogistics.value && isLogisticsEntryMode.value) {
+    shipmentStores.value = mode === 'create' ? selectedOrder?.stores || [] : []
+    shipmentRequestKey = mode === 'create'
+      ? Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+      : ''
+    shipmentForm.value = {
+      store_id: order?.store_id ?? selectedOrder?.store_id ?? '',
+      sender_name: order?.sender_name || '',
+      sender_address: order?.sender_address || '',
+      receiver_name: order?.receiver_name || '',
+      receiver_address: order?.receiver_address || '',
+      goods_description: order?.goods_description || '',
+      remark: order?.remark || ''
+    }
+  }
 
   if (isReceiptMode.value) {
     const viewing = mode === 'view_receipt'
@@ -911,8 +1007,8 @@ const open = (orderId, mode, selectedOrder) => {
   if (mode === 'audit') {
     modalTitle.value = '已出库订单管理'
     modalSubtitle.value = '核对物流与费用信息，并选择审核或撤销出库'
-  } else if (mode === 'entry' || mode === 'edit') {
-    const isEntryMode = mode === 'entry'
+  } else if (isLogisticsEntryMode.value) {
+    const isEntryMode = mode !== 'edit'
     modalTitle.value = isEntryMode ? '录入物流与运费信息' : '修改物流与运费信息'
     modalSubtitle.value = isEntryMode
       ? '补充承运、单号与费用信息'
@@ -920,7 +1016,7 @@ const open = (orderId, mode, selectedOrder) => {
     logisticsSubmitText.value = isEntryMode ? '录入完成' : '修改完成'
   }
 
-  if (['audit', 'entry', 'edit'].includes(mode)) {
+  if (isLogisticsMode.value) {
     loadOrderLogistics(order)
     fetchCarrierTags()
   }
@@ -932,7 +1028,7 @@ const open = (orderId, mode, selectedOrder) => {
 
 // 关闭弹窗
 const closeShippedActionModal = () => {
-  if (receiptBusy.value) return
+  if (receiptBusy.value || logisticsSaving.value) return
   visible.value = false
   deleteConfirmVisible.value = false
   clearReceiptImage()
@@ -973,43 +1069,11 @@ const submitAuditShipOrder = async () => {
     finalLogisticsNo = '无单号记录'
   }
 
-  // 构建运费数据数组
-  const freightData = []
-
-  // 添加运费项
-  if (freightCost.value && Number(freightCost.value) > 0) {
-    freightData.push({
-      type: 'freight',
-      note: '运费',
-      amount: Number(freightCost.value)
-    })
-  }
-
-  // 添加其它费用项
-  otherCosts.value.forEach(item => {
-    if (item.amount && Number(item.amount) > 0) {
-      freightData.push({
-        type: 'other',
-        note: item.note.trim() || '其它费用',
-        amount: Number(item.amount)
-      })
-    }
-  })
+  const freightData = buildFreightCosts()
 
   // 保存历史标签。专车和其它属于临时信息，不进入快捷标签库。
   const order = allOrdersLocal.find(o => o.id == id)
-  const shouldSaveCarrierTag = ['0', '1', '2'].includes(shippingMethod.value) && carrier !== ''
-  if (shouldSaveCarrierTag) {
-    try {
-      await request({
-        url: '/carrier_tags',
-        method: 'POST',
-        data: { tag: carrier }
-      })
-    } catch (e) {
-      console.error('保存标签失败', e)
-    }
-  }
+  await saveCarrierTag(shippingMethod.value, carrier)
 
   const isAccountOrder = Boolean(
     String(order?.order_number || '').trim() &&
@@ -1059,82 +1123,55 @@ const submitAuditShipOrder = async () => {
 
 // 3. 修改物流和运费信息
 const submitEditShipOrder = async () => {
-  const id = targetOrderId.value
-
+  if (logisticsSaving.value) return
+  const standalone = isStandaloneLogistics.value
+  const creating = currentMode.value === 'create'
+  if (standalone && !shipmentFormElement.value?.reportValidity()) return
   const carrier = carrierName.value.trim()
   const no = logisticsNo.value.trim()
-
-  let finalLogisticsNo = ''
-  const shouldPersistCarrier = !['3', '4'].includes(shippingMethod.value)
-  if (carrier && no && shouldPersistCarrier) {
-    finalLogisticsNo = `${carrier}-${no}`
-  } else if (no) {
-    finalLogisticsNo = no
-  } else {
-    finalLogisticsNo = '无单号记录'
+  const method = shippingMethod.value
+  const recording = creating || currentMode.value === 'entry'
+  const payload = {
+    shipping_method: Number(method),
+    shipping_custom: method === '4' ? shippingCustom.value.trim() : '',
+    freight_costs: buildFreightCosts(standalone)
   }
-
-  // 构建运费数据数组
-  const freightData = []
-
-  // 添加运费项
-  if (freightCost.value && Number(freightCost.value) > 0) {
-    freightData.push({
-      type: 'freight',
-      note: '运费',
-      amount: Number(freightCost.value)
-    })
-  }
-
-  // 添加其它费用项
-  otherCosts.value.forEach(item => {
-    if (item.amount && Number(item.amount) > 0) {
-      freightData.push({
-        type: 'other',
-        note: item.note.trim() || '其它费用',
-        amount: Number(item.amount)
+  logisticsSaving.value = true
+  let response
+  try {
+    if (standalone) {
+      const data = {
+        ...payload, ...shipmentForm.value, carrier_name: carrier, tracking_number: no
+      }
+      response = creating
+        ? await request.post('/logistics-shipments', { ...data, request_key: shipmentRequestKey })
+        : await request.put(documentEndpoint.value, data)
+      if (!response?.data?.id) throw new Error('服务端未返回物流单')
+    } else {
+      const finalLogisticsNo = carrier && no && !['3', '4'].includes(method)
+        ? `${carrier}-${no}`
+        : no || '无单号记录'
+      response = await request.put(documentEndpoint.value, {
+        ...payload,
+        logistics_no: finalLogisticsNo,
+        ...(recording ? { status: 'shipped' } : {})
       })
     }
-  })
-
-  const isEntryMode = currentMode.value === 'entry'
-  const payload = {
-    shipping_method: Number(shippingMethod.value),
-    shipping_custom: shippingMethod.value === '4' ? shippingCustom.value.trim() : '',
-    logistics_no: finalLogisticsNo,
-    freight_costs: freightData
-  }
-  if (isEntryMode) {
-    payload.status = 'shipped'
+  } catch (error) {
+    showMessage(error.response?.data?.message || '保存物流与运费信息失败，请重试', 'error')
+    return
+  } finally {
+    logisticsSaving.value = false
   }
 
-  // 提交给后端
-  try {
-    await request({
-      url: `/orders/${id}`,
-      method: 'PUT',
-      data: payload
-    })
-
-    if (['0', '1', '2'].includes(shippingMethod.value) && carrier) {
-      try {
-        await request({
-          url: '/carrier_tags',
-          method: 'POST',
-          data: { tag: carrier }
-        })
-      } catch (error) {
-        console.error('保存承运商快捷标签失败:', error)
-      }
-    }
-
-    const actionText = isEntryMode ? '录入' : '修改'
-    showMessage(`物流与运费信息${actionText}成功！`, 'success')
-    closeShippedActionModal()
+  closeShippedActionModal()
+  if (standalone) {
+    emit('shipment-saved', { shipment: response.data, created: creating })
+  } else {
     emit('refresh')
-  } catch (e) {
-    showMessage('网络通信异常，未能成功修改', 'error')
   }
+  showMessage(`物流与运费信息${recording ? '录入' : '修改'}成功！`)
+  void saveCarrierTag(method, carrier)
 }
 
 const triggerFileInput = () => {
@@ -1203,8 +1240,10 @@ const prepareReceiptFile = async (file) => {
 }
 
 const applyReceiptChange = (orderId, imageUrl) => {
-  const order = orderStore.allOrders.find(item => String(item.id) === String(orderId))
-  if (order) order.receipt_img_url = imageUrl
+  if (targetShipmentId.value === null) {
+    const order = orderStore.allOrders.find(item => String(item.id) === String(orderId))
+    if (order) order.receipt_img_url = imageUrl
+  }
   emit('receipt-changed', { orderId, imageUrl })
 }
 
@@ -1221,7 +1260,7 @@ const submitReceiptImage = async () => {
     formData.append('receipt_image', await prepareReceiptFile(file))
     receiptUploadLabel.value = '上传中…'
     const response = await request({
-      url: `/orders/${orderId}/upload_receipt`,
+      url: `${documentEndpoint.value}/upload_receipt`,
       method: 'POST',
       data: formData,
       headers: { 'Content-Type': 'multipart/form-data' },
@@ -1257,7 +1296,7 @@ const confirmDeleteReceiptImage = async () => {
   let deleted = false
   receiptDeleting.value = true
   try {
-    const response = await request({ url: `/orders/${orderId}/receipt`, method: 'DELETE' })
+    const response = await request.delete(`${documentEndpoint.value}/receipt`)
     if (!response.success) throw new Error(response.message || '删除失败')
 
     applyReceiptChange(orderId, '')
@@ -1789,6 +1828,18 @@ onUnmounted(() => {
 
 .modern-input::placeholder {
   color: var(--text-muted);
+}
+
+.shipment-full-width {
+  grid-column: 1 / -1;
+}
+
+.shipment-form textarea {
+  display: block;
+  height: auto;
+  min-height: 62px;
+  padding-block: 9px;
+  resize: vertical;
 }
 
 .goods-summary {
