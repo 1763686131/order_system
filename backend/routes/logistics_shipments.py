@@ -3,7 +3,7 @@
 import json
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, current_app, jsonify, request, send_file
 
 from utils.access_scope import accessible_scope_ids, can_access_scope
 from utils.auth import get_current_user, require_admin_permission, require_permission
@@ -14,6 +14,12 @@ from utils.document_numbers import (
 )
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS, ADMIN_SALES_ORDER_PERMISSIONS
 from utils.receipt_images import remove_receipt_image, replace_receipt_image
+from utils.logistics_export import (
+    DEFAULT_EXPORT_SETTINGS,
+    build_logistics_workbook,
+    normalize_export_settings,
+    settings_from_json,
+)
 
 
 logistics_shipments_bp = Blueprint(
@@ -135,6 +141,122 @@ def list_logistics_shipments():
     sql += " ORDER BY created_at DESC, id DESC"
     with get_db() as conn:
         return jsonify([_serialize_shipment(row) for row in conn.execute(sql, params)])
+
+
+@logistics_shipments_bp.route("/export-settings", methods=["GET"])
+@require_admin_permission(_PAGE_PERMISSION)
+@require_permission("touch.order.read")
+def get_logistics_export_settings():
+    user = get_current_user()
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT settings_json FROM logistics_export_settings WHERE user_id = ?",
+            (user["id"],),
+        ).fetchone()
+    settings = settings_from_json(row["settings_json"]) if row else dict(DEFAULT_EXPORT_SETTINGS)
+    return jsonify({"settings": settings})
+
+
+@logistics_shipments_bp.route("/export-settings", methods=["PUT"])
+@require_admin_permission(_PAGE_PERMISSION)
+@require_permission("touch.order.read")
+def save_logistics_export_settings():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("settings"), dict):
+        return _error("导出字段设置无效", 400)
+    settings = normalize_export_settings(data["settings"])
+    user = get_current_user()
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO logistics_export_settings (user_id, settings_json, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id) DO UPDATE SET
+                settings_json = excluded.settings_json,
+                updated_at = excluded.updated_at
+            """,
+            (user["id"], json.dumps(settings, ensure_ascii=False, separators=(",", ":"))),
+        )
+    return jsonify({"settings": settings})
+
+
+@logistics_shipments_bp.route("/export", methods=["POST"])
+@require_admin_permission(_PAGE_PERMISSION)
+@require_permission("touch.order.read")
+def export_logistics_records():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _error("导出数据无效", 400)
+    rows = data.get("records")
+    if not isinstance(rows, list) or not rows or len(rows) > 2000:
+        return _error("请选择有效的物流记录（最多 2000 条）", 400)
+
+    order_ids = []
+    shipment_ids = []
+    ordered_refs = []
+    try:
+        for value in rows:
+            if not isinstance(value, dict) or value.get("type") not in ("order", "shipment"):
+                raise ValueError
+            record_id = value.get("id")
+            if isinstance(record_id, bool):
+                raise ValueError
+            parsed_id = int(record_id)
+            if parsed_id <= 0:
+                raise ValueError
+            target = shipment_ids if value["type"] == "shipment" else order_ids
+            if parsed_id not in target:
+                target.append(parsed_id)
+                ordered_refs.append((value["type"], parsed_id))
+    except (TypeError, ValueError, OverflowError):
+        return _error("导出记录编号无效", 400)
+
+    user = get_current_user()
+    settings = normalize_export_settings(data.get("settings"))
+    records_by_ref = {}
+    with get_db() as conn:
+        if order_ids:
+            placeholders = ",".join("?" for _ in order_ids)
+            for row in conn.execute(
+                f"SELECT * FROM orders WHERE id IN ({placeholders}) ORDER BY id DESC",
+                order_ids,
+            ):
+                store_id = row["store_id"]
+                if store_id in (None, ""):
+                    store_id = row["type"] if row["type"] in (1, 2) else None
+                if store_id is not None and can_access_scope(user, "store", store_id):
+                    records_by_ref[("order", row["id"])] = dict(row)
+        if shipment_ids:
+            placeholders = ",".join("?" for _ in shipment_ids)
+            for row in conn.execute(
+                f"SELECT * FROM logistics_shipments WHERE id IN ({placeholders}) ORDER BY created_at DESC, id DESC",
+                shipment_ids,
+            ):
+                if can_access_scope(user, "store", row["store_id"]):
+                    record = dict(row)
+                    record["_source_type"] = "shipment"
+                    record["receipt_img_url"] = record.get("receipt_img_url") or ""
+                    records_by_ref[("shipment", row["id"])] = record
+
+    records = [records_by_ref[ref] for ref in ordered_refs if ref in records_by_ref]
+
+    if not records:
+        return _error("没有可导出的物流记录", 404)
+
+    author = str(user.get("displayName") or user.get("name") or user.get("username") or "")
+    date_range = str(data.get("dateRange") or "")[:80]
+    try:
+        workbook = build_logistics_workbook(records, settings, author, date_range)
+    except (FileNotFoundError, OSError, ValueError):
+        current_app.logger.exception("Failed to build logistics workbook")
+        return _error("生成物流导出文件失败", 500)
+    today = business_now().strftime("%Y%m%d")
+    return send_file(
+        workbook,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name=f"运费记录单-{today}.xlsx",
+    )
 
 
 @logistics_shipments_bp.route("", methods=["POST"])

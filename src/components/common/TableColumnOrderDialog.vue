@@ -79,13 +79,24 @@
           </li>
         </ol>
 
+        <slot name="after-list" :columns="draftColumns" :hidden-keys="draftHiddenKeys"></slot>
+
         <footer class="column-order-footer">
-          <button class="column-order-button column-order-reset" type="button" @click="resetDraft">
-            <RotateCcw aria-hidden="true" />
-            恢复默认
-          </button>
-          <button class="column-order-button" type="button" @click="close">取消</button>
-          <button class="column-order-button column-order-apply" type="button" @click="apply">应用设置</button>
+          <slot
+            name="footer"
+            :columns="draftColumns"
+            :hidden-keys="draftHiddenKeys"
+            :close="close"
+            :apply="apply"
+            :reset-draft="resetDraft"
+          >
+            <button class="column-order-button column-order-reset" type="button" @click="resetDraft">
+              <RotateCcw aria-hidden="true" />
+              恢复默认
+            </button>
+            <button class="column-order-button" type="button" @click="close">取消</button>
+            <button class="column-order-button column-order-apply" type="button" @click="apply">应用设置</button>
+          </slot>
         </footer>
       </section>
     </div>
@@ -460,6 +471,55 @@ onBeforeUnmount(stopDrag)
   gap: 8px;
   padding: 14px 18px;
   border-top: 1px solid #e2e8f0;
+}
+
+.column-order-footer :slotted(.column-order-button) {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 12px;
+  color: #596579;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.column-order-footer :slotted(.column-order-button:hover:not(:disabled)) {
+  color: #08745a;
+  background: #e9f8f3;
+  border-color: #a9e5d2;
+}
+
+.column-order-footer :slotted(.column-order-button.column-order-apply) {
+  color: #fff;
+  background: #0f9f78;
+  border-color: #0f9f78;
+}
+
+.column-order-footer :slotted(.column-order-reset) {
+  margin-right: auto;
+}
+
+.column-order-footer :slotted(.column-order-button.column-order-apply:hover:not(:disabled)) {
+  color: #fff;
+  background: #08745a;
+  border-color: #08745a;
+}
+
+.column-order-footer :slotted(.column-order-button:disabled) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.column-order-footer :slotted(.column-order-button svg) {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
 }
 
 .column-order-button {

@@ -1,0 +1,525 @@
+"""Build logistics exports from the sanitized workbook layout."""
+
+import copy
+import datetime as dt
+import io
+import json
+import re
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+from xml.etree import ElementTree as ET
+
+
+EXPORT_COLUMNS = (
+    ("serial", "序号"),
+    ("date", "日期"),
+    ("customer", "客户名称"),
+    ("goods", "物品名称"),
+    ("quantity", "数量（kg）"),
+    ("address", "收货地址"),
+    ("shippingMethod", "发货方式"),
+    ("vehicle", "车牌号/单号"),
+    ("price", "价格（趟）"),
+    ("receipt", "回单回传"),
+    ("remark", "备注"),
+)
+DEFAULT_EXPORT_SETTINGS = {
+    "columnOrder": [key for key, _ in EXPORT_COLUMNS],
+    "hiddenKeys": [],
+    "goodsNameMode": "all",
+    "addressLength": "all",
+}
+TEMPLATE_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "assets"
+    / "logistics-freight-record-template.xlsx"
+)
+MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+NS = {
+    "m": MAIN_NS,
+    "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
+    "x14ac": "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac",
+}
+
+
+def _tag(local_name):
+    return f"{{{MAIN_NS}}}{local_name}"
+
+
+def normalize_export_settings(value):
+    settings = value if isinstance(value, dict) else {}
+    keys = [key for key, _ in EXPORT_COLUMNS]
+    key_set = set(keys)
+
+    requested_order = settings.get("columnOrder")
+    if not isinstance(requested_order, list):
+        requested_order = []
+    order = []
+    for key in requested_order:
+        if isinstance(key, str) and key in key_set and key not in order:
+            order.append(key)
+    order.extend(key for key in keys if key not in order)
+
+    requested_hidden = settings.get("hiddenKeys")
+    if not isinstance(requested_hidden, list):
+        requested_hidden = []
+    hidden = list(dict.fromkeys(
+        key for key in requested_hidden
+        if isinstance(key, str) and key in key_set
+    ))
+    if len(hidden) == len(keys):
+        hidden.remove(order[-1])
+
+    address_length = settings.get("addressLength")
+    return {
+        "columnOrder": order,
+        "hiddenKeys": hidden,
+        "goodsNameMode": settings.get("goodsNameMode")
+        if settings.get("goodsNameMode") in ("all", "first") else "all",
+        "addressLength": 6 if address_length in (6, "6") else "all",
+    }
+
+
+def settings_from_json(value):
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        parsed = None
+    return normalize_export_settings(parsed)
+
+
+def _text(value):
+    return "" if value is None else str(value)
+
+
+def _decimal(value):
+    if value in (None, "") or isinstance(value, bool):
+        return None
+    try:
+        number = Decimal(str(value))
+        return number if number.is_finite() else None
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def _decode_list(value):
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, list) else []
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return []
+    return []
+
+
+def _quantity(record):
+    items = _decode_list(record.get("order_goods"))
+    if items:
+        quantities = []
+        for item in items:
+            if not isinstance(item, dict):
+                return None
+            quantity = _decimal(item.get("quantity"))
+            if quantity is None:
+                return None
+            quantities.append(quantity)
+        return sum(quantities, Decimal(0))
+
+    if record.get("_source_type") == "shipment":
+        return None
+
+    legacy_weight = _text(record.get("goods_weight")).strip()
+    match = re.fullmatch(
+        r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:kg|公斤|千克)?",
+        legacy_weight,
+        re.IGNORECASE,
+    )
+    return _decimal(match.group(1)) if match else None
+
+
+def _goods_names(record, mode):
+    items = _decode_list(record.get("order_goods"))
+    if items:
+        names = [
+            _text(item.get("goods_name") or item.get("name")).strip()
+            for item in items if isinstance(item, dict)
+        ]
+        names = [name for name in names if name]
+        if mode == "first":
+            return names[0] if names else ""
+        return "、".join(names)
+    return _text(record.get("goods_name") or record.get("goods_description"))
+
+
+def _method_and_vehicle(record):
+    method_value = record.get("shipping_method")
+    try:
+        method = int(method_value) if method_value not in (None, "") else None
+    except (TypeError, ValueError):
+        method = None
+
+    method_names = {0: "物流", 1: "零担快运", 2: "快递", 3: "专车", 4: "其它"}
+    custom_method = _text(record.get("shipping_custom")).strip()
+    carrier = _text(record.get("carrier_name")).strip()
+    tracking = _text(record.get("tracking_number")).strip()
+    legacy_number = _text(record.get("logistics_no")).strip()
+
+    if not carrier and legacy_number and method in (0, 1, 2):
+        separator = legacy_number.rfind("-")
+        if separator > 0 and separator < len(legacy_number) - 1:
+            carrier = legacy_number[:separator].strip()
+            tracking = tracking or legacy_number[separator + 1:].strip()
+
+    if method == 4:
+        method_name = custom_method or "其它"
+    elif method in (0, 1, 2) and carrier:
+        method_name = carrier
+    elif method in method_names:
+        method_name = method_names[method]
+    else:
+        method_name = _text(record.get("logistics_type")).strip() or "未选择"
+
+    if not tracking:
+        tracking = legacy_number
+    return method_name, tracking
+
+
+def _freight_rows(record):
+    costs = _decode_list(record.get("freight_costs"))
+    base_total = Decimal(0)
+    has_base = False
+    extras = []
+
+    for index, cost in enumerate(costs):
+        if not isinstance(cost, dict):
+            continue
+        amount = _decimal(cost.get("amount"))
+        if amount is None:
+            continue
+        kind = cost.get("type")
+        if kind == "freight" or (kind not in ("freight", "other") and index == 0):
+            base_total += amount
+            has_base = True
+        elif kind == "other":
+            extras.append((
+                _text(cost.get("note")).strip() or "其它费用",
+                amount,
+            ))
+
+    return base_total if has_base else None, extras
+
+
+def _excel_date(value):
+    raw = _text(value).strip()
+    if not raw:
+        return None
+    try:
+        date = dt.date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
+    return Decimal((date - dt.date(1899, 12, 30)).days)
+
+
+def _record_rows(record, serial, settings):
+    is_shipment = record.get("_source_type") == "shipment"
+    method, vehicle = _method_and_vehicle(record)
+    base_price, extras = _freight_rows(record)
+    address = _text(record.get("receiver_address"))
+    if settings["addressLength"] == 6:
+        address = "".join(list(address)[:6])
+
+    primary = {
+        "serial": serial,
+        "date": _excel_date(
+            record.get("created_at")
+            if is_shipment
+            else record.get("shipped_date") or record.get("completed_date") or record.get("date")
+        ),
+        "customer": _text(record.get("sender_name" if is_shipment else "order_client")),
+        "goods": _goods_names(record, settings["goodsNameMode"]),
+        "quantity": _quantity(record),
+        "address": address,
+        "shippingMethod": method,
+        "vehicle": vehicle,
+        "price": base_price,
+        "receipt": "已传" if _text(record.get("receipt_img_url")).strip() else "",
+        "remark": _text(record.get("remark")),
+    }
+    rows = [primary]
+    for note, amount in extras:
+        continuation = {key: None for key, _ in EXPORT_COLUMNS}
+        continuation["vehicle"] = note
+        continuation["price"] = amount
+        continuation["receipt"] = primary["receipt"]
+        rows.append(continuation)
+    return rows
+
+
+def _column_number(address):
+    number = 0
+    for char in address:
+        if not char.isalpha():
+            break
+        number = number * 26 + ord(char.upper()) - ord("A") + 1
+    return number
+
+
+def _column_name(number):
+    result = ""
+    while number:
+        number, remainder = divmod(number - 1, 26)
+        result = chr(65 + remainder) + result
+    return result
+
+
+def _style_ids(row, keys):
+    ids = {}
+    for cell in row.findall(_tag("c")):
+        match = re.match(r"([A-Z]+)", cell.get("r", ""))
+        if not match:
+            continue
+        index = _column_number(match.group(1)) - 1
+        if index < len(keys):
+            ids[keys[index]] = cell.get("s", "0")
+    return ids
+
+
+def _set_inline_text(cell, value):
+    for child in list(cell):
+        if child.tag in (_tag("f"), _tag("v"), _tag("is")):
+            cell.remove(child)
+    cell.set("t", "inlineStr")
+    inline = ET.SubElement(cell, _tag("is"))
+    text = ET.SubElement(inline, _tag("t"))
+    text.text = _text(value)
+
+
+def _write_cell(row, row_index, column_index, key, value, styles):
+    attrs = {"r": f"{_column_name(column_index + 1)}{row_index}"}
+    style = styles.get(key)
+    if style is not None:
+        attrs["s"] = style
+    cell = ET.SubElement(row, _tag("c"), attrs)
+    if value is None or value == "":
+        return
+
+    if key in ("serial", "date", "quantity", "price"):
+        number = _decimal(value)
+        if number is None:
+            return
+        value_node = ET.SubElement(cell, _tag("v"))
+        value_node.text = format(number, "f")
+        return
+
+    _set_inline_text(cell, value)
+
+
+def _read_column_templates(cols_node):
+    by_index = {}
+    default = None
+    for column in cols_node.findall(_tag("col")):
+        low = int(column.get("min", "1"))
+        high = int(column.get("max", low))
+        if low <= 11 <= high:
+            default = column
+        for index in range(low, min(high, 11) + 1):
+            by_index[index - 1] = column
+    return by_index, default
+
+
+def _replace_columns(sheet_root, ordered_keys, hidden_keys, primary_styles):
+    cols_node = sheet_root.find(_tag("cols"))
+    if cols_node is None:
+        cols_node = ET.Element(_tag("cols"))
+        sheet_data = sheet_root.find(_tag("sheetData"))
+        sheet_root.insert(list(sheet_root).index(sheet_data), cols_node)
+
+    templates, default_template = _read_column_templates(cols_node)
+    for child in list(cols_node):
+        cols_node.remove(child)
+
+    original_indexes = {key: index for index, (key, _) in enumerate(EXPORT_COLUMNS)}
+    for target_index, key in enumerate(ordered_keys, start=1):
+        source_index = original_indexes[key]
+        template = templates.get(source_index, default_template)
+        column = copy.deepcopy(template) if template is not None else ET.Element(_tag("col"))
+        column.set("min", str(target_index))
+        column.set("max", str(target_index))
+        if key in hidden_keys:
+            column.set("hidden", "1")
+        else:
+            column.attrib.pop("hidden", None)
+        cols_node.append(column)
+
+    if default_template is not None:
+        trailing = copy.deepcopy(default_template)
+        trailing.set("min", "12")
+        trailing.set("max", "16379")
+        cols_node.append(trailing)
+
+
+def _replace_body_merges(sheet_root, groups, ordered_keys):
+    merges = sheet_root.find(_tag("mergeCells"))
+    if merges is None:
+        merges = ET.Element(_tag("mergeCells"))
+        sheet_data = sheet_root.find(_tag("sheetData"))
+        sheet_root.insert(list(sheet_root).index(sheet_data) + 1, merges)
+
+    for child in list(merges):
+        reference = child.get("ref", "")
+        match = re.search(r"\d+", reference)
+        if match and int(match.group()) >= 4:
+            merges.remove(child)
+
+    positions = {key: index for index, key in enumerate(ordered_keys)}
+    for first_row, last_row in groups:
+        if first_row == last_row:
+            continue
+        for key in ("serial", "date", "customer", "goods", "quantity", "address"):
+            column = _column_name(positions[key] + 1)
+            ET.SubElement(merges, _tag("mergeCell"), {
+                "ref": f"{column}{first_row}:{column}{last_row}"
+            })
+    merges.set("count", str(len(merges)))
+
+
+def _set_header_rows(sheet_root, author, date_range, ordered_keys):
+    sheet_data = sheet_root.find(_tag("sheetData"))
+    rows = {int(row.get("r", "0")): row for row in sheet_data.findall(_tag("row"))}
+    title_row = rows.get(1)
+    title = next((
+        cell for cell in title_row.findall(_tag("c"))
+        if cell.get("r") == "A1"
+    ), None) if title_row is not None else None
+    if title is not None:
+        _set_inline_text(title, "运费记录单")
+
+    header = rows.get(3)
+    if header is None:
+        header = ET.Element(_tag("row"), {"r": "3", "ht": "31.25", "customHeight": "1"})
+        sheet_data.append(header)
+
+    header_cells = {
+        _column_number(re.match(r"([A-Z]+)", cell.get("r", "")).group(1)): cell
+        for cell in header.findall(_tag("c"))
+        if re.match(r"([A-Z]+)", cell.get("r", ""))
+    }
+    labels = dict(EXPORT_COLUMNS)
+    for index, key in enumerate(ordered_keys, start=1):
+        cell = header_cells.get(index)
+        if cell is None:
+            cell = ET.SubElement(header, _tag("c"), {
+                "r": f"{_column_name(index)}3", "s": "5"
+            })
+        _set_inline_text(cell, labels[key])
+
+    for address, text in (
+        ("B2", f"制单人：  {_text(author)}"),
+        ("G2", f"日期：{date_range}"),
+    ):
+        match = re.match(r"([A-Z]+)(\d+)", address)
+        target_row = rows.get(int(match.group(2)))
+        if target_row is None:
+            continue
+        cell = next((
+            child for child in target_row.findall(_tag("c"))
+            if child.get("r") == address
+        ), None)
+        if cell is not None:
+            _set_inline_text(cell, text)
+
+
+def build_logistics_workbook(records, settings=None, author="", date_range=""):
+    """Fill the original styled sheet while retaining its page and print settings."""
+    if not TEMPLATE_PATH.is_file():
+        raise FileNotFoundError("logistics export template is missing")
+
+    config = normalize_export_settings(settings)
+    ordered_keys = config["columnOrder"]
+    hidden_keys = set(config["hiddenKeys"])
+    record_rows = [
+        _record_rows(record, serial, config)
+        for serial, record in enumerate(records, start=1)
+    ]
+    minimum_body_rows = 24
+    target_body_count = max(minimum_body_rows, sum(map(len, record_rows)))
+
+    with ZipFile(TEMPLATE_PATH, "r") as template:
+        package = {info.filename: (info, template.read(info.filename))
+                   for info in template.infolist() if not info.is_dir()}
+        comment = template.comment
+
+    sheet_path = "xl/worksheets/sheet1.xml"
+    sheet_root = ET.fromstring(package[sheet_path][1])
+    _register_sheet_namespaces()
+    sheet_data = sheet_root.find(_tag("sheetData"))
+    template_rows = {
+        int(row.get("r", "0")): row
+        for row in sheet_data.findall(_tag("row"))
+    }
+    original_keys = [key for key, _ in EXPORT_COLUMNS]
+    primary_styles = _style_ids(template_rows[6], original_keys)
+    continuation_styles = _style_ids(template_rows[5], original_keys)
+    _replace_columns(sheet_root, ordered_keys, hidden_keys, primary_styles)
+    _set_header_rows(sheet_root, author, date_range, ordered_keys)
+
+    for row in list(sheet_data):
+        if int(row.get("r", "0")) >= 4:
+            sheet_data.remove(row)
+
+    groups = []
+    row_index = 4
+    for rows in record_rows:
+        first_row = row_index
+        for line_index, values in enumerate(rows):
+            styles = primary_styles if line_index == 0 else continuation_styles
+            row = ET.SubElement(sheet_data, _tag("row"), {
+                "r": str(row_index), "ht": "33", "customHeight": "1", "spans": "1:11"
+            })
+            for column_index, key in enumerate(ordered_keys):
+                value = None if key in hidden_keys else values.get(key)
+                _write_cell(row, row_index, column_index, key, value, styles)
+            row_index += 1
+        groups.append((first_row, row_index - 1))
+
+    while row_index < 4 + target_body_count:
+        row = ET.SubElement(sheet_data, _tag("row"), {
+            "r": str(row_index), "ht": "33", "customHeight": "1", "spans": "1:11"
+        })
+        for column_index, key in enumerate(ordered_keys):
+            _write_cell(row, row_index, column_index, key, None, primary_styles)
+        row_index += 1
+
+    _replace_body_merges(sheet_root, groups, ordered_keys)
+    dimension = sheet_root.find(_tag("dimension"))
+    last_row = max(27, row_index - 1)
+    if dimension is not None:
+        dimension.set("ref", f"A1:K{last_row}")
+    package[sheet_path] = (package[sheet_path][0], ET.tostring(
+        sheet_root, encoding="utf-8", xml_declaration=True
+    ))
+
+    workbook_path = "xl/workbook.xml"
+    workbook_root = ET.fromstring(package[workbook_path][1])
+    for sheet in workbook_root.findall(f".//{_tag('sheets')}/{_tag('sheet')}"):
+        sheet.set("name", "运费记录单")
+    package[workbook_path] = (package[workbook_path][0], ET.tostring(
+        workbook_root, encoding="utf-8", xml_declaration=True
+    ))
+
+    output = io.BytesIO()
+    with ZipFile(output, "w", ZIP_DEFLATED) as workbook:
+        workbook.comment = comment
+        for name, (info, content) in package.items():
+            workbook.writestr(info, content)
+    output.seek(0)
+    return output
+
+
+def _register_sheet_namespaces():
+    for prefix, uri in NS.items():
+        ET.register_namespace(prefix, uri)

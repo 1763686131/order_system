@@ -62,6 +62,89 @@
       </Transition>
     </Teleport>
 
+    <TableColumnOrderDialog
+      v-if="mode === 'logistics'"
+      :visible="logisticsExportDialogVisible"
+      :columns="logisticsExportColumns"
+      :default-columns="logisticsExportColumns"
+      :hidden-keys="logisticsExportDraft.hiddenKeys"
+      title="物流导出字段设置"
+      @update:visible="logisticsExportDialogVisible = $event"
+    >
+      <template #after-list>
+        <div class="logistics-export-options">
+          <fieldset class="logistics-export-option">
+            <legend>多种物品名称</legend>
+            <div class="logistics-export-segments" role="group" aria-label="多种物品名称导出方式">
+              <button
+                type="button"
+                :class="{ active: logisticsExportDraft.goodsNameMode === 'all' }"
+                :aria-pressed="logisticsExportDraft.goodsNameMode === 'all'"
+                @click="logisticsExportDraft.goodsNameMode = 'all'"
+              >全部物品名称</button>
+              <button
+                type="button"
+                :class="{ active: logisticsExportDraft.goodsNameMode === 'first' }"
+                :aria-pressed="logisticsExportDraft.goodsNameMode === 'first'"
+                @click="logisticsExportDraft.goodsNameMode = 'first'"
+              >仅首个物品名称</button>
+            </div>
+          </fieldset>
+
+          <fieldset class="logistics-export-option">
+            <legend>收货地址导出长度</legend>
+            <div class="logistics-export-segments" role="group" aria-label="收货地址导出长度">
+              <button
+                type="button"
+                :class="{ active: logisticsExportDraft.addressLength === 6 }"
+                :aria-pressed="logisticsExportDraft.addressLength === 6"
+                @click="logisticsExportDraft.addressLength = 6"
+              >前 6 个字符</button>
+              <button
+                type="button"
+                :class="{ active: logisticsExportDraft.addressLength === 'all' }"
+                :aria-pressed="logisticsExportDraft.addressLength === 'all'"
+                @click="logisticsExportDraft.addressLength = 'all'"
+              >完整地址</button>
+            </div>
+          </fieldset>
+        </div>
+      </template>
+
+      <template #footer="{ columns, hiddenKeys, close, resetDraft }">
+        <button
+          class="column-order-button column-order-reset logistics-export-reset"
+          type="button"
+          :disabled="logisticsExportBusy || logisticsExportSaving"
+          @click="resetLogisticsExportDraft(resetDraft)"
+        >
+          <RotateCcw aria-hidden="true" />
+          恢复默认
+        </button>
+        <span class="logistics-export-save-status" role="status">
+          {{ logisticsExportSaving ? '正在保存…' : '设置按当前账号同步到其它设备' }}
+        </span>
+        <button class="column-order-button" type="button" :disabled="logisticsExportBusy || logisticsExportSaving" @click="close">取消</button>
+        <button
+          class="column-order-button logistics-export-run"
+          type="button"
+          :disabled="logisticsExportBusy || logisticsExportSaving"
+          @click="exportConfiguredLogisticsOrders(columns, hiddenKeys, close)"
+        >
+          <Download aria-hidden="true" />
+          {{ logisticsExportBusy ? '正在导出…' : '立即导出' }}
+        </button>
+        <button
+          class="column-order-button column-order-apply"
+          type="button"
+          :disabled="logisticsExportBusy || logisticsExportSaving"
+          @click="saveLogisticsExportSettings(columns, hiddenKeys, close)"
+        >
+          {{ logisticsExportSaving ? '正在保存…' : '保存设置' }}
+        </button>
+      </template>
+    </TableColumnOrderDialog>
+
     <MobileOrderCreateWizard
       v-if="mobileCreateWizardOpen"
       :stores="stores"
@@ -1737,7 +1820,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, inject, h, watch, nextTick, useId } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, ChevronDown, Copy, EllipsisVertical, FileText, Pencil, Plus, Printer, RotateCcw, Trash2, Triangle, X } from '@lucide/vue'
+import { Check, ChevronDown, Copy, Download, EllipsisVertical, FileText, Pencil, Plus, Printer, RotateCcw, Trash2, Triangle, X } from '@lucide/vue'
 import request from '@/api/request'
 import { LOGISTICS_COPY_SETTINGS_CHANGED_EVENT, resolveLogisticsCopySettings } from '@/api/logisticsCopy'
 import { useOrderStore } from '@/stores/order'
@@ -1764,6 +1847,12 @@ import { useAdminStickyPanel } from '@/composables/useAdminStickyPanel'
 import PrintTemplateSelector from '@/components/print/PrintTemplateSelector.vue'
 import MobileOrderEditor from '@/components/admin/MobileOrderEditor.vue'
 import MobileOrderCreateWizard from '@/components/admin/MobileOrderCreateWizard.vue'
+import TableColumnOrderDialog from '@/components/common/TableColumnOrderDialog.vue'
+import {
+  DEFAULT_LOGISTICS_EXPORT_SETTINGS,
+  LOGISTICS_EXPORT_COLUMNS,
+  normalizeLogisticsExportSettings
+} from '@/utils/logisticsExport'
 
 const router = useRouter()
 const route = useRoute()
@@ -1940,6 +2029,11 @@ const handleMobileRemoveItem = async (order, editor, index) => {
 // 发货方式输入
 // 排序状态
 const sortOrder = ref('desc') // 'desc' = 最近到远, 'asc' = 最远到近
+const logisticsExportDialogVisible = ref(false)
+const logisticsExportBusy = ref(false)
+const logisticsExportSaving = ref(false)
+const logisticsExportColumns = LOGISTICS_EXPORT_COLUMNS
+const logisticsExportDraft = ref(normalizeLogisticsExportSettings(DEFAULT_LOGISTICS_EXPORT_SETTINGS))
 onMounted(() => {
   if (setHeaderActions) {
     // 订单列表只显示导出按钮（新增订单按钮已移到顶部）
@@ -4143,7 +4237,114 @@ const handleBatchDelete = async () => {
   }
 }
 
+const getLogisticsExportDateRange = records => {
+  const dates = records.map(formatDate).filter(date => date !== '-').sort()
+  const startDate = filters.value.startDate || dates[0] || ''
+  const endDate = filters.value.endDate || dates.at(-1) || ''
+  const format = value => {
+    const [year, month, day] = value.split('-')
+    return year && month && day ? `${year}年${Number(month)}月${Number(day)}日` : value
+  }
+  if (startDate && endDate) return `${format(startDate)}-${format(endDate)}`
+  return format(startDate || endDate)
+}
+
+const openLogisticsExportSettings = async () => {
+  if (loading.value || logisticsExportBusy.value || logisticsExportSaving.value) return
+  try {
+    const response = await request.get('/logistics-shipments/export-settings')
+    logisticsExportDraft.value = normalizeLogisticsExportSettings(response?.settings)
+  } catch (error) {
+    logisticsExportDraft.value = normalizeLogisticsExportSettings(DEFAULT_LOGISTICS_EXPORT_SETTINGS)
+    showNotice(error?.response?.data?.error || error?.response?.data?.message || '读取导出设置失败', 'error')
+  }
+  logisticsExportDialogVisible.value = true
+}
+
+const resetLogisticsExportDraft = resetColumns => {
+  if (logisticsExportBusy.value || logisticsExportSaving.value) return
+  resetColumns()
+  logisticsExportDraft.value = normalizeLogisticsExportSettings(DEFAULT_LOGISTICS_EXPORT_SETTINGS)
+}
+
+const saveLogisticsExportSettings = async (columns, hiddenKeys, close) => {
+  if (logisticsExportBusy.value || logisticsExportSaving.value) return
+  logisticsExportSaving.value = true
+  const nextSettings = normalizeLogisticsExportSettings({
+    ...logisticsExportDraft.value,
+    columnOrder: columns.map(column => column.key),
+    hiddenKeys
+  })
+  try {
+    const response = await request.put('/logistics-shipments/export-settings', { settings: nextSettings })
+    logisticsExportDraft.value = normalizeLogisticsExportSettings(response?.settings || nextSettings)
+    showNotice('物流导出字段设置已保存')
+    close()
+  } catch (error) {
+    showNotice(error?.response?.data?.error || error?.response?.data?.message || '保存导出设置失败', 'error')
+  } finally {
+    logisticsExportSaving.value = false
+  }
+}
+
+const exportConfiguredLogisticsOrders = async (columns, hiddenKeys, close) => {
+  if (loading.value || logisticsExportBusy.value) return
+  const records = filteredOrders.value
+  if (records.length === 0) {
+    showNotice('暂无可导出的物流记录', 'info')
+    return
+  }
+
+  logisticsExportBusy.value = true
+  const settings = normalizeLogisticsExportSettings({
+    ...logisticsExportDraft.value,
+    columnOrder: columns.map(column => column.key),
+    hiddenKeys
+  })
+  const identities = records.map(order => ({
+    type: order.shipmentId ? 'shipment' : 'order',
+    id: order.shipmentId || order.id
+  }))
+  try {
+    const response = await request.post('/logistics-shipments/export', {
+      records: identities,
+      settings,
+      dateRange: getLogisticsExportDateRange(records)
+    }, { responseType: 'blob' })
+    const blob = response instanceof Blob ? response : new Blob([response], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `运费记录单-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}.xlsx`
+    document.body.append(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    showNotice(`已导出当前筛选物流记录，共 ${records.length} 条`)
+    close()
+  } catch (error) {
+    let message = error?.response?.data?.error || error?.response?.data?.message
+    if (!message && error?.response?.data instanceof Blob) {
+      try {
+        const payload = JSON.parse(await error.response.data.text())
+        message = payload.error || payload.message
+      } catch {
+        message = ''
+      }
+    }
+    showNotice(message || '导出失败，请重试', 'error')
+  } finally {
+    logisticsExportBusy.value = false
+  }
+}
+
 const handleExport = () => {
+  if (props.mode === 'logistics') {
+    openLogisticsExportSettings()
+    return
+  }
   if (props.mode === 'finance' && !canExportSalesOrders.value) return
   if (loading.value) return
 
@@ -4381,6 +4582,76 @@ defineExpose({
   font-weight: 600;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.logistics-export-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding: 12px 18px 14px;
+  border-top: 1px solid #edf1f5;
+}
+
+.logistics-export-option {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.logistics-export-option legend {
+  margin-bottom: 8px;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.logistics-export-segments {
+  display: flex;
+  min-width: 0;
+  gap: 4px;
+  padding: 3px;
+  background: #f1f5f9;
+  border-radius: 5px;
+}
+
+.logistics-export-segments button {
+  min-width: 0;
+  min-height: 32px;
+  flex: 1 1 0;
+  padding: 0 8px;
+  color: #596579;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.logistics-export-segments button.active {
+  color: #08745a;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+  font-weight: 650;
+}
+
+.logistics-export-save-status {
+  min-width: 0;
+  flex: 1 1 auto;
+  align-self: center;
+  color: #8a96a8;
+  font-size: 11px;
+}
+
+.logistics-export-run {
+  color: #08745a;
+}
+
+.logistics-export-run:hover:not(:disabled) {
+  color: #075d49;
+  background: #ecfdf5;
+  border-color: #a9e5d2;
 }
 
 .page-notice svg {
@@ -8320,6 +8591,18 @@ textarea.mobile-order-inline-input {
     flex: 1 1 0;
     width: auto;
     gap: 6px;
+  }
+}
+
+@media (max-width: 520px) {
+  .logistics-export-options {
+    grid-template-columns: 1fr;
+    gap: 10px;
+    padding: 10px 14px;
+  }
+
+  .logistics-export-save-status {
+    flex-basis: 100%;
   }
 }
 </style>

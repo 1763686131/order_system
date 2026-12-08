@@ -28,6 +28,8 @@ _system_settings_schema_lock = Lock()
 _system_settings_schema_ready = False
 _logistics_copy_schema_lock = Lock()
 _logistics_copy_schema_ready = False
+_logistics_export_schema_lock = Lock()
+_logistics_export_schema_ready = False
 _logistics_shipments_schema_lock = Lock()
 _logistics_shipments_schema_ready = False
 _document_numbers_schema_lock = Lock()
@@ -1381,6 +1383,28 @@ def _ensure_logistics_copy_schema(conn):
             )
         conn.commit()
         _logistics_copy_schema_ready = True
+
+
+def _ensure_logistics_export_schema(conn):
+    """Store each account's logistics export layout independently."""
+    global _logistics_export_schema_ready
+    if _logistics_export_schema_ready:
+        return
+
+    with _logistics_export_schema_lock:
+        if _logistics_export_schema_ready:
+            return
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS logistics_export_settings (
+                user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                settings_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.commit()
+        _logistics_export_schema_ready = True
 
 
 def _ensure_bank_accounts_schema(conn):
@@ -2985,6 +3009,7 @@ def get_db():
         _ensure_hr_qualifications_schema(conn)
         _ensure_system_settings_schema(conn)
         _ensure_logistics_copy_schema(conn)
+        _ensure_logistics_export_schema(conn)
         _ensure_logistics_shipments_schema(conn)
         _ensure_document_numbers_schema(conn)
         _ensure_bank_accounts_schema(conn)
