@@ -118,7 +118,6 @@ export function useSalesDocument(props) {
   const departments = ref([])
   
   const DEFAULT_PACKAGING_OPTIONS = ['无', '桶装', '纸箱', '托盘', '袋装']
-  const ADD_PACKAGING_VALUE = '__add_packaging__'
   const logisticsServiceOptions = [
     '送货上门+回单拍照回传',
     '送货上门+回单邮回',
@@ -215,16 +214,7 @@ export function useSalesDocument(props) {
       .map(unit => unit.name)
       .filter(Boolean)
   
-    const currentPackaging = formData.value.packaging &&
-      formData.value.packaging !== ADD_PACKAGING_VALUE
-      ? [formData.value.packaging]
-      : []
-  
-    return [...new Set([
-      ...DEFAULT_PACKAGING_OPTIONS,
-      ...customPackaging,
-      ...currentPackaging
-    ])]
+    return [...new Set([...DEFAULT_PACKAGING_OPTIONS, ...customPackaging])]
   })
   
   const normalizeLogisticsService = (value) => {
@@ -1059,12 +1049,7 @@ export function useSalesDocument(props) {
   }
   
   const handlePackagingChange = async () => {
-    if (formData.value.packaging !== ADD_PACKAGING_VALUE) {
-      return
-    }
-  
     const packagingName = window.prompt('请输入新的包装名称')
-    formData.value.packaging = '桶装'
   
     if (!packagingName || !packagingName.trim()) {
       return
@@ -2138,7 +2123,6 @@ export function useSalesDocument(props) {
     employees,
     departments,
     DEFAULT_PACKAGING_OPTIONS,
-    ADD_PACKAGING_VALUE,
     logisticsServiceOptions,
     ORDER_FORM_DEFAULTS_STORAGE_KEY,
     SERVER_ORDER_DEFAULTS,

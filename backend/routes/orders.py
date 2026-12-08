@@ -11,6 +11,7 @@ from utils.auth import (
     get_current_user,
     permission_granted,
     require_admin_permission,
+    require_any_admin_permission,
     require_login,
     require_permission,
 )
@@ -135,6 +136,79 @@ def get_next_order_number():
         return jsonify(error.payload), error.status
     with get_db() as conn:
         return jsonify({"number": next_document_number(conn, "ZG", day), "date": day})
+
+
+@orders_bp.route('/customer-history', methods=['GET'])
+@require_any_admin_permission(ADMIN_SALES_ORDER_PERMISSIONS["create"], ADMIN_SALES_ORDER_PERMISSIONS["edit"])
+def get_customer_order_history():
+    """Return saved delivery details for the selected customer and store."""
+    store_id = request.args.get('storeId', type=int)
+    customer_id = request.args.get('customerId', type=int)
+    if not all(value is not None and 0 < value < 2**63 for value in (store_id, customer_id)):
+        return jsonify({'message': '请选择门店和客户'}), 400
+    if not can_access_scope(get_current_user(), 'store', store_id):
+        return jsonify({'message': '无权读取该门店的订单历史'}), 403
+
+    contacts = {}
+    services = {}
+    packaging = {}
+
+    def clean(value):
+        return str(value or '').strip()
+
+    with get_db() as conn:
+        customer = conn.execute(
+            'SELECT customer_name FROM customers WHERE id = ? AND store_id = ?', (customer_id, store_id)
+        ).fetchone()
+        if not customer:
+            return jsonify({'message': '所选客户不属于该门店或已不存在'}), 404
+
+        # Old orders can lack a customer ID. Use the name only when it identifies a single
+        # customer at this store, and never match an order linked to a different customer.
+        legacy_name = customer['customer_name']
+        if not legacy_name or conn.execute('''
+            SELECT 1 FROM customers
+            WHERE store_id = ? AND customer_name = ? AND id <> ?
+            LIMIT 1
+        ''', (store_id, legacy_name, customer_id)).fetchone():
+            legacy_name = None
+
+        rows = conn.execute('''
+            SELECT contact_person, contact_phone, contact_address,
+                   receiver_name, receiver_phone, receiver_address,
+                   logistics_service, goods_packaging
+            FROM orders
+            WHERE (customer_id = :customer_id OR (customer_id IS NULL AND order_client = :legacy_name))
+              AND (store_id = :store_id OR (store_id IS NULL AND type IN (1, 2) AND type = :store_id))
+              AND COALESCE(audit_state, 0) <> 2
+            ORDER BY date DESC, id DESC
+        ''', {'customer_id': customer_id, 'store_id': store_id, 'legacy_name': legacy_name})
+        for row in rows:
+            name = clean(row['contact_person']) or clean(row['receiver_name'])
+            if name:
+                phone = clean(row['contact_phone']) or clean(row['receiver_phone'])
+                address = clean(row['contact_address']) or clean(row['receiver_address'])
+                contacts.setdefault((name, phone, address), {'name': name, 'phone': phone, 'address': address})
+
+            service = clean(row['logistics_service'])
+            if service.startswith(('[', '"')):
+                try:
+                    service = json.loads(service)
+                except ValueError:
+                    pass
+            service_options = service if isinstance(service, list) else [service]
+            for value in service_options:
+                if isinstance(value, str) and value.strip():
+                    services.setdefault(value.strip(), None)
+
+            if value := clean(row['goods_packaging']):
+                packaging.setdefault(value, None)
+
+    return jsonify({
+        'contacts': list(contacts.values()),
+        'logisticsServices': list(services),
+        'packagingOptions': list(packaging),
+    })
 
 
 @orders_bp.route('/history-price', methods=['GET'])

@@ -39,6 +39,7 @@ request.interceptors.response.use(
     return response.data
   },
   (error) => {
+    if (axios.isCancel(error)) return Promise.reject(error)
     if (error.config?.url === '/settings/ai') {
       console.error('GuGu configuration request failed:', error.response?.status || error.code)
     } else {

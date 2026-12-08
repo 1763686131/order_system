@@ -371,7 +371,7 @@ order_system/
 │  │  │  ├─ GuGuOrderDraft.vue       # 订单整理消息、字段确认和新增订单摘要
 │  │  │  └─ GuGuTouchTools.vue       # 触屏悬浮、日期筛选、原材料录入入口和退出登录
 │  │  ├─ admin/
-│  │  │  ├─ BusinessDocumentForm.vue # 公共单据录入、基础资料快捷入口和打印
+│  │  │  ├─ BusinessDocumentForm.vue # 公共单据录入、销售订单录入、退货订单录入、入库录入、
 │  │  │  ├─ AdminTutorialManual.vue  # 教程时间轴、功能分组、搜索、主题和进度
 │  │  │  ├─ TutorialManualTopic.vue  # 教程条目、当前页标记和启动入口
 │  │  │  ├─ TutorialSpotlight.vue    # 操作目标高亮、步骤切换与完成事件

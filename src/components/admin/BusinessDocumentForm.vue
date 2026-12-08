@@ -62,11 +62,17 @@
       <fieldset :disabled="fieldsDisabled">
         <div v-if="isSale || isPurchase" class="contact-info-bar">
           <template v-if="isSale">
-            <label class="info-group" :data-tutorial-target="isTutorialCreate ? 'document-contact' : undefined"><span>联系人</span><input v-model="ui.form.contactPerson" :ref="element => setFieldRef('contactPerson', element)" type="text" @input="dismissHint('contactPerson')" /></label>
+            <label class="info-group" :data-tutorial-target="isTutorialCreate ? 'document-contact' : undefined">
+              <span>联系人</span>
+              <input v-model="ui.form.contactPerson" v-bind="history.inputBindings('contactPerson')" :ref="element => setFieldRef('contactPerson', element)" type="text" autocomplete="off" @input="dismissHint('contactPerson')" />
+            </label>
             <label class="info-group"><span>联系电话</span><input v-model="ui.form.contactPhone" :ref="element => setFieldRef('contactPhone', element)" type="tel" @input="dismissHint('contactPhone')" /></label>
             <label class="info-group address-field"><span>联系地址</span><input v-model="ui.form.contactAddress" type="text" /></label>
             <label class="info-group"><span>工程项目</span><input v-model="ui.form.projectName" type="text" /></label>
-            <label class="info-group logistics-field"><span>物流服务</span><select v-model="ui.form.logisticsService" @change="dismissHint('logisticsService')"><option v-for="service in ui.logisticsServiceOptions" :key="service" :value="service">{{ service }}</option></select></label>
+            <label class="info-group logistics-field">
+              <span>物流服务</span>
+              <input v-model.trim="ui.form.logisticsService" v-bind="history.inputBindings('logisticsService')" type="text" autocomplete="off" @input="dismissHint('logisticsService')" />
+            </label>
           </template>
           <template v-else>
             <label class="info-group"><span>单据来源</span><input :value="ui.documentSource" type="text" readonly /></label>
@@ -257,7 +263,11 @@
               </select>
             </label>
             <label v-if="isPurchaseReturn && ui.form.auditedBy" class="info-group"><span>审核人</span><input :value="ui.form.auditedBy" type="text" readonly /></label>
-            <label v-if="isSalesDocument" class="info-group"><span>包装</span><select v-model="ui.form.packaging" @change="ui.handlePackagingChange?.()"><option v-for="packaging in ui.packagingOptions" :key="packaging" :value="packaging">{{ packaging }}</option><option v-if="isSale" :value="ui.ADD_PACKAGING_VALUE">新增包装...</option></select></label>
+            <label v-if="isSale" class="info-group">
+              <span>包装</span>
+              <input v-model.trim="ui.form.packaging" v-bind="history.inputBindings('packaging')" type="text" autocomplete="off" />
+            </label>
+            <label v-else-if="isReturn" class="info-group"><span>包装</span><select v-model="ui.form.packaging"><option v-for="packaging in ui.packagingOptions" :key="packaging" :value="packaging">{{ packaging }}</option></select></label>
             <template v-if="isSale"><label class="info-group"><span>折扣后金额</span><input v-model.number="ui.form.discountAmount" type="number" min="0" step="0.01" /></label><label class="info-group"><span>其他费用</span><input v-model.number="ui.form.otherFees" type="number" min="0" step="0.01" /></label></template>
             <template v-if="isReturn"><label class="info-group"><span>应退金额</span><input v-model.number="ui.form.returnAmount" :ref="element => setFieldRef('returnAmount', element)" type="number" min="0" step="0.01" /></label><label class="info-group"><span>本次退款</span><input v-model.number="ui.form.refundAmount" :ref="element => setFieldRef('refundAmount', element)" type="number" min="0" step="0.01" /></label></template>
             <template v-if="isPurchaseOrder && !isPurchaseApplication">
@@ -333,6 +343,48 @@
     </form>
 
     <Teleport to="body">
+      <div v-if="history.field && !fieldsDisabled" :ref="history.setPanel" class="document-dropdown history-dropdown" :style="history.position" @pointerdown.stop @mousedown.prevent>
+        <div class="history-dropdown-heading">{{ history.title }}</div>
+        <div v-if="history.loading" class="history-dropdown-status" role="status">正在加载历史记录…</div>
+        <div v-else-if="history.error" class="history-dropdown-status" role="status">{{ history.error }}</div>
+        <div v-else-if="!history.valueOptions.length" class="history-dropdown-status" role="status">{{ history.emptyLabel }}</div>
+        <div :id="history.listId" class="history-option-list" role="listbox" :aria-label="history.title">
+          <div class="history-options" role="presentation">
+            <button
+              v-for="(option, index) in history.valueOptions"
+              :id="history.optionId(index)"
+              :key="option.key"
+              type="button"
+              role="option"
+              tabindex="-1"
+              class="history-option"
+              :class="{ 'is-active': index === history.activeIndex, 'is-contact': history.isContact }"
+              :aria-selected="index === history.activeIndex"
+              @click="history.pick(option)"
+            >
+              <strong>{{ option.value }}</strong>
+              <template v-if="history.isContact">
+                <span v-if="option.phone" class="history-phone">{{ option.phone }}</span>
+                <span v-if="option.address" class="history-address">{{ option.address }}</span>
+              </template>
+              <small v-else-if="option.historical" class="history-tag">历史</small>
+            </button>
+          </div>
+          <button
+            v-if="history.addPackagingOption"
+            :id="history.optionId(history.valueOptions.length)"
+            type="button"
+            role="option"
+            tabindex="-1"
+            class="history-option dropdown-create-option"
+            :class="{ 'is-active': history.valueOptions.length === history.activeIndex }"
+            :aria-selected="history.valueOptions.length === history.activeIndex"
+            @click="history.pick(history.addPackagingOption)"
+          >
+            <strong>{{ history.addPackagingOption.value }}</strong>
+          </button>
+        </div>
+      </div>
       <div v-if="(isSalesDocument || isPurchaseOrder) && ui.activeProductRow && !ui.readOnly" :ref="ui.setProductDropdownRef" class="document-dropdown product-dropdown" :style="ui.productDropdownStyle" @pointerdown.stop @mousedown.prevent>
         <div class="product-option dropdown-heading"><span>编号</span><span>名称</span><span>规格</span><span>单位</span><span>库存</span><span>备注</span></div>
         <div class="product-dropdown-results">
@@ -356,20 +408,21 @@
       <div v-if="ui.validationHint?.key" :ref="ui.setValidationHintRef" class="validation-hint" :class="ui.validationHintPlacement" :style="ui.validationHintStyle" role="alert"><TriangleAlert :size="18" aria-hidden="true" /><span><template v-for="(part, index) in validationMessageParts" :key="index"><strong v-if="part.important">{{ part.text }}</strong><template v-else>{{ part.text }}</template></template></span></div>
       <div v-if="ui.notice?.visible" class="page-notice" :class="{ error: ui.notice.type === 'error', 'purchase-order-notice': isPurchaseOrder || isPurchaseReturn }" :role="ui.notice.type === 'error' ? 'alert' : 'status'"><template v-if="isPurchaseOrder || isPurchaseReturn"><CircleAlert v-if="ui.notice.type === 'error'" :size="19" aria-hidden="true" /><CircleCheck v-else :size="19" aria-hidden="true" /></template>{{ ui.notice.message }}</div>
     </Teleport>
-    <CustomModal :visible="Boolean(confirmation)" :title="confirmationContent.title" :message="confirmationContent.message" @confirm="confirmAction" @cancel="confirmation = ''" />
+    <CustomModal :visible="Boolean(confirmation)" :title="confirmationContent.title || ''" :message="confirmationContent.message || ''" @confirm="confirmAction" @cancel="confirmation = ''" />
     <CustomModal :visible="Boolean(ui.showModal)" :title="ui.modalTitle || '操作失败'" :message="ui.modalMessage || ''" :show-cancel="false" type="error" @confirm="ui.closeModal?.()" @cancel="ui.closeModal?.()" />
     <PrintTemplateSelector v-if="ui.config.printType" :visible="ui.printTemplateDialogOpen" :business-type="ui.config.printType" :title="`${ui.config.title}打印`" :document-number="ui.printNumber" :variables="ui.printVariables" @close="ui.closePrintTemplateDialog" />
   </section>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Check, CircleAlert, CircleCheck, Eye, EyeOff, Pencil, Plus, RefreshCw, RotateCcw, Save, Send, Trash2, TriangleAlert, X } from '@lucide/vue'
 import CustomModal from '@/components/CustomModal.vue'
 import PrintTemplateSelector from '@/components/print/PrintTemplateSelector.vue'
 import { DOCUMENT_ACTIONS, DOCUMENT_TYPES, money } from '@/composables/documents/documentModels'
 import { useBusinessDocument } from '@/composables/documents/useBusinessDocument'
+import { useSalesOrderHistory } from '@/composables/documents/useSalesOrderHistory'
 import { recordPartySelection } from '@/utils/documentPartyUsage'
 
 const props = defineProps({
@@ -424,6 +477,7 @@ const isMaterial = computed(() => isPurchase.value && ui.form.type !== 'finished
 const isSalesDocument = computed(() => isSale.value || isReturn.value)
 const formatMoney = value => Number(value || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const fieldsDisabled = computed(() => ui.loading || ui.loadFailed || ui.readOnly || ui.saving || (isPurchaseReturn.value && ui.sourceLoading))
+const history = reactive(useSalesOrderHistory(ui, computed(() => isSale.value && !fieldsDisabled.value)))
 const salespersonLabel = computed(() => {
   const name = ui.form.salesPerson
   if (!name) return '请选择业务员'
@@ -595,7 +649,7 @@ input, select, button { font: inherit; }
 .top-info-bar .info-group > span, .contact-info-bar .info-group > span, .top-info-bar .tax-toggle, .top-info-bar .invoice-toggle { color: #46535f; font-size: 14px; font-weight: 600; }
 .top-info-bar .info-group input, .top-info-bar .info-group select, .contact-info-bar .info-group input, .contact-info-bar .info-group select { width: 160px; height: 38px; padding: 0 11px; font-size: 14px; }
 .contact-info-bar .address-field input { width: 192px; }
-.contact-info-bar .logistics-field select { width: 220px; }
+.contact-info-bar .logistics-field input { width: 220px; }
 .info-group.wide { flex: 1 1 230px; }
 .info-group.wide input { width: 100%; }
 .info-group.salesperson-field, .info-group.purchaser-field { flex: 0 1 auto; max-width: 100%; }
@@ -655,6 +709,48 @@ button:disabled { cursor: default; opacity: .5; }
 .document-footer > span { margin-right: auto; color: #65727e; }
 fieldset:disabled .save-button, fieldset:disabled .btn-icon, fieldset:disabled .btn-danger { visibility: hidden; }
 .document-dropdown { position: fixed; z-index: 3200; overflow: auto; max-width: calc(100vw - 24px); border: 1px solid #cdd9df; border-radius: 5px; background: #fff; box-shadow: 0 8px 25px #17212b24; color: #17212b; font-size: 12px; box-sizing: border-box; }
+.history-dropdown { display: flex; flex-direction: column; overflow: hidden; border-radius: 8px; }
+.history-dropdown-heading { flex: none; padding: 8px 10px; border-bottom: 1px solid #e3ebe9; background: #f5faf8; color: #48635e; font-weight: 600; }
+.history-dropdown-status { padding: 7px 10px; color: #5c6975; line-height: 1.5; }
+.history-option-list { display: flex; flex-direction: column; min-height: 0; }
+.history-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 5px;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+}
+.history-options:empty { padding: 0; }
+.history-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 7px 9px;
+  border: 1px solid #e3e8ec;
+  border-radius: 5px;
+  background: #fff;
+  color: #17212b;
+  font: inherit;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.history-option:hover, .history-option.is-active { border-color: #9ed9c9; background: #edf8f4; }
+.history-option.is-contact { min-height: 42px; }
+.history-option strong { min-width: 0; font-size: 13px; font-weight: 600; }
+.history-phone, .history-address { color: #536574; }
+.history-phone { font-variant-numeric: tabular-nums; }
+.history-address { flex: 0 0 100%; }
+.history-tag { color: #5c6975; font-size: 11px; }
 .product-dropdown { display: flex; flex-direction: column; overflow: hidden; }
 .product-dropdown-results { min-height: 0; overflow-y: auto; }
 .product-dropdown > .dropdown-heading, .product-dropdown > .dropdown-create-option { flex: none; }
@@ -666,6 +762,8 @@ fieldset:disabled .save-button, fieldset:disabled .btn-icon, fieldset:disabled .
 .create-select-option, .dropdown-create-option { color: #08755e; }
 .dropdown-create-option { display: block; width: 100%; min-height: 40px; padding: 8px 10px; border: 0; border-top: 1px solid #dce8e3; background: #f5faf8; text-align: left; cursor: pointer; font: inherit; font-weight: 600; }
 .dropdown-create-option:hover { background: #eaf7f2; }
+.history-option.dropdown-create-option { flex: none; min-height: 34px; border-radius: 0; color: #08755e; }
+.history-option.dropdown-create-option.is-active { background: #eaf7f2; }
 .dropdown-empty { padding: 20px; color: #7b8892; text-align: center; }
 .dropdown-pagination { display: flex; justify-content: center; align-items: center; gap: 14px; padding: 7px; }
 .dropdown-pagination button { width: 28px; height: 28px; border: 1px solid #d4dde3; border-radius: 4px; background: #fff; cursor: pointer; }
