@@ -1,10 +1,8 @@
 """Employee profile APIs with optional login-account binding."""
 
-import csv
-import io
+import json
 
 from flask import Blueprint, jsonify, request, session
-from flask import Response
 from werkzeug.security import generate_password_hash
 
 from utils.auth import (
@@ -490,7 +488,7 @@ def get_employee(employee_id):
 @employees_bp.route("/export", methods=["GET"])
 @require_admin_permission(ADMIN_EMPLOYEE_PERMISSIONS["detail"])
 def export_employees():
-    """Export the same employee fields used by the management page as CSV."""
+    """Return filtered employee data for the client's formatted XLSX export."""
     keyword = _text(request.args.get("keyword"), 80).lower()
     employment_status = _text(request.args.get("employmentStatus"), 20)
     account_status = _text(request.args.get("accountStatus"), 20)
@@ -499,6 +497,37 @@ def export_employees():
         department_id = int(department_id) if department_id else None
     except (TypeError, ValueError):
         return jsonify({"success": False, "message": "部门筛选无效"}), 400
+
+    export_fields = [
+        ("name", "姓名", "displayName"), ("employeeNo", "工号", "employeeNo"),
+        ("username", "登录账号", "username"), ("department", "部门", "department"),
+        ("position", "职位", "position"), ("phone", "联系电话", "phone"),
+        ("email", "邮箱", "email"), ("employmentStatus", "在职状态", "employmentStatus"),
+        ("accountStatus", "账号状态", "accountStatus"), ("hireDate", "入职日期", "hireDate"),
+        ("gender", "性别", "gender"), ("nation", "民族", "nation"),
+        ("birthDate", "出生日期", "birthDate"), ("politicalStatus", "政治面貌", "politicalStatus"),
+        ("maritalStatus", "婚姻状况", "maritalStatus"), ("healthStatus", "身体状况", "healthStatus"),
+        ("nativePlace", "籍贯", "nativePlace"), ("educationLevel", "文化水平", "educationLevel"),
+        ("major", "专业", "major"), ("graduationSchool", "毕业学校", "graduationSchool"),
+        ("graduationDate", "毕业时间", "graduationDate"), ("workYears", "工作年限", "workYears"),
+        ("idCard", "身份证号", "idCard"), ("currentAddress", "家庭住址", "currentAddress"),
+        ("residentialAddress", "现住地址", "residentialAddress"),
+        ("emergencyContact", "紧急联系人", "emergencyContact"),
+        ("emergencyPhone", "紧急联系电话", "emergencyPhone"),
+    ]
+    fields_by_key = {key: (label, source) for key, label, source in export_fields}
+    try:
+        requested_fields = json.loads(request.args.get("fields", "[]"))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        requested_fields = []
+    if not isinstance(requested_fields, list):
+        requested_fields = []
+    selected_keys = []
+    for key in requested_fields:
+        if isinstance(key, str) and key in fields_by_key and key not in selected_keys:
+            selected_keys.append(key)
+    if not selected_keys:
+        selected_keys = [key for key, _, _ in export_fields]
 
     with get_db() as conn:
         rows = conn.execute(
@@ -512,7 +541,13 @@ def export_employees():
             END, id DESC
             """
         ).fetchall()
-        employees = [_serialize_employee(conn, row) for row in rows]
+        employees = [
+            _serialize_employee(conn, row)
+            for row in rows
+            if not account_status or (
+                (row["account_status"] if row["user_id"] else "pending") == account_status
+            )
+        ]
 
     def matches(employee):
         if employment_status and employee["employmentStatus"] != employment_status:
@@ -530,37 +565,16 @@ def export_employees():
                 return False
         return True
 
-    output = io.StringIO(newline="")
-    writer = csv.writer(output)
-    writer.writerow([
-        "姓名", "工号", "登录账号", "部门", "职位", "联系电话", "邮箱",
-        "在职状态", "账号状态", "入职日期", "性别", "民族", "出生日期",
-        "政治面貌", "婚姻状况", "身体状况", "籍贯", "文化水平", "专业", "毕业学校",
-        "毕业时间", "工作年限", "身份证号", "家庭住址", "现住地址", "紧急联系人", "紧急联系电话",
-    ])
+    result = []
     for employee in filter(matches, employees):
-        writer.writerow([
-            employee.get("displayName", ""), employee.get("employeeNo", ""),
-            employee.get("username", ""), employee.get("department", ""),
-            employee.get("position", ""), employee.get("phone", ""), employee.get("email", ""),
-            employee.get("employmentStatus", ""), employee.get("accountStatus", ""),
-            employee.get("hireDate", ""), employee.get("gender", ""), employee.get("nation", ""),
-            employee.get("birthDate", ""), employee.get("politicalStatus", ""),
-            employee.get("maritalStatus", ""), employee.get("healthStatus", ""),
-            employee.get("nativePlace", ""),
-            employee.get("educationLevel", ""), employee.get("major", ""),
-            employee.get("graduationSchool", ""), employee.get("graduationDate", ""),
-            employee.get("workYears", ""), employee.get("idCard", ""),
-            employee.get("currentAddress", ""), employee.get("residentialAddress", ""),
-            employee.get("emergencyContact", ""),
-            employee.get("emergencyPhone", ""),
-        ])
-    body = "\ufeff" + output.getvalue()
-    return Response(
-        body,
-        mimetype="text/csv; charset=utf-8",
-        headers={"Content-Disposition": "attachment; filename=employees.csv"},
-    )
+        result.append({
+            key: employee.get(fields_by_key[key][1], "")
+            for key in selected_keys
+        })
+    return jsonify({
+        "fields": [{"key": key, "label": fields_by_key[key][0]} for key in selected_keys],
+        "employees": result,
+    })
 
 
 @employees_bp.route("", methods=["POST"])

@@ -62,31 +62,33 @@
       </Transition>
     </Teleport>
 
-    <TableColumnOrderDialog
+    <ExportSettingsDialog
       v-if="mode === 'logistics'"
-      :visible="logisticsExportDialogVisible"
+      v-model="logisticsExportDialogVisible"
+      scope="logistics"
+      settings-url="/logistics-shipments/export-settings"
       :columns="logisticsExportColumns"
-      :default-columns="logisticsExportColumns"
-      :hidden-keys="logisticsExportDraft.hiddenKeys"
+      :default-settings="DEFAULT_LOGISTICS_EXPORT_SETTINGS"
+      :exporting="logisticsExportBusy"
       title="物流导出字段设置"
-      @update:visible="logisticsExportDialogVisible = $event"
+      @export="exportConfiguredLogisticsOrders"
     >
-      <template #after-list>
+      <template #options="{ settings }">
         <div class="logistics-export-options">
           <fieldset class="logistics-export-option">
             <legend>多种物品名称</legend>
             <div class="logistics-export-segments" role="group" aria-label="多种物品名称导出方式">
               <button
                 type="button"
-                :class="{ active: logisticsExportDraft.goodsNameMode === 'all' }"
-                :aria-pressed="logisticsExportDraft.goodsNameMode === 'all'"
-                @click="logisticsExportDraft.goodsNameMode = 'all'"
+                :class="{ active: settings.goodsNameMode === 'all' }"
+                :aria-pressed="settings.goodsNameMode === 'all'"
+                @click="settings.goodsNameMode = 'all'"
               >全部物品名称</button>
               <button
                 type="button"
-                :class="{ active: logisticsExportDraft.goodsNameMode === 'first' }"
-                :aria-pressed="logisticsExportDraft.goodsNameMode === 'first'"
-                @click="logisticsExportDraft.goodsNameMode = 'first'"
+                :class="{ active: settings.goodsNameMode === 'first' }"
+                :aria-pressed="settings.goodsNameMode === 'first'"
+                @click="settings.goodsNameMode = 'first'"
               >仅首个物品名称</button>
             </div>
           </fieldset>
@@ -96,54 +98,31 @@
             <div class="logistics-export-segments" role="group" aria-label="收货地址导出长度">
               <button
                 type="button"
-                :class="{ active: logisticsExportDraft.addressLength === 6 }"
-                :aria-pressed="logisticsExportDraft.addressLength === 6"
-                @click="logisticsExportDraft.addressLength = 6"
+                :class="{ active: settings.addressLength === 6 }"
+                :aria-pressed="settings.addressLength === 6"
+                @click="settings.addressLength = 6"
               >前 6 个字符</button>
               <button
                 type="button"
-                :class="{ active: logisticsExportDraft.addressLength === 'all' }"
-                :aria-pressed="logisticsExportDraft.addressLength === 'all'"
-                @click="logisticsExportDraft.addressLength = 'all'"
+                :class="{ active: settings.addressLength === 'all' }"
+                :aria-pressed="settings.addressLength === 'all'"
+                @click="settings.addressLength = 'all'"
               >完整地址</button>
             </div>
           </fieldset>
         </div>
       </template>
 
-      <template #footer="{ columns, hiddenKeys, close, resetDraft }">
-        <button
-          class="column-order-button column-order-reset logistics-export-reset"
-          type="button"
-          :disabled="logisticsExportBusy || logisticsExportSaving"
-          @click="resetLogisticsExportDraft(resetDraft)"
-        >
-          <RotateCcw aria-hidden="true" />
-          恢复默认
-        </button>
-        <span class="logistics-export-save-status" role="status">
-          {{ logisticsExportSaving ? '正在保存…' : '设置按当前账号同步到其它设备' }}
-        </span>
-        <button class="column-order-button" type="button" :disabled="logisticsExportBusy || logisticsExportSaving" @click="close">取消</button>
-        <button
-          class="column-order-button logistics-export-run"
-          type="button"
-          :disabled="logisticsExportBusy || logisticsExportSaving"
-          @click="exportConfiguredLogisticsOrders(columns, hiddenKeys, close)"
-        >
-          <Download aria-hidden="true" />
-          {{ logisticsExportBusy ? '正在导出…' : '立即导出' }}
-        </button>
-        <button
-          class="column-order-button column-order-apply"
-          type="button"
-          :disabled="logisticsExportBusy || logisticsExportSaving"
-          @click="saveLogisticsExportSettings(columns, hiddenKeys, close)"
-        >
-          {{ logisticsExportSaving ? '正在保存…' : '保存设置' }}
-        </button>
-      </template>
-    </TableColumnOrderDialog>
+    </ExportSettingsDialog>
+    <ExportSettingsDialog
+      v-else-if="mode === 'finance'"
+      v-model="salesExportDialogVisible"
+      scope="sales-orders"
+      :columns="salesExportColumns"
+      :exporting="salesExportBusy"
+      title="销售订单导出字段设置"
+      @export="exportSalesOrders"
+    />
 
     <MobileOrderCreateWizard
       v-if="mobileCreateWizardOpen"
@@ -1820,7 +1799,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, inject, h, watch, nextTick, useId } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, ChevronDown, Copy, Download, EllipsisVertical, FileText, Pencil, Plus, Printer, RotateCcw, Trash2, Triangle, X } from '@lucide/vue'
+import { Check, ChevronDown, Copy, EllipsisVertical, FileText, Pencil, Plus, Printer, RotateCcw, Trash2, Triangle, X } from '@lucide/vue'
 import request from '@/api/request'
 import { LOGISTICS_COPY_SETTINGS_CHANGED_EVENT, resolveLogisticsCopySettings } from '@/api/logisticsCopy'
 import { useOrderStore } from '@/stores/order'
@@ -1847,11 +1826,10 @@ import { useAdminStickyPanel } from '@/composables/useAdminStickyPanel'
 import PrintTemplateSelector from '@/components/print/PrintTemplateSelector.vue'
 import MobileOrderEditor from '@/components/admin/MobileOrderEditor.vue'
 import MobileOrderCreateWizard from '@/components/admin/MobileOrderCreateWizard.vue'
-import TableColumnOrderDialog from '@/components/common/TableColumnOrderDialog.vue'
+import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
 import {
   DEFAULT_LOGISTICS_EXPORT_SETTINGS,
-  LOGISTICS_EXPORT_COLUMNS,
-  normalizeLogisticsExportSettings
+  LOGISTICS_EXPORT_COLUMNS
 } from '@/utils/logisticsExport'
 
 const router = useRouter()
@@ -2031,9 +2009,27 @@ const handleMobileRemoveItem = async (order, editor, index) => {
 const sortOrder = ref('desc') // 'desc' = 最近到远, 'asc' = 最远到近
 const logisticsExportDialogVisible = ref(false)
 const logisticsExportBusy = ref(false)
-const logisticsExportSaving = ref(false)
 const logisticsExportColumns = LOGISTICS_EXPORT_COLUMNS
-const logisticsExportDraft = ref(normalizeLogisticsExportSettings(DEFAULT_LOGISTICS_EXPORT_SETTINGS))
+const salesExportDialogVisible = ref(false)
+const salesExportBusy = ref(false)
+const salesExportColumns = Object.freeze([
+  { key: 'serial', label: '序号' },
+  { key: 'orderNumber', label: '订单编号' },
+  { key: 'date', label: '日期' },
+  { key: 'customer', label: '客户' },
+  { key: 'receiver', label: '收货人' },
+  { key: 'phone', label: '电话' },
+  { key: 'address', label: '地址' },
+  { key: 'goods', label: '货物' },
+  { key: 'quantity', label: '数量' },
+  { key: 'unit', label: '单位' },
+  { key: 'unitPrice', label: '单价' },
+  { key: 'receivable', label: '应收金额' },
+  { key: 'received', label: '已收金额' },
+  { key: 'unreceived', label: '未收金额' },
+  { key: 'status', label: '状态' },
+  { key: 'remark', label: '备注' }
+])
 onMounted(() => {
   if (setHeaderActions) {
     // 订单列表只显示导出按钮（新增订单按钮已移到顶部）
@@ -4249,45 +4245,7 @@ const getLogisticsExportDateRange = records => {
   return format(startDate || endDate)
 }
 
-const openLogisticsExportSettings = async () => {
-  if (loading.value || logisticsExportBusy.value || logisticsExportSaving.value) return
-  try {
-    const response = await request.get('/logistics-shipments/export-settings')
-    logisticsExportDraft.value = normalizeLogisticsExportSettings(response?.settings)
-  } catch (error) {
-    logisticsExportDraft.value = normalizeLogisticsExportSettings(DEFAULT_LOGISTICS_EXPORT_SETTINGS)
-    showNotice(error?.response?.data?.error || error?.response?.data?.message || '读取导出设置失败', 'error')
-  }
-  logisticsExportDialogVisible.value = true
-}
-
-const resetLogisticsExportDraft = resetColumns => {
-  if (logisticsExportBusy.value || logisticsExportSaving.value) return
-  resetColumns()
-  logisticsExportDraft.value = normalizeLogisticsExportSettings(DEFAULT_LOGISTICS_EXPORT_SETTINGS)
-}
-
-const saveLogisticsExportSettings = async (columns, hiddenKeys, close) => {
-  if (logisticsExportBusy.value || logisticsExportSaving.value) return
-  logisticsExportSaving.value = true
-  const nextSettings = normalizeLogisticsExportSettings({
-    ...logisticsExportDraft.value,
-    columnOrder: columns.map(column => column.key),
-    hiddenKeys
-  })
-  try {
-    const response = await request.put('/logistics-shipments/export-settings', { settings: nextSettings })
-    logisticsExportDraft.value = normalizeLogisticsExportSettings(response?.settings || nextSettings)
-    showNotice('物流导出字段设置已保存')
-    close()
-  } catch (error) {
-    showNotice(error?.response?.data?.error || error?.response?.data?.message || '保存导出设置失败', 'error')
-  } finally {
-    logisticsExportSaving.value = false
-  }
-}
-
-const exportConfiguredLogisticsOrders = async (columns, hiddenKeys, close) => {
+const exportConfiguredLogisticsOrders = async settings => {
   if (loading.value || logisticsExportBusy.value) return
   const records = filteredOrders.value
   if (records.length === 0) {
@@ -4296,11 +4254,6 @@ const exportConfiguredLogisticsOrders = async (columns, hiddenKeys, close) => {
   }
 
   logisticsExportBusy.value = true
-  const settings = normalizeLogisticsExportSettings({
-    ...logisticsExportDraft.value,
-    columnOrder: columns.map(column => column.key),
-    hiddenKeys
-  })
   const identities = records.map(order => ({
     type: order.shipmentId ? 'shipment' : 'order',
     id: order.shipmentId || order.id
@@ -4323,7 +4276,7 @@ const exportConfiguredLogisticsOrders = async (columns, hiddenKeys, close) => {
     link.remove()
     URL.revokeObjectURL(url)
     showNotice(`已导出当前筛选物流记录，共 ${records.length} 条`)
-    close()
+    logisticsExportDialogVisible.value = false
   } catch (error) {
     let message = error?.response?.data?.error || error?.response?.data?.message
     if (!message && error?.response?.data instanceof Blob) {
@@ -4342,12 +4295,17 @@ const exportConfiguredLogisticsOrders = async (columns, hiddenKeys, close) => {
 
 const handleExport = () => {
   if (props.mode === 'logistics') {
-    openLogisticsExportSettings()
+    if (loading.value || logisticsExportBusy.value) return
+    logisticsExportDialogVisible.value = true
     return
   }
   if (props.mode === 'finance' && !canExportSalesOrders.value) return
   if (loading.value) return
+  salesExportDialogVisible.value = true
+}
 
+const exportSalesOrders = settings => {
+  if (loading.value || salesExportBusy.value || !canExportSalesOrders.value) return
   // 与页面共用筛选和排序结果，导出范围不经过分页切片。
   const records = filteredOrders.value
   if (records.length === 0) {
@@ -4355,6 +4313,7 @@ const handleExport = () => {
     return
   }
 
+  salesExportBusy.value = true
   try {
     const toNumber = value => {
       const number = Number(value)
@@ -4363,15 +4322,16 @@ const handleExport = () => {
     const getReceivable = order => toNumber(order.should_receive ?? order.total_amount)
     const getReceived = order =>
       Number((toNumber(order.current_payment) + toNumber(order.balance_applied)).toFixed(2))
-    const columns = [
-      { title: '序号', width: 8, value: (order, item, orderIndex) => orderIndex + 1 },
-      { title: '订单编号', width: 22, value: order => String(order.order_number || order.id) },
-      { title: '日期', width: 12, value: formatDate },
-      { title: props.mode === 'logistics' ? '客户 / 发货人' : '客户', width: 20, value: order => getOrderPartyName(order) || '' },
-      { title: '收货人', width: 14, value: getContactPerson },
-      { title: '电话', width: 18, value: order => String(getContactPhone(order)) },
-      { title: '地址', width: 40, value: getContactAddress },
+    const allColumns = [
+      { key: 'serial', title: '序号', width: 8, value: (order, item, orderIndex) => orderIndex + 1 },
+      { key: 'orderNumber', title: '订单编号', width: 22, value: order => String(order.order_number || order.id) },
+      { key: 'date', title: '日期', width: 12, value: formatDate },
+      { key: 'customer', title: '客户', width: 20, value: order => getOrderPartyName(order) || '' },
+      { key: 'receiver', title: '收货人', width: 14, value: getContactPerson },
+      { key: 'phone', title: '电话', width: 18, value: order => String(getContactPhone(order)) },
+      { key: 'address', title: '地址', width: 40, value: getContactAddress },
       {
+        key: 'goods',
         title: '货物',
         width: 40,
         itemColumn: true,
@@ -4383,6 +4343,7 @@ const handleExport = () => {
           : order.goods_name || ''
       },
       {
+        key: 'quantity',
         title: '数量',
         width: 14,
         itemColumn: true,
@@ -4390,8 +4351,9 @@ const handleExport = () => {
           ? toNumber(item.quantity)
           : ''
       },
-      { title: '单位', width: 10, itemColumn: true, value: (order, item) => item?.unit || '' },
+      { key: 'unit', title: '单位', width: 10, itemColumn: true, value: (order, item) => item?.unit || '' },
       {
+        key: 'unitPrice',
         title: '单价',
         width: 14,
         itemColumn: true,
@@ -4401,36 +4363,31 @@ const handleExport = () => {
       }
     ]
 
-    if (props.mode === 'finance') {
-      columns.push(
-        { title: '应收金额', width: 16, value: getReceivable },
-        { title: '已收金额', width: 16, value: getReceived },
-        {
-          title: '未收金额',
-          width: 16,
-          value: order => order.current_debt != null
-            ? toNumber(order.current_debt)
-            : Number((getReceivable(order) - getReceived(order)).toFixed(2))
-        },
-        { title: '状态', width: 12, value: getStatusText }
-      )
-    } else {
-      columns.push(
-        { title: '重量', width: 14, value: getTotalWeight },
-        { title: '发货方式', width: 16, value: getShippingMethodText },
-        { title: '单号', width: 24, value: order => String(order.logistics_no || '') },
-        { title: '回单', width: 12, value: order => hasReceipt(order) ? '有回单' : '' },
-        { title: '运费', width: 16, value: order => Number(getFreightTotal(order).toFixed(2)) },
-        { title: '发货地址', width: 40, value: order => order.sender_address || '' }
-      )
-    }
-    columns.push({ title: '备注', width: 40, value: order => order.remark || '' })
+    allColumns.push(
+      { key: 'receivable', title: '应收金额', width: 16, value: getReceivable },
+      { key: 'received', title: '已收金额', width: 16, value: getReceived },
+      {
+        key: 'unreceived',
+        title: '未收金额',
+        width: 16,
+        value: order => order.current_debt != null
+          ? toNumber(order.current_debt)
+          : Number((getReceivable(order) - getReceived(order)).toFixed(2))
+      },
+      { key: 'status', title: '状态', width: 12, value: getStatusText },
+      { key: 'remark', title: '备注', width: 40, value: order => order.remark || '' }
+    )
+    const hidden = new Set(settings.hiddenKeys || [])
+    const columnMap = new Map(allColumns.map(column => [column.key, column]))
+    const columns = (settings.columnOrder || [])
+      .map(key => columnMap.get(key))
+      .filter(column => column && !hidden.has(column.key))
 
     const dates = records.map(formatDate).filter(date => date !== '-').sort()
     const startDate = filters.value.startDate || dates[0] || ''
     const endDate = filters.value.endDate || dates[dates.length - 1] || ''
     const periodText = startDate && endDate ? `${startDate}至${endDate}` : startDate || endDate
-    const title = `${props.mode === 'logistics' ? '物流单' : '销售单'}${periodText}`
+    const title = `销售单${periodText}`
     const data = [[title], columns.map(column => column.title)]
     const merges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: columns.length - 1 } }]
     records.forEach((order, orderIndex) => {
@@ -4461,7 +4418,7 @@ const handleExport = () => {
       String(now.getMonth() + 1).padStart(2, '0'),
       String(now.getDate()).padStart(2, '0')
     ].join('-')
-    const label = props.mode === 'logistics' ? '物流订单' : '销售订单'
+    const label = '销售订单'
     exportToExcel({
       filename: `${label}-${date}`,
       sheetName: label,
@@ -4484,9 +4441,12 @@ const handleExport = () => {
       }
     })
     showNotice(`已导出当前筛选结果，共 ${records.length} 条订单`)
+    salesExportDialogVisible.value = false
   } catch (error) {
     console.error('导出订单失败:', error)
     showNotice('导出失败，请重试', 'error')
+  } finally {
+    salesExportBusy.value = false
   }
 }
 

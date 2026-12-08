@@ -1,5 +1,13 @@
 <template>
   <div class="receivables-page finance-ledger">
+    <ExportSettingsDialog
+      v-if="!reconciliationTab"
+      v-model="exportDialogVisible"
+      :scope="payableMode ? 'payables' : 'receivables'"
+      :columns="exportColumns"
+      :title="`${debtLabel}导出字段设置`"
+      @export="exportConfiguredBalances"
+    />
     <nav v-if="payableMode && canReconcile" class="finance-tabs" aria-label="供应商账务视图">
       <button v-if="canReadBalances" :class="{ active: !reconciliationTab }" @click="setTab('')">应付欠款</button>
       <button :class="{ active: reconciliationTab }" @click="setTab('reconciliation')">正式对账</button>
@@ -84,6 +92,9 @@
             @click="loadReceivables()"
           >
               <RefreshCw :size="16" :class="{ spinning: loading }" aria-hidden="true" />
+          </button>
+          <button class="toolbar-button" type="button" :disabled="loading" @click="openExportSettings">
+            导出 Excel
           </button>
         </form>
         <div v-if="payableMode" class="payable-filters">
@@ -291,6 +302,8 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Check, Plus, RefreshCw, Search, WalletCards, X } from '@lucide/vue'
 import request from '@/api/request'
+import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
+import { exportToExcel, DATA_STYLE, TITLE_STYLE } from '@/utils/excelExport'
 import { useUserStore } from '@/stores/user'
 import { localDate } from '@/composables/documents/documentModels'
 import { operationKey } from '@/utils/supplierFinance'
@@ -303,6 +316,7 @@ const router = useRouter()
 const route = useRoute()
 const user = useUserStore()
 const payableMode = computed(() => props.mode === 'payable')
+const exportDialogVisible = ref(false)
 const partyLabel = computed(() => payableMode.value ? '供应商' : '客户')
 const debtLabel = computed(() => payableMode.value ? '应付欠款' : '应收欠款')
 const canReadBalances = computed(() => !payableMode.value || user.hasPerm('admin.route.finance.payables'))
@@ -332,6 +346,14 @@ const amountColumns = computed(() => payableMode.value ? [
   { key: 'debtRecovered', label: '收回欠款', tone: 'recovered-amount' },
   { key: 'discountAmount', label: '优惠', tone: 'discount-amount' },
   { key: 'receivable', label: '应收欠款', tone: 'debt-amount' }
+])
+const exportColumns = computed(() => [
+  { key: 'party', label: partyLabel.value },
+  { key: 'partyCode', label: `${partyLabel.value}编号` },
+  { key: 'store', label: '所属门店' },
+  { key: 'contact', label: '联系人' },
+  { key: 'phone', label: '联系电话' },
+  ...amountColumns.value.map(column => ({ key: column.key, label: column.label }))
 ])
 
 const formulaTerms = computed(() => payableMode.value ? [
@@ -543,6 +565,51 @@ const setStore = storeId => {
   selectedStoreId.value = storeId
   currentPage.value = 1
   if (payableMode.value) applyBalanceFilters()
+}
+
+const openExportSettings = () => {
+  if (!filteredReceivables.value.length) {
+    showError(null, `当前没有可导出的${debtLabel.value}记录`)
+    return
+  }
+  exportDialogVisible.value = true
+}
+
+const exportConfiguredBalances = settings => {
+  const valueFor = {
+    party: item => item.partyName,
+    partyCode: item => item.partyCode || item.partyId,
+    store: partyStoreName,
+    contact: item => item.contactPerson,
+    phone: item => item.phone,
+    ...Object.fromEntries(amountColumns.value.map(column => [column.key, item => Number(item[column.key]) || 0]))
+  }
+  const columnsByKey = new Map(exportColumns.value.map(column => [column.key, column]))
+  const hidden = new Set(settings.hiddenKeys || [])
+  const columns = (settings.columnOrder || [])
+    .map(key => columnsByKey.get(key))
+    .filter(column => column && !hidden.has(column.key))
+  const data = [
+    [debtLabel.value],
+    columns.map(column => column.label),
+    ...filteredReceivables.value.map(item => columns.map(column => valueFor[column.key](item)))
+  ]
+  const today = localDate()
+  exportToExcel({
+    filename: `${debtLabel.value}-${today}`,
+    sheetName: debtLabel.value,
+    data,
+    colWidths: columns.map(column => ({ wch: ['party', 'store', 'contact'].includes(column.key) ? 18 : 14 })),
+    rowHeights: data.map((row, index) => ({ hpt: index === 0 ? 32 : index === 1 ? 26 : 24 })),
+    styles: {
+      defaultStyle: DATA_STYLE,
+      titleRow: 0,
+      titleStyle: TITLE_STYLE,
+      headerRow: 1,
+      headerStyle: { font: { name: '微软雅黑', sz: 11, bold: true }, fill: { fgColor: { rgb: 'E2E8F0' } } }
+    }
+  })
+  exportDialogVisible.value = false
 }
 
 const viewDebtDetails = item => router.push({

@@ -1,5 +1,13 @@
 <template>
   <div class="purchase-list-page" :class="{ 'is-inbound': isInbound, 'is-return': isReturn }">
+    <ExportSettingsDialog
+      v-if="!isReturn"
+      v-model="exportDialogVisible"
+      :scope="isInbound ? 'purchase-inbound' : 'purchase-orders'"
+      :columns="exportColumns"
+      :title="`${isInbound ? '采购入库单' : '采购订单'}导出字段设置`"
+      @export="exportConfiguredRecords"
+    />
     <template v-if="isReturn">
       <section class="search-panel">
         <div class="search-grid return-search-grid">
@@ -1014,6 +1022,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { Check, ClipboardList, EllipsisVertical, FilePlus2, FileText, PackageCheck, PackageX, Pencil, Plus, Printer, RotateCcw, ShoppingCart, Trash2 } from '@lucide/vue'
 import request from '@/api/request'
+import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
+import { DATA_STYLE, HEADER_STYLE, exportToExcel } from '@/utils/excelExport'
 import CustomModal from '@/components/CustomModal.vue'
 import PurchaseInvoicePanel from '@/components/admin/purchase/PurchaseInvoicePanel.vue'
 import { useUserStore } from '@/stores/user'
@@ -1034,6 +1044,28 @@ const route = useRoute()
 const userStore = useUserStore()
 const isInbound = computed(() => props.mode === 'inbound')
 const isReturn = computed(() => props.mode === 'returns')
+const exportDialogVisible = ref(false)
+const exportColumns = computed(() => isInbound.value ? [
+  { key: 'documentNo', label: '入库单号' },
+  { key: 'type', label: '单据类型' },
+  { key: 'date', label: '日期' },
+  { key: 'supplier', label: '供应商' },
+  { key: 'purchaseQuantity', label: '采购数量' },
+  { key: 'inboundQuantity', label: '入库数量' },
+  { key: 'amount', label: '金额' },
+  { key: 'status', label: '状态' }
+] : [
+  { key: 'documentNo', label: '采购单号' },
+  { key: 'type', label: '单据类型' },
+  { key: 'date', label: '申请日期' },
+  { key: 'store', label: '门店' },
+  { key: 'supplier', label: '供应商' },
+  { key: 'plannedQuantity', label: '计划采购数量' },
+  { key: 'estimatedAmount', label: '应付金额' },
+  { key: 'currentPayment', label: '付款金额' },
+  { key: 'paymentStatus', label: '付款状态' },
+  { key: 'status', label: '履约状态' }
+])
 const documentTypes = {
   application: { key: 'application', label: '采购申请单', icon: ClipboardList },
   inbound: { key: 'inbound', label: '直接入库单', icon: PackageCheck },
@@ -1991,35 +2023,50 @@ function printRecord(record) {
 function exportRecords() {
   const rows = filteredRecords.value
   if (!rows.length) { showNotice('当前没有可导出的记录'); return }
-  const headers = isInbound.value
-    ? ['入库单号', '单据类型', '日期', '供应商', '采购数量', '入库数量', '金额', '状态']
-    : ['采购单号', '单据类型', '申请日期', '门店', '供应商', '计划采购数量', '应付金额', '付款金额', '付款状态', '履约状态']
-  const lines = isInbound.value
-    ? rows.map(record => [
-        getRecordNo(record),
-        documentTypeFor(record).label,
-        recordDate(record),
-        record.supplierName,
-        inboundQuantityLabel(record, 'totalQuantity'),
-        inboundQuantityLabel(record, 'receivedQuantity'),
-        record.totalAmount,
-        getStatusLabel(record.status)
-      ])
-    : rows.map(record => [
-        getRecordNo(record),
-        documentTypeFor(record).label,
-        recordDate(record),
-        record.storeName,
-        record.supplierName,
-        plannedQuantityLabel(record),
-        record.estimatedAmount,
-        record.currentPayment,
-        purchasePaymentLabel(record),
-        getStatusLabel(record.status)
-      ])
-  const csv = [headers, ...lines].map(line => line.map(value => `"${String(value ?? '').replace(/"/g, '""')}"`).join(',')).join('\n')
-  const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8' })
-  const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `${isInbound.value ? '采购入库' : '采购订单'}.csv`; link.click(); URL.revokeObjectURL(link.href)
+  exportDialogVisible.value = true
+}
+
+function exportConfiguredRecords(settings) {
+  const valueFor = isInbound.value ? {
+    documentNo: record => getRecordNo(record),
+    type: record => documentTypeFor(record).label,
+    date: record => recordDate(record),
+    supplier: record => record.supplierName,
+    purchaseQuantity: record => inboundQuantityLabel(record, 'totalQuantity'),
+    inboundQuantity: record => inboundQuantityLabel(record, 'receivedQuantity'),
+    amount: record => record.totalAmount,
+    status: record => getStatusLabel(record.status)
+  } : {
+    documentNo: record => getRecordNo(record),
+    type: record => documentTypeFor(record).label,
+    date: record => recordDate(record),
+    store: record => record.storeName,
+    supplier: record => record.supplierName,
+    plannedQuantity: record => plannedQuantityLabel(record),
+    estimatedAmount: record => record.estimatedAmount,
+    currentPayment: record => record.currentPayment,
+    paymentStatus: record => purchasePaymentLabel(record),
+    status: record => getStatusLabel(record.status)
+  }
+  const columnMap = new Map(exportColumns.value.map(column => [column.key, column]))
+  const hidden = new Set(settings.hiddenKeys || [])
+  const columns = (settings.columnOrder || [])
+    .map(key => columnMap.get(key))
+    .filter(column => column && !hidden.has(column.key))
+  const data = [
+    columns.map(column => column.label),
+    ...filteredRecords.value.map(record => columns.map(column => valueFor[column.key](record)))
+  ]
+  const filename = isInbound.value ? '采购入库单' : '采购订单'
+  exportToExcel({
+    filename,
+    sheetName: filename,
+    data,
+    colWidths: columns.map(column => ({ wch: ['supplier', 'documentNo'].includes(column.key) ? 22 : 16 })),
+    rowHeights: data.map((_, index) => ({ hpt: index === 0 ? 26 : 22 })),
+    styles: { headerRow: 0, headerStyle: HEADER_STYLE, dataRowStart: 1, dataStyle: DATA_STYLE }
+  })
+  exportDialogVisible.value = false
 }
 
 function supplierNamesFor(record) {

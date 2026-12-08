@@ -1,5 +1,12 @@
 <template>
   <div class="payment-history-page">
+    <ExportSettingsDialog
+      v-model="exportDialogVisible"
+      :scope="paymentMode ? 'supplier-payments' : 'payment-history'"
+      :columns="exportColumns"
+      :title="`${historyLabel}导出字段设置`"
+      @export="exportConfiguredExcel"
+    />
     <nav v-if="paymentMode && canRefund" class="history-tabs" role="tablist" aria-label="付款历史视图">
       <button v-if="user.hasPerm('admin.route.finance.supplier_payments')" :class="{ active: !refundTab }" role="tab" :aria-selected="!refundTab" @click="setHistoryTab('')">付款历史</button>
       <button :class="{ active: refundTab }" role="tab" :aria-selected="refundTab" @click="setHistoryTab('refund')">退款入账</button>
@@ -451,8 +458,9 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ChevronLeft, ChevronRight, Image, ListChecks, Paperclip, RefreshCw, Save, Search, SquareCheck, X } from '@lucide/vue'
-import * as XLSX from 'xlsx'
+import XLSX from 'xlsx-js-style'
 import request from '@/api/request'
+import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
 import { useUserStore } from '@/stores/user'
 import { documentStatusLabels, operationKey } from '@/utils/supplierFinance'
 import SupplierDocumentDialog from '@/components/admin/purchase/SupplierDocumentDialog.vue'
@@ -468,6 +476,23 @@ const user = useUserStore()
 const paymentMode = computed(() => props.mode === 'payment')
 const documentLabel = computed(() => paymentMode.value ? '付款单' : '收款单')
 const historyLabel = computed(() => paymentMode.value ? '付款历史' : '收款历史')
+const exportDialogVisible = ref(false)
+const exportColumns = computed(() => [
+  { key: 'documentDate', label: '单据日期' },
+  { key: 'documentNo', label: '单据编号' },
+  { key: 'store', label: '门店' },
+  { key: 'party', label: paymentMode.value ? '供应商' : '客户' },
+  { key: 'partyCode', label: paymentMode.value ? '供应商编号' : '客户编号' },
+  { key: 'amount', label: paymentMode.value ? '付款金额' : '收款金额' },
+  ...(!paymentMode.value ? [{ key: 'discount', label: '优惠金额' }] : []),
+  { key: 'writeoff', label: paymentMode.value ? '抵扣应付' : '核销金额' },
+  { key: 'advance', label: paymentMode.value ? '新增预付款' : '本次预收' },
+  { key: 'creator', label: '制单人' },
+  { key: 'status', label: '审核状态' },
+  { key: 'method', label: paymentMode.value ? '付款方式' : '收款方式' },
+  { key: 'account', label: '结算账户' },
+  { key: 'remark', label: '备注' }
+])
 const canRefund = computed(() => paymentMode.value && user.hasPerm('admin.route.finance.supplier_refunds'))
 const refundTab = computed(() => paymentMode.value && route.query.tab === 'refund')
 const supplierOptions = ref({ stores: [], suppliers: [], bankAccounts: [], paymentRequireInvoice: false })
@@ -1162,28 +1187,38 @@ const exportExcel = () => {
     showNotice(`当前没有可导出的${paymentMode.value ? '付款' : '收款'}记录`, 'error')
     return
   }
-  const rows = filteredReceipts.value.map(item => ({
-    '单据日期': item.documentDate,
-    '单据编号': item.documentNo,
-    '门店': item.storeName,
-    [paymentMode.value ? '供应商' : '客户']: item.customerName,
-    [paymentMode.value ? '供应商编号' : '客户编号']: item.customerCode || item.customerId,
-    [paymentMode.value ? '付款金额' : '收款金额']: Number(item.paymentAmount) || 0,
-    ...(paymentMode.value ? {} : { '优惠金额': Number(item.discountAmount) || 0 }),
-    [paymentMode.value ? '抵扣应付' : '核销金额']: Number(item.writeoffAmount) || 0,
-    [paymentMode.value ? '新增预付款' : '本次预收']: Number(item.advanceAmount) || 0,
-    '制单人': item.creator,
-    '审核状态': statusLabel(item.status),
-    [paymentMode.value ? '付款方式' : '收款方式']: item.paymentMethod,
-    '结算账户': item.settlementAccount,
-    '备注': item.remark
+  exportDialogVisible.value = true
+}
+
+const exportConfiguredExcel = settings => {
+  const valueMap = {
+    documentDate: item => item.documentDate,
+    documentNo: item => item.documentNo,
+    store: item => item.storeName,
+    party: item => item.customerName,
+    partyCode: item => item.customerCode || item.customerId,
+    amount: item => Number(item.paymentAmount) || 0,
+    discount: item => Number(item.discountAmount) || 0,
+    writeoff: item => Number(item.writeoffAmount) || 0,
+    advance: item => Number(item.advanceAmount) || 0,
+    creator: item => item.creator,
+    status: item => statusLabel(item.status),
+    method: item => item.paymentMethod,
+    account: item => item.settlementAccount,
+    remark: item => item.remark
+  }
+  const columnMap = new Map(exportColumns.value.map(column => [column.key, column]))
+  const hidden = new Set(settings.hiddenKeys || [])
+  const columns = (settings.columnOrder || [])
+    .map(key => columnMap.get(key))
+    .filter(column => column && !hidden.has(column.key))
+  const rows = filteredReceipts.value.map(item => Object.fromEntries(
+    columns.map(column => [column.label, valueMap[column.key](item)])
+  ))
+  const sheet = XLSX.utils.json_to_sheet(rows, { header: columns.map(column => column.label) })
+  sheet['!cols'] = columns.map(column => ({
+    wch: column.key === 'remark' || column.key === 'account' ? 24 : column.key === 'documentNo' ? 20 : 14
   }))
-  const sheet = XLSX.utils.json_to_sheet(rows)
-  sheet['!cols'] = [
-    { wch: 12 }, { wch: 20 }, { wch: 14 }, { wch: 18 }, { wch: 12 },
-    { wch: 13 }, { wch: 13 }, { wch: 13 }, { wch: 13 }, { wch: 10 },
-    { wch: 10 }, { wch: 14 }, { wch: 20 }, { wch: 28 }
-  ]
   const workbook = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(workbook, sheet, historyLabel.value)
   const storeName = selectedStoreId.value === null
@@ -1191,6 +1226,7 @@ const exportExcel = () => {
     : activeStores.value.find(store => store.id === selectedStoreId.value)?.name || '门店'
   XLSX.writeFile(workbook, `${historyLabel.value}-${storeName}-${todayText()}.xlsx`)
   showNotice(`已导出 ${rows.length} 条${paymentMode.value ? '付款' : '收款'}记录`)
+  exportDialogVisible.value = false
 }
 async function performPaymentAction() {
   if (receiptConfirmationResolver) {

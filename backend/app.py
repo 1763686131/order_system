@@ -100,6 +100,7 @@ from routes.hr_qualifications import hr_qualifications_bp
 from routes.settings import settings_bp
 from routes.logistics_copy import logistics_copy_bp
 from routes.logistics_shipments import logistics_shipments_bp
+from routes.export_settings import export_settings_bp
 from routes.stock_inbounds import stock_inbounds_bp
 from routes.dashboard import dashboard_bp
 from routes.purchase_orders import purchase_orders_bp
@@ -138,6 +139,7 @@ app.register_blueprint(hr_qualifications_bp)
 app.register_blueprint(settings_bp)
 app.register_blueprint(logistics_copy_bp)
 app.register_blueprint(logistics_shipments_bp)
+app.register_blueprint(export_settings_bp)
 app.register_blueprint(stock_inbounds_bp)
 app.register_blueprint(dashboard_bp)
 app.register_blueprint(purchase_orders_bp)

@@ -1,5 +1,12 @@
 <template>
   <div class="party-list-page" @click="closeFilterMenu">
+    <ExportSettingsDialog
+      v-model="exportDialogVisible"
+      :scope="isSupplier ? 'suppliers' : 'customers'"
+      :columns="exportColumns"
+      title="导出字段设置"
+      @export="exportConfiguredRecords"
+    />
     <section class="search-panel" :aria-label="`${entityConfig.name}筛选`">
       <form class="search-grid" @submit.prevent="handleSearch">
         <label class="field-group">
@@ -616,6 +623,8 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import request from '@/api/request'
+import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
+import { DATA_STYLE, HEADER_STYLE, exportToExcel } from '@/utils/excelExport'
 import CustomModal from '@/components/CustomModal.vue'
 
 const props = defineProps({
@@ -654,6 +663,19 @@ const showDetailModal = ref(false)
 const showEditModal = ref(false)
 const isEditMode = ref(false)
 const selectedRecord = ref(null)
+const exportDialogVisible = ref(false)
+const exportColumns = computed(() => [
+  { key: 'code', label: `${entityConfig.value.name}编号` },
+  { key: 'name', label: `${entityConfig.value.name}名称` },
+  { key: 'store', label: '所属门店' },
+  { key: 'contactPerson', label: '联系人' },
+  { key: 'phone', label: '联系电话' },
+  { key: 'address', label: '联系地址' },
+  { key: 'primaryMoney', label: entityConfig.value.primaryMoneyLabel },
+  { key: 'secondaryMoney', label: entityConfig.value.secondaryMoneyLabel },
+  { key: 'status', label: '状态' },
+  { key: 'createdAt', label: '创建时间' }
+])
 
 const filters = reactive({
   keyword: '',
@@ -1025,39 +1047,42 @@ const handleSubmit = async () => {
   }
 }
 
-const csvEscape = value => `"${String(value ?? '').replace(/"/g, '""')}"`
-
 const handleExport = () => {
-  const header = [
-    `${entityConfig.value.name}编号`,
-    `${entityConfig.value.name}名称`,
-    '所属门店',
-    '联系人',
-    '联系电话',
-    entityConfig.value.primaryMoneyLabel,
-    entityConfig.value.secondaryMoneyLabel,
-    '状态',
-    '创建时间'
-  ]
-  const rows = filteredRecords.value.map(record => [
-    record.code,
-    record.name,
-    storeName(record.storeId),
-    record.contactPerson,
-    record.phone,
-    formatAmount(primaryMoney(record)),
-    formatAmount(secondaryMoney(record)),
-    statusLabel(record.status),
-    formatDate(record.createdAt)
-  ])
-  const csv = `\ufeff${[header, ...rows].map(row => row.map(csvEscape).join(',')).join('\n')}`
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `${entityConfig.value.name}列表.csv`
-  link.click()
-  URL.revokeObjectURL(url)
+  if (!filteredRecords.value.length) {
+    showAlert(`当前没有可导出的${entityConfig.value.name}记录`, 'warning')
+    return
+  }
+  exportDialogVisible.value = true
+}
+
+const exportConfiguredRecords = settings => {
+  const headerMap = new Map(exportColumns.value.map(column => [column.key, column.label]))
+  const valueFor = {
+    code: record => record.code,
+    name: record => record.name,
+    store: record => storeName(record.storeId),
+    contactPerson: record => record.contactPerson,
+    phone: record => record.phone,
+    address: record => record.address,
+    primaryMoney: record => formatAmount(primaryMoney(record)),
+    secondaryMoney: record => formatAmount(secondaryMoney(record)),
+    status: record => statusLabel(record.status),
+    createdAt: record => formatDate(record.createdAt)
+  }
+  const hidden = new Set(settings.hiddenKeys || [])
+  const keys = (settings.columnOrder || []).filter(key => headerMap.has(key) && !hidden.has(key))
+  const columns = keys.map(key => exportColumns.value.find(column => column.key === key))
+  const rows = filteredRecords.value.map(record => keys.map(key => valueFor[key](record)))
+  const data = [columns.map(column => column.label), ...rows]
+  exportToExcel({
+    filename: entityConfig.value.name + '列表',
+    sheetName: entityConfig.value.name,
+    data,
+    colWidths: columns.map(column => ({ wch: ['name', 'address'].includes(column.key) ? 24 : 16 })),
+    rowHeights: data.map((_, index) => ({ hpt: index === 0 ? 26 : 22 })),
+    styles: { headerRow: 0, headerStyle: HEADER_STYLE, dataRowStart: 1, dataStyle: DATA_STYLE }
+  })
+  exportDialogVisible.value = false
 }
 
 const closeFilterMenu = () => {}

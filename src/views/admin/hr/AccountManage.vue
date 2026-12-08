@@ -1,5 +1,13 @@
 <template>
   <div class="page-root employee-account-page">
+    <ExportSettingsDialog
+      v-model="exportDialogVisible"
+      scope="employees"
+      :columns="employeeExportColumns"
+      :title="'员工档案导出字段设置'"
+      :exporting="employeeExporting"
+      @export="exportConfiguredEmployees"
+    />
     <nav class="workspace-nav" aria-label="员工管理导航">
       <button
         class="workspace-tab"
@@ -938,6 +946,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import AvatarCropper from '@/components/admin/AvatarCropper.vue'
 import request from '@/api/request'
+import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
+import { DATA_STYLE, HEADER_STYLE, exportToExcel } from '@/utils/excelExport'
 import { useUserStore } from '@/stores/user'
 import {
   ADMIN_EMPLOYEE_PERMISSIONS,
@@ -955,6 +965,18 @@ const stores = ref([])
 const warehouses = ref([])
 
 const employees = ref([])
+const exportDialogVisible = ref(false)
+const employeeExporting = ref(false)
+const employeeExportColumns = Object.freeze([
+  ['name', '姓名'], ['employeeNo', '工号'], ['username', '登录账号'], ['department', '部门'],
+  ['position', '职位'], ['phone', '联系电话'], ['email', '邮箱'], ['employmentStatus', '在职状态'],
+  ['accountStatus', '账号状态'], ['hireDate', '入职日期'], ['gender', '性别'], ['nation', '民族'],
+  ['birthDate', '出生日期'], ['politicalStatus', '政治面貌'], ['maritalStatus', '婚姻状况'],
+  ['healthStatus', '身体状况'], ['nativePlace', '籍贯'], ['educationLevel', '文化水平'],
+  ['major', '专业'], ['graduationSchool', '毕业学校'], ['graduationDate', '毕业时间'],
+  ['workYears', '工作年限'], ['idCard', '身份证号'], ['currentAddress', '家庭住址'],
+  ['residentialAddress', '现住地址'], ['emergencyContact', '紧急联系人'], ['emergencyPhone', '紧急联系电话']
+].map(([key, label]) => ({ key, label })))
 
 const filters = ref({
   keyword: '',
@@ -1688,27 +1710,54 @@ function exportPreview() {
     showNotice('当前账号没有查看员工详情的权限')
     return
   }
+  exportDialogVisible.value = true
+}
+
+function exportConfiguredEmployees(settings) {
+  if (!canViewEmployeeDetail.value || employeeExporting.value) return
+  const hidden = new Set(settings.hiddenKeys || [])
+  const columns = (settings.columnOrder || [])
+    .map(key => employeeExportColumns.find(column => column.key === key))
+    .filter(column => column && !hidden.has(column.key))
+  if (!columns.length) {
+    showNotice('至少需要保留一个导出字段')
+    return
+  }
   const params = new URLSearchParams()
   if (filters.value.keyword) params.set('keyword', filters.value.keyword)
   if (filters.value.department) params.set('departmentId', filters.value.department)
   if (filters.value.employmentStatus) params.set('employmentStatus', filters.value.employmentStatus)
   if (filters.value.accountStatus) params.set('accountStatus', filters.value.accountStatus)
-  request({
-    url: `/admin/employees/export?${params.toString()}`,
-    method: 'GET',
-    responseType: 'blob'
-  }).then((blob) => {
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = '员工档案.csv'
-    document.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
-    URL.revokeObjectURL(url)
-    showNotice('员工档案已导出')
-  }).catch((error) => {
-    showNotice(error?.response?.data?.message || '员工档案导出失败')
+  params.set('fields', JSON.stringify(columns.map(column => column.key)))
+  employeeExporting.value = true
+  request.get('/admin/employees/export?' + params.toString()).then(response => {
+    const exportColumns = (response.fields || [])
+      .map(field => employeeExportColumns.find(column => column.key === field.key))
+      .filter(Boolean)
+    const data = [
+      exportColumns.map(column => column.label),
+      ...(response.employees || []).map(employee => exportColumns.map(column => employee[column.key] ?? ''))
+    ]
+    const today = new Date()
+    const date = [
+      today.getFullYear(),
+      String(today.getMonth() + 1).padStart(2, '0'),
+      String(today.getDate()).padStart(2, '0')
+    ].join('-')
+    exportToExcel({
+      filename: '员工档案-' + date,
+      sheetName: '员工档案',
+      data,
+      colWidths: exportColumns.map(column => ({ wch: ['currentAddress', 'residentialAddress', 'idCard'].includes(column.key) ? 24 : 16 })),
+      rowHeights: data.map((_, index) => ({ hpt: index === 0 ? 26 : 22 })),
+      styles: { headerRow: 0, headerStyle: HEADER_STYLE, dataRowStart: 1, dataStyle: DATA_STYLE }
+    })
+    showNotice('员工档案已导出，共 ' + (response.employees?.length || 0) + ' 人')
+    exportDialogVisible.value = false
+  }).catch(error => {
+    showNotice(error?.message || '员工档案导出失败')
+  }).finally(() => {
+    employeeExporting.value = false
   })
 }
 
