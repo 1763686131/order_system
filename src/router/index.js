@@ -219,6 +219,12 @@ const routes = [
         meta: { requiresAuth: true }
       },
       {
+        path: 'settings/export-templates',
+        name: 'admin-export-templates',
+        component: () => import('@/views/admin/system/ExportTemplates.vue'),
+        meta: { requiresAuth: true }
+      },
+      {
         path: 'finance/receivables',
         name: 'admin-finance-receivables',
         component: () => import('@/views/admin/finance/Receivables.vue'),

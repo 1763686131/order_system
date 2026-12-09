@@ -10,6 +10,8 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 from xml.etree import ElementTree as ET
 
+from utils.logistics_workbook_styles import LogisticsWorkbookStyles
+
 
 EXPORT_COLUMNS = (
     ("serial", "序号"),
@@ -38,12 +40,55 @@ TEMPLATE_PATH = (
 )
 TEMPLATE_COLUMN_KEYS = tuple(key for key, _ in EXPORT_COLUMNS if key != "orderDate")
 TEMPLATE_COLUMN_COUNT = len(TEMPLATE_COLUMN_KEYS)
+MERGED_ORDER_FIELDS = ("serial", "date", "orderDate", "customer", "goods", "quantity", "address")
+LAYOUT_REGIONS = ("title", "info", "header", "body")
+META_FIELDS = {"author": "left", "dateRange": "right", "count": "right"}
+FONT_NAMES = ("Microsoft YaHei", "SimSun", "SimHei", "Arial")
+PRINT_EDGES = ("top", "right", "bottom", "left")
+INVALID_XML_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+BUILTIN_TEMPLATE_NAME = "系统默认模板"
+DEFAULT_TITLE = "运费记录单"
+EXAMPLE_DATE_RANGE = "2026年12月7日-2026年12月8日"
+EXAMPLE_RECORDS = (
+    {
+        "date": "2026-12-07",
+        "shipped_date": "2026-12-08",
+        "order_client": "示例客户",
+        "receiver_address": "浙江省杭州市示例地址",
+        "order_goods": [
+            {"name": "树脂", "quantity": 1200},
+            {"name": "固化剂", "quantity": 300},
+        ],
+        "shipping_method": 3,
+        "tracking_number": "浙A·12345",
+        "freight_costs": [
+            {"type": "freight", "amount": 480},
+            {"type": "other", "note": "装卸费", "amount": 60},
+            {"type": "other", "note": "送货费", "amount": 120},
+        ],
+        "remark": "示例订单",
+    },
+    {
+        "_source_type": "shipment",
+        "created_at": "2026-12-07 15:30:00",
+        "shipped_date": "2026-12-08",
+        "sender_name": "示例发货人",
+        "receiver_address": "江苏省南京市示例地址",
+        "goods_description": "包装材料",
+        "shipping_method": 2,
+        "carrier_name": "示例快递",
+        "tracking_number": "EXAMPLE-0002",
+        "freight_costs": [{"type": "freight", "amount": 32}],
+        "receipt_img_url": "/example.jpg",
+    },
+)
 MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 NS = {
     "m": MAIN_NS,
     "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
     "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
     "x14ac": "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac",
+    "xr9": "http://schemas.microsoft.com/office/spreadsheetml/2016/revision9",
 }
 
 
@@ -76,21 +121,84 @@ def normalize_export_settings(value):
         hidden.remove(order[-1])
 
     address_length = settings.get("addressLength")
-    return {
+    normalized = {
         "columnOrder": order,
         "hiddenKeys": hidden,
         "goodsNameMode": settings.get("goodsNameMode")
         if settings.get("goodsNameMode") in ("all", "first") else "all",
         "addressLength": 6 if address_length in (6, "6") else "all",
     }
+    template_id = settings.get("templateId")
+    if type(template_id) is int and 0 < template_id < 2**63:
+        normalized["templateId"] = template_id
+    return normalized
 
 
-def settings_from_json(value):
+def _object(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _bounded_numbers(values, keys, minimum, maximum):
+    return {
+        key: value for key, value in _object(values).items()
+        if key in keys and type(value) in (int, float) and minimum <= value <= maximum
+    }
+
+
+def _label(value, limit):
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"[\t\n\r]", " ", INVALID_XML_TEXT.sub("", value)).strip()[:limit]
+
+
+def _style_options(value):
+    style = _object(value)
+    result = _bounded_numbers(style, ("size",), 8, 48)
+    for key, choices in (
+        ("font", FONT_NAMES), ("align", ("left", "center", "right")), ("border", ("thin", "none")),
+    ):
+        if style.get(key) in choices:
+            result[key] = style[key]
+    if type(style.get("bold")) is bool:
+        result["bold"] = style["bold"]
+    return result
+
+
+def normalize_template_layout(value):
+    """Accept only the editable parts of the logistics workbook layout."""
+    layout = _object(value)
+    settings = normalize_export_settings(layout)
+    metadata = _object(layout.get("metadata"))
+    styles = _object(layout.get("styles"))
+    return {
+        "name": _label(layout.get("name"), 60),
+        "title": _label(layout.get("title"), 100) or DEFAULT_TITLE,
+        "columnOrder": settings["columnOrder"],
+        "hiddenKeys": settings["hiddenKeys"],
+        "widths": _bounded_numbers(layout.get("widths"), settings["columnOrder"], 5, 100),
+        "heights": _bounded_numbers(layout.get("heights"), LAYOUT_REGIONS, 12, 120),
+        "styles": {key: _style_options(styles.get(key)) for key in LAYOUT_REGIONS},
+        "metadata": {
+            key: metadata[key] if metadata.get(key) in ("left", "right", "hidden") else position
+            for key, position in META_FIELDS.items()
+        },
+        "mergeTitle": layout.get("mergeTitle") is not False,
+        "mergeOrderCells": layout.get("mergeOrderCells") is not False,
+        "margins": _bounded_numbers(layout.get("margins"), PRINT_EDGES, 0, 55),
+    }
+
+
+def settings_from_json(value, templates):
     try:
-        parsed = json.loads(value)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        parsed = None
-    return normalize_export_settings(parsed)
+        parsed = _object(json.loads(value))
+    except (TypeError, ValueError):
+        parsed = {}
+    template_id = parsed.get("templateId")
+    template = next((entry for entry in templates if entry["id"] == template_id), None)
+    if template is None:
+        parsed.pop("templateId", None)
+        return normalize_export_settings(parsed)
+    return normalize_export_settings({**template, **parsed})
 
 
 def _text(value):
@@ -301,7 +409,7 @@ def _set_inline_text(cell, value):
     cell.set("t", "inlineStr")
     inline = ET.SubElement(cell, _tag("is"))
     text = ET.SubElement(inline, _tag("t"))
-    text.text = _text(value)
+    text.text = INVALID_XML_TEXT.sub("", _text(value))
 
 
 def _write_cell(row, row_index, column_index, key, value, styles):
@@ -337,7 +445,39 @@ def _read_column_templates(cols_node):
     return by_index, default
 
 
-def _replace_columns(sheet_root, ordered_keys, hidden_keys, primary_styles):
+def logistics_template_example():
+    with ZipFile(TEMPLATE_PATH) as workbook:
+        sheet = ET.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+    columns, default_column = _read_column_templates(sheet.find(_tag("cols")))
+    widths = {
+        key: float(columns.get(index, default_column).get("width"))
+        for index, key in enumerate(TEMPLATE_COLUMN_KEYS)
+    }
+    widths["orderDate"] = widths["date"]
+    sheet_rows = sheet.find(_tag("sheetData"))
+    heights = {key: float(sheet_rows[index].get("ht")) for index, key in enumerate(LAYOUT_REGIONS)}
+    margins = sheet.find(_tag("pageMargins"))
+    records = [
+        _record_rows(record, index, DEFAULT_EXPORT_SETTINGS)
+        for index, record in enumerate(EXAMPLE_RECORDS, 1)
+    ]
+    for group in records:
+        for line in group:
+            for key in ("date", "orderDate"):
+                if line[key] is not None:
+                    line[key] = (dt.date(1899, 12, 30) + dt.timedelta(days=int(line[key]))).isoformat()
+
+    return {
+        "widths": widths,
+        "heights": heights,
+        "margins": {edge: round(float(margins.get(edge)) * 25.4, 2) for edge in PRINT_EDGES},
+        "mergedFields": MERGED_ORDER_FIELDS,
+        "dateRange": EXAMPLE_DATE_RANGE,
+        "records": records,
+    }
+
+
+def _replace_columns(sheet_root, ordered_keys, hidden_keys, widths):
     cols_node = sheet_root.find(_tag("cols"))
     if cols_node is None:
         cols_node = ET.Element(_tag("cols"))
@@ -356,6 +496,9 @@ def _replace_columns(sheet_root, ordered_keys, hidden_keys, primary_styles):
         column = copy.deepcopy(template) if template is not None else ET.Element(_tag("col"))
         column.set("min", str(target_index))
         column.set("max", str(target_index))
+        if key in widths:
+            column.set("width", str(widths[key]))
+            column.set("customWidth", "1")
         if key in hidden_keys:
             column.set("hidden", "1")
         else:
@@ -369,7 +512,7 @@ def _replace_columns(sheet_root, ordered_keys, hidden_keys, primary_styles):
         cols_node.append(trailing)
 
 
-def _replace_body_merges(sheet_root, groups, ordered_keys):
+def _replace_body_merges(sheet_root, groups, ordered_keys, enabled):
     merges = sheet_root.find(_tag("mergeCells"))
     if merges is None:
         merges = ET.Element(_tag("mergeCells"))
@@ -384,78 +527,108 @@ def _replace_body_merges(sheet_root, groups, ordered_keys):
 
     positions = {key: index for index, key in enumerate(ordered_keys)}
     for first_row, last_row in groups:
-        if first_row == last_row:
+        if not enabled or first_row == last_row:
             continue
-        for key in ("serial", "date", "orderDate", "customer", "goods", "quantity", "address"):
+        for key in MERGED_ORDER_FIELDS:
             column = _column_name(positions[key] + 1)
             ET.SubElement(merges, _tag("mergeCell"), {
                 "ref": f"{column}{first_row}:{column}{last_row}"
             })
-    merges.set("count", str(len(merges)))
+    if len(merges):
+        merges.set("count", str(len(merges)))
+    else:
+        sheet_root.remove(merges)
 
 
-def _set_header_rows(sheet_root, author, date_range, ordered_keys):
+def _merge_row_cells(merges, first, last, row_number):
+    if first < last:
+        ET.SubElement(merges, _tag("mergeCell"), {
+            "ref": f"{_column_name(first)}{row_number}:{_column_name(last)}{row_number}",
+        })
+
+
+def _set_metadata_row(row, merges, visible, values, positions, column_count):
+    groups = [
+        [text for key, text in values.items() if positions[key] == side]
+        for side in ("left", "right")
+    ]
+    narrow = len(visible) < 4
+    if not narrow and all(groups):
+        split = visible[len(visible) // 2]
+        slots = [(visible[0], split - 1, groups[0]), (split, visible[-1], groups[1])]
+    else:
+        slots = [(visible[0], visible[-1], groups[0] + groups[1])]
+    for child in list(row):
+        row.remove(child)
+    cells = {
+        index: ET.SubElement(row, _tag("c"), {"r": f"{_column_name(index)}2", "s": "3"})
+        for index in range(1, column_count + 1)
+    }
+    for first, last, parts in slots:
+        if parts:
+            _set_inline_text(cells[first], ("\n" if narrow else "    ").join(parts))
+            _merge_row_cells(merges, first, last, 2)
+    if narrow:
+        row.set("ht", str(22 + 17 * sum(map(len, groups))))
+
+
+def _set_header_rows(sheet_root, author, date_range, count, ordered_keys, hidden_keys, layout):
     sheet_data = sheet_root.find(_tag("sheetData"))
     rows = {int(row.get("r", "0")): row for row in sheet_data.findall(_tag("row"))}
-    title_row = rows.get(1)
-    title = next((
-        cell for cell in title_row.findall(_tag("c"))
-        if cell.get("r") == "A1"
-    ), None) if title_row is not None else None
-    if title is not None:
-        _set_inline_text(title, "运费记录单")
-
-    header = rows.get(3)
-    if header is None:
-        header = ET.Element(_tag("row"), {"r": "3", "ht": "31.25", "customHeight": "1"})
-        sheet_data.append(header)
-
+    visible = [index for index, key in enumerate(ordered_keys, 1) if key not in hidden_keys]
+    last = len(ordered_keys)
     merges = sheet_root.find(_tag("mergeCells"))
-    if merges is not None:
-        last_column = _column_name(len(ordered_keys))
-        for merged_cell in merges.findall(_tag("mergeCell")):
-            reference = merged_cell.get("ref", "")
-            if reference.startswith("A1:") and reference.endswith("1"):
-                merged_cell.set("ref", f"A1:{last_column}1")
-            elif reference.startswith("G2:") and reference.endswith("2"):
-                merged_cell.set("ref", f"G2:{last_column}2")
+    for cell in list(merges):
+        if cell.get("ref", "") in ("A1:I1", "G2:I2"):
+            merges.remove(cell)
 
-    header_cells = {
-        _column_number(re.match(r"([A-Z]+)", cell.get("r", "")).group(1)): cell
-        for cell in header.findall(_tag("c"))
-        if re.match(r"([A-Z]+)", cell.get("r", ""))
+    for child in list(rows[1]):
+        rows[1].remove(child)
+    for index in range(1, last + 1):
+        cell = ET.SubElement(rows[1], _tag("c"), {"r": f"{_column_name(index)}1", "s": "2"})
+        if index == visible[0]:
+            _set_inline_text(cell, layout.get("title", DEFAULT_TITLE))
+    if layout.get("mergeTitle", True):
+        end = visible[-1] if layout or visible[0] != 1 else last
+        _merge_row_cells(merges, visible[0], end, 1)
+
+    values = {
+        "author": f"制单人：  {_text(author)}",
+        "dateRange": f"日期：{date_range}",
+        "count": f"共 {count} 单",
     }
+    if not layout and 2 in visible and 7 in visible and sum(index >= 7 for index in visible) >= 3:
+        for cell in rows[2].findall(_tag("c")):
+            if cell.get("r") == "B2":
+                _set_inline_text(cell, values["author"])
+            elif cell.get("r") == "G2":
+                _set_inline_text(cell, f"{values['dateRange']}    {values['count']}")
+        _merge_row_cells(merges, 7, last, 2)
+    else:
+        _set_metadata_row(rows[2], merges, visible, values, layout.get("metadata", META_FIELDS), last)
+
+    for child in list(rows[3]):
+        rows[3].remove(child)
     labels = dict(EXPORT_COLUMNS)
-    for index, key in enumerate(ordered_keys, start=1):
-        cell = header_cells.get(index)
-        if cell is None:
-            cell = ET.SubElement(header, _tag("c"), {
-                "r": f"{_column_name(index)}3", "s": "5"
-            })
+    for index, key in enumerate(ordered_keys, 1):
+        cell = ET.SubElement(rows[3], _tag("c"), {"r": f"{_column_name(index)}3", "s": "5"})
         _set_inline_text(cell, labels[key])
-
-    for address, text in (
-        ("B2", f"制单人：  {_text(author)}"),
-        ("G2", f"日期：{date_range}"),
-    ):
-        match = re.match(r"([A-Z]+)(\d+)", address)
-        target_row = rows.get(int(match.group(2)))
-        if target_row is None:
-            continue
-        cell = next((
-            child for child in target_row.findall(_tag("c"))
-            if child.get("r") == address
-        ), None)
-        if cell is not None:
-            _set_inline_text(cell, text)
+    for number, region in enumerate(LAYOUT_REGIONS[:3], 1):
+        row = rows[number]
+        row.set("spans", f"1:{last}")
+        if region in layout.get("heights", {}):
+            row.set("ht", str(layout["heights"][region]))
+            row.set("customHeight", "1")
+    return rows
 
 
-def build_logistics_workbook(records, settings=None, author="", date_range=""):
+def build_logistics_workbook(records, settings=None, author="", date_range="", layout=None):
     """Fill the original styled sheet while retaining its page and print settings."""
     if not TEMPLATE_PATH.is_file():
         raise FileNotFoundError("logistics export template is missing")
 
-    config = normalize_export_settings(settings)
+    layout = normalize_template_layout(layout) if layout is not None else {}
+    config = normalize_export_settings({**layout, **_object(settings)})
     ordered_keys = config["columnOrder"]
     hidden_keys = set(config["hiddenKeys"])
     record_rows = [
@@ -471,6 +644,7 @@ def build_logistics_workbook(records, settings=None, author="", date_range=""):
         comment = template.comment
 
     sheet_path = "xl/worksheets/sheet1.xml"
+    styles_path = "xl/styles.xml"
     sheet_root = ET.fromstring(package[sheet_path][1])
     _register_sheet_namespaces()
     sheet_data = sheet_root.find(_tag("sheetData"))
@@ -484,8 +658,30 @@ def build_logistics_workbook(records, settings=None, author="", date_range=""):
         primary_styles["orderDate"] = primary_styles["date"]
     if "date" in continuation_styles:
         continuation_styles["orderDate"] = continuation_styles["date"]
-    _replace_columns(sheet_root, ordered_keys, hidden_keys, primary_styles)
-    _set_header_rows(sheet_root, author, date_range, ordered_keys)
+    _replace_columns(sheet_root, ordered_keys, hidden_keys, layout.get("widths", {}))
+    header_rows = _set_header_rows(sheet_root, author, date_range, len(record_rows), ordered_keys, hidden_keys, layout)
+    body_height = str(layout.get("heights", {}).get("body", 33))
+
+    styles = layout.get("styles", {})
+    if any(styles.values()):
+        style_root = ET.fromstring(package[styles_path][1])
+        editor = LogisticsWorkbookStyles(style_root)
+        for number, region in enumerate(LAYOUT_REGIONS[:3], 1):
+            for cell in header_rows[number].findall(_tag("c")):
+                cell.set("s", editor.cell_style(cell.get("s", "0"), styles[region]))
+        for style_ids in (primary_styles, continuation_styles):
+            for key, style_id in style_ids.items():
+                style_ids[key] = editor.cell_style(style_id, styles["body"])
+        package[styles_path] = (package[styles_path][0], ET.tostring(
+            style_root, encoding="utf-8", xml_declaration=True
+        ))
+
+    page_margins = sheet_root.find(_tag("pageMargins"))
+    for edge, millimetres in layout.get("margins", {}).items():
+        page_margins.set(edge, f"{millimetres / 25.4:.10f}")
+    for edge, margin in (("header", "top"), ("footer", "bottom")):
+        if float(page_margins.get(edge)) > float(page_margins.get(margin)):
+            page_margins.set(edge, page_margins.get(margin))
 
     for row in list(sheet_data):
         if int(row.get("r", "0")) >= 4:
@@ -498,7 +694,7 @@ def build_logistics_workbook(records, settings=None, author="", date_range=""):
         for line_index, values in enumerate(rows):
             styles = primary_styles if line_index == 0 else continuation_styles
             row = ET.SubElement(sheet_data, _tag("row"), {
-                "r": str(row_index), "ht": "33", "customHeight": "1", "spans": f"1:{len(ordered_keys)}"
+                "r": str(row_index), "ht": body_height, "customHeight": "1", "spans": f"1:{len(ordered_keys)}"
             })
             for column_index, key in enumerate(ordered_keys):
                 value = None if key in hidden_keys else values.get(key)
@@ -508,13 +704,13 @@ def build_logistics_workbook(records, settings=None, author="", date_range=""):
 
     while row_index < 4 + target_body_count:
         row = ET.SubElement(sheet_data, _tag("row"), {
-            "r": str(row_index), "ht": "33", "customHeight": "1", "spans": f"1:{len(ordered_keys)}"
+            "r": str(row_index), "ht": body_height, "customHeight": "1", "spans": f"1:{len(ordered_keys)}"
         })
         for column_index, key in enumerate(ordered_keys):
             _write_cell(row, row_index, column_index, key, None, primary_styles)
         row_index += 1
 
-    _replace_body_merges(sheet_root, groups, ordered_keys)
+    _replace_body_merges(sheet_root, groups, ordered_keys, layout.get("mergeOrderCells", True))
     dimension = sheet_root.find(_tag("dimension"))
     last_row = max(27, row_index - 1)
     if dimension is not None:

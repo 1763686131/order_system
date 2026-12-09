@@ -7,6 +7,16 @@
     :title="title"
     @update:visible="handleDialogVisibility"
   >
+    <template v-if="$slots['template-selector']" #before-list>
+      <slot
+        name="template-selector"
+        :template-id="draftSettings.templateId"
+        :templates="availableTemplates"
+        :disabled="isBusy"
+        :select-template="selectTemplate"
+      />
+    </template>
+
     <template #after-list>
       <p v-if="errorMessage" class="export-settings-error" role="alert">{{ errorMessage }}</p>
       <slot name="options" :settings="draftSettings" />
@@ -68,6 +78,7 @@ const loadingSettings = ref(false)
 const saving = ref(false)
 const errorMessage = ref('')
 const draftSettings = ref({ columnOrder: [], hiddenKeys: [] })
+const availableTemplates = ref([])
 let loadToken = 0
 
 const endpoint = computed(() => props.settingsUrl || `/export-settings/${props.scope}`)
@@ -100,10 +111,14 @@ const open = async () => {
   const token = ++loadToken
   loadingSettings.value = true
   errorMessage.value = ''
+  availableTemplates.value = []
   draftSettings.value = normalizeSettings(props.defaultSettings)
   try {
     const response = await request.get(endpoint.value)
-    if (token === loadToken) draftSettings.value = normalizeSettings(response?.settings)
+    if (token === loadToken) {
+      availableTemplates.value = Array.isArray(response?.templates) ? response.templates : []
+      draftSettings.value = normalizeSettings(response?.settings)
+    }
   } catch (error) {
     if (token === loadToken) {
       errorMessage.value = error?.response?.data?.error || error?.response?.data?.message || '读取导出设置失败，当前使用默认设置'
@@ -114,6 +129,18 @@ const open = async () => {
       dialogVisible.value = true
     }
   }
+}
+
+const selectTemplate = templateId => {
+  if (isBusy.value) return
+  const template = availableTemplates.value.find(entry => entry.id === Number(templateId))
+  const columns = template || props.defaultSettings
+  draftSettings.value = normalizeSettings({
+    ...draftSettings.value,
+    templateId: template?.id ?? null,
+    columnOrder: columns.columnOrder,
+    hiddenKeys: columns.hiddenKeys
+  })
 }
 
 const saveSettings = async (columns, hiddenKeys) => {

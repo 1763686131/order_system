@@ -70,9 +70,26 @@
       :columns="logisticsExportColumns"
       :default-settings="DEFAULT_LOGISTICS_EXPORT_SETTINGS"
       :exporting="logisticsExportBusy"
-      title="物流导出字段设置"
+      title="物流导出设置"
       @export="exportConfiguredLogisticsOrders"
     >
+      <template #template-selector="{ templateId, templates, disabled, selectTemplate }">
+        <div class="logistics-export-template">
+          <label for="logistics-export-template">Excel 模板</label>
+          <select
+            id="logistics-export-template"
+            :value="templateId ?? ''"
+            :disabled="disabled"
+            @change="selectTemplate($event.target.value)"
+          >
+            <option value="">系统默认模板</option>
+            <option v-for="template in templates" :key="template.id" :value="template.id">
+              {{ template.name }} · V{{ template.version }}
+            </option>
+          </select>
+          <small v-if="templates.length">切换模板会载入该模板的字段顺序和显示设置</small>
+        </div>
+      </template>
       <template #options="{ settings }">
         <div class="logistics-export-options">
           <fieldset class="logistics-export-option">
@@ -4547,6 +4564,37 @@ defineExpose({
   font-weight: 600;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.logistics-export-template {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 10px;
+  padding: 12px 18px 0;
+  color: #41546c;
+  font-size: 12px;
+}
+
+.logistics-export-template label {
+  font-weight: 600;
+}
+
+.logistics-export-template select {
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid #d8e2ed;
+  border-radius: 5px;
+  background: #fff;
+  color: #25374d;
+  font: inherit;
+}
+
+.logistics-export-template small {
+  grid-column: 2;
+  color: #62738a;
+  font-size: 11px;
 }
 
 .logistics-export-options {

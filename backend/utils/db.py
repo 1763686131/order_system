@@ -30,6 +30,8 @@ _logistics_copy_schema_lock = Lock()
 _logistics_copy_schema_ready = False
 _logistics_export_schema_lock = Lock()
 _logistics_export_schema_ready = False
+_export_templates_schema_lock = Lock()
+_export_templates_schema_ready = False
 _user_export_settings_schema_lock = Lock()
 _user_export_settings_schema_ready = False
 _logistics_shipments_schema_lock = Lock()
@@ -1407,6 +1409,32 @@ def _ensure_logistics_export_schema(conn):
         )
         conn.commit()
         _logistics_export_schema_ready = True
+
+
+def _ensure_export_templates_schema(conn):
+    global _export_templates_schema_ready
+    if _export_templates_schema_ready:
+        return
+
+    with _export_templates_schema_lock:
+        if _export_templates_schema_ready:
+            return
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS export_templates (
+                id INTEGER PRIMARY KEY,
+                scope TEXT NOT NULL,
+                draft_json TEXT NOT NULL,
+                published_json TEXT,
+                revision INTEGER NOT NULL DEFAULT 1,
+                version INTEGER NOT NULL DEFAULT 0,
+                updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.commit()
+        _export_templates_schema_ready = True
 
 
 def _ensure_user_export_settings_schema(conn):
@@ -3039,6 +3067,7 @@ def get_db():
         _ensure_system_settings_schema(conn)
         _ensure_logistics_copy_schema(conn)
         _ensure_logistics_export_schema(conn)
+        _ensure_export_templates_schema(conn)
         _ensure_user_export_settings_schema(conn)
         _ensure_logistics_shipments_schema(conn)
         _ensure_document_numbers_schema(conn)

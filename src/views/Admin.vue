@@ -996,6 +996,11 @@ const allMenuItems = [
         permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.SYSTEM.PRINT_TEMPLATE
       },
       {
+        label: 'Excel 导出模板',
+        path: '/admin/settings/export-templates',
+        permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.SYSTEM.SETTINGS
+      },
+      {
         label: '操作日志',
         path: '/admin/system/operation-logs',
         permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.SYSTEM.OPERATION_LOGS

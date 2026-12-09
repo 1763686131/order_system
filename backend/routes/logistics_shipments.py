@@ -12,10 +12,10 @@ from utils.document_numbers import (
     DocumentNumberError, business_now, claim_document_number, entered_number,
     next_document_number, numbering_date,
 )
+from utils.export_templates import published_template, published_template_choices
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS, ADMIN_SALES_ORDER_PERMISSIONS
 from utils.receipt_images import remove_receipt_image, replace_receipt_image
 from utils.logistics_export import (
-    DEFAULT_EXPORT_SETTINGS,
     build_logistics_workbook,
     normalize_export_settings,
     settings_from_json,
@@ -27,6 +27,7 @@ logistics_shipments_bp = Blueprint(
 )
 _PAGE_PERMISSION = ADMIN_ROUTE_BRANCH_PERMISSIONS["sales"]["logistics"]
 _WRITE_PERMISSION = "touch.shipment.audit"
+_EXPORT_SCOPE = "logistics"
 
 
 def _error(message, status):
@@ -161,8 +162,9 @@ def get_logistics_export_settings():
             "SELECT settings_json FROM logistics_export_settings WHERE user_id = ?",
             (user["id"],),
         ).fetchone()
-    settings = settings_from_json(row["settings_json"]) if row else dict(DEFAULT_EXPORT_SETTINGS)
-    return jsonify({"settings": settings})
+        templates = published_template_choices(conn, _EXPORT_SCOPE)
+    settings = settings_from_json(row["settings_json"] if row else None, templates)
+    return jsonify({"settings": settings, "templates": templates})
 
 
 @logistics_shipments_bp.route("/export-settings", methods=["PUT"])
@@ -175,6 +177,17 @@ def save_logistics_export_settings():
     settings = normalize_export_settings(data["settings"])
     user = get_current_user()
     with get_db() as conn:
+        saved_settings = dict(settings)
+        if "templateId" in settings:
+            layout = published_template(conn, _EXPORT_SCOPE, settings["templateId"])
+            if layout is None:
+                return _error("该导出模板尚未发布或已不存在", 404)
+            settings = normalize_export_settings({**layout, **data["settings"]})
+            saved_settings = dict(settings)
+            if settings["columnOrder"] == layout["columnOrder"]:
+                saved_settings.pop("columnOrder")
+            if set(settings["hiddenKeys"]) == set(layout["hiddenKeys"]):
+                saved_settings.pop("hiddenKeys")
         conn.execute(
             """
             INSERT INTO logistics_export_settings (user_id, settings_json, updated_at)
@@ -183,7 +196,7 @@ def save_logistics_export_settings():
                 settings_json = excluded.settings_json,
                 updated_at = excluded.updated_at
             """,
-            (user["id"], json.dumps(settings, ensure_ascii=False, separators=(",", ":"))),
+            (user["id"], json.dumps(saved_settings, ensure_ascii=False, separators=(",", ":"))),
         )
     return jsonify({"settings": settings})
 
@@ -220,9 +233,15 @@ def export_logistics_records():
         return _error("导出记录编号无效", 400)
 
     user = get_current_user()
-    settings = normalize_export_settings(data.get("settings"))
+    requested_settings = data.get("settings")
+    settings = normalize_export_settings(requested_settings)
     records_by_ref = {}
+    layout = None
     with get_db() as conn:
+        if "templateId" in settings:
+            layout = published_template(conn, _EXPORT_SCOPE, settings["templateId"])
+            if layout is None:
+                return _error("该导出模板尚未发布或已不存在", 404)
         if order_ids:
             placeholders = ",".join("?" for _ in order_ids)
             for row in conn.execute(
@@ -254,7 +273,7 @@ def export_logistics_records():
     author = str(user.get("displayName") or user.get("name") or user.get("username") or "")
     date_range = str(data.get("dateRange") or "")[:80]
     try:
-        workbook = build_logistics_workbook(records, settings, author, date_range)
+        workbook = build_logistics_workbook(records, requested_settings, author, date_range, layout=layout)
     except (FileNotFoundError, OSError, ValueError):
         current_app.logger.exception("Failed to build logistics workbook")
         return _error("生成物流导出文件失败", 500)

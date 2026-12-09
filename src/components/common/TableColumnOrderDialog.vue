@@ -15,6 +15,8 @@
           </button>
         </header>
 
+        <slot name="before-list" />
+
         <ol ref="list" class="column-order-list" aria-label="表格列顺序">
           <li
             v-for="(column, index) in draftColumns"
@@ -230,9 +232,11 @@ const loadDraft = () => {
 }
 
 const trapFocus = event => {
-  const buttons = Array.from(dialog.value?.querySelectorAll('button:not(:disabled)') || [])
-  const first = buttons[0]
-  const last = buttons.at(-1)
+  const focusable = Array.from(dialog.value?.querySelectorAll(
+    'button:not(:disabled), a[href], select:not(:disabled), input:not(:disabled), textarea:not(:disabled)'
+  ) || []).filter(element => element.tabIndex >= 0 && element.getClientRects().length)
+  const first = focusable[0]
+  const last = focusable.at(-1)
   if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog.value)) {
     event.preventDefault()
     last?.focus()

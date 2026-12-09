@@ -14,6 +14,7 @@ from flask import Flask, g
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from routes.logistics_shipments import logistics_shipments_bp
+from utils import db
 from utils.logistics_export import (
     DEFAULT_EXPORT_SETTINGS,
     EXPORT_COLUMNS,
@@ -93,21 +94,24 @@ class LogisticsExportTests(unittest.TestCase):
             self.assertEqual(_cell_text(cells["A1"]), "运费记录单")
             self.assertEqual(_cell_text(cells["B2"]), "制单人：  Sample author")
             self.assertEqual(
-                _cell_text(cells["G2"]), "日期：2026年12月7日-2026年12月8日"
+                _cell_text(cells["G2"]), "日期：2026年12月7日-2026年12月8日    共 1 单"
             )
-            self.assertEqual(_cell_text(cells["C3"]), "客户名称")
-            self.assertEqual(_cell_text(cells["D3"]), "物品名称")
-            self.assertEqual(_cell_text(cells["E4"]), "1500")
-            self.assertEqual(_cell_text(cells["F4"]), "Zhejia")
-            self.assertEqual(_cell_text(cells["D4"]), "Resin、Hardener")
-            self.assertEqual(_cell_text(cells["I4"]), "780")
-            self.assertEqual(_cell_text(cells["H5"]), "装卸费")
-            self.assertEqual(_cell_text(cells["I5"]), "100")
-            self.assertEqual(_cell_text(cells["G5"]), "")
-            self.assertEqual(_cell_text(cells["H4"]), "浙ABC123")
-            self.assertEqual(_cell_text(cells["G4"]), "专车")
-            self.assertEqual(_cell_text(cells["K4"]), "")
-            self.assertEqual(columns[10].get("hidden"), "1")
+            self.assertEqual(_cell_text(cells["C3"]), "订单日期")
+            self.assertEqual(_cell_text(cells["D3"]), "客户名称")
+            self.assertEqual(_cell_text(cells["E3"]), "物品名称")
+            self.assertEqual(_cell_text(cells["F4"]), "1500")
+            self.assertEqual(_cell_text(cells["G4"]), "Zhejia")
+            self.assertEqual(_cell_text(cells["E4"]), "Resin、Hardener")
+            self.assertEqual(_cell_text(cells["J4"]), "780")
+            self.assertEqual(_cell_text(cells["I5"]), "装卸费")
+            self.assertEqual(_cell_text(cells["J5"]), "100")
+            self.assertEqual(_cell_text(cells["H5"]), "")
+            self.assertEqual(_cell_text(cells["I4"]), "浙ABC123")
+            self.assertEqual(_cell_text(cells["H4"]), "专车")
+            self.assertEqual(_cell_text(cells["L4"]), "")
+            self.assertEqual(columns[11].get("hidden"), "1")
+            self.assertEqual(columns[1].get("width"), columns[2].get("width"))
+            self.assertEqual(cells["B4"].get("s"), cells["C4"].get("s"))
             self.assertEqual(
                 ET.tostring(sheet.find("m:pageMargins", NS)),
                 ET.tostring(original.find("m:pageMargins", NS)),
@@ -127,6 +131,8 @@ class LogisticsExportSettingsApiTests(unittest.TestCase):
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
         self.addCleanup(self.conn.close)
+        with patch.object(db, "_export_templates_schema_ready", False):
+            db._ensure_export_templates_schema(self.conn)
         self.conn.executescript("""
             CREATE TABLE logistics_export_settings (
                 user_id INTEGER PRIMARY KEY, settings_json TEXT NOT NULL, updated_at TEXT
@@ -222,8 +228,8 @@ class LogisticsExportSettingsApiTests(unittest.TestCase):
                 for cell in sheet.findall(".//m:sheetData/m:row/m:c", NS)
             }
             self.assertEqual(_cell_text(cells["A4"]), "1")
-            self.assertEqual(_cell_text(cells["C4"]), "Sample customer")
-            self.assertEqual(_cell_text(cells["D4"]), "Resin")
+            self.assertEqual(_cell_text(cells["D4"]), "Sample customer")
+            self.assertEqual(_cell_text(cells["E4"]), "Resin")
 
 
 if __name__ == "__main__":

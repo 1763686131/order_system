@@ -651,13 +651,27 @@ Windows EXE 的环境配置和双击打包步骤见 [Windows 单文件演示版]
 
 配置保存在 SQLite 的 `user_export_settings` 表中，以 `(user_id, scope)` 隔离，登录同一账号后可在其它设备继续使用。客户与供应商、付款与收款历史、应收与应付分别使用独立业务范围；接口仅接受当前范围允许的字段，并校验对应页面权限。
 
-销售订单、客户/供应商、采购入库申请、采购订单、付款历史、收款历史、应收欠款、应付欠款及员工管理已接入公共设置弹窗。物流订单继续使用既有物流导出设置接口和 `logistics_export_settings` 数据表，并通过公共弹窗展示物流专用的货物名称和地址截取选项；模板化运费记录单的表格结构与样式由物流导出逻辑负责。
+销售订单、客户/供应商、采购入库申请、采购订单、付款历史、收款历史、应收欠款、应付欠款及员工管理已接入公共设置弹窗。物流列表额外提供货物名称范围、地址截取和 Excel 模板选项。
 
 | 接口 | 用途 |
 | --- | --- |
 | `GET /api/export-settings/{scope}` | 读取当前账号在指定业务范围内的列配置 |
 | `PUT /api/export-settings/{scope}` | 保存列顺序和隐藏字段，服务端按范围白名单校验 |
-| `GET/PUT /api/logistics-shipments/export-settings` | 读取/保存物流订单专用导出配置 |
+| `GET/PUT /api/logistics-shipments/export-settings` | 读取已发布模板及当前账号配置，或保存模板选择与字段偏好 |
+
+### 物流 Excel 模板
+
+有系统设置权限的账号可进入「设置 → Excel 导出模板」，从系统模板新建或复制已有模板。可修改标题、制单人/日期范围/单据总数的位置与显隐、导出字段顺序、列宽、行高、字体、边框、对齐、合并规则及打印页边距。页面会用示例数据更新预览，也可下载 `.xlsx` 核对 Excel 打印样式。草稿保存到 `export_templates` 表，发布后才会更新用户可选的版本。
+
+在「销售 → 物流列表 → 导出 Excel」选择系统默认模板或已发布模板。选择模板会载入其默认字段顺序与显隐，账号可以继续调整。点「保存设置」后，模板选择以及个人调整会随账号跨设备同步。运费记录单默认在日期旁显示「共 N 单」，按实际导出的单据去重计数，附加费明细和预留空行不计入。
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET/POST /api/export-templates/logistics` | 列出模板草稿与预览样例，或新建模板草稿 |
+| `PUT /api/export-templates/logistics/{id}` | 保存草稿修改 |
+| `POST /api/export-templates/logistics/{id}/publish` | 发布当前草稿版本 |
+| `POST /api/export-templates/logistics/preview` | 用示例单据生成预览工作簿 |
+| `POST /api/logistics-shipments/export` | 用选定的已发布模板导出可访问的物流单据 |
 
 ## 权限与数据范围
 
