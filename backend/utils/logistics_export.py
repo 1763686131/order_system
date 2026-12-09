@@ -13,7 +13,8 @@ from xml.etree import ElementTree as ET
 
 EXPORT_COLUMNS = (
     ("serial", "序号"),
-    ("date", "日期"),
+    ("date", "发货日期"),
+    ("orderDate", "订单日期"),
     ("customer", "客户名称"),
     ("goods", "物品名称"),
     ("quantity", "数量（kg）"),
@@ -35,6 +36,8 @@ TEMPLATE_PATH = (
     / "assets"
     / "logistics-freight-record-template.xlsx"
 )
+TEMPLATE_COLUMN_KEYS = tuple(key for key, _ in EXPORT_COLUMNS if key != "orderDate")
+TEMPLATE_COLUMN_COUNT = len(TEMPLATE_COLUMN_KEYS)
 MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 NS = {
     "m": MAIN_NS,
@@ -238,6 +241,10 @@ def _record_rows(record, serial, settings):
             record.get("shipped_date")
             or (record.get("created_at") if is_shipment else record.get("completed_date") or record.get("date"))
         ),
+        "orderDate": _excel_date(
+            record.get("order_date")
+            or (record.get("created_at") if is_shipment else record.get("date"))
+        ),
         "customer": _text(record.get("sender_name" if is_shipment else "order_client")),
         "goods": _goods_names(record, settings["goodsNameMode"]),
         "quantity": _quantity(record),
@@ -306,7 +313,7 @@ def _write_cell(row, row_index, column_index, key, value, styles):
     if value is None or value == "":
         return
 
-    if key in ("serial", "date", "quantity", "price"):
+    if key in ("serial", "date", "orderDate", "quantity", "price"):
         number = _decimal(value)
         if number is None:
             return
@@ -323,9 +330,9 @@ def _read_column_templates(cols_node):
     for column in cols_node.findall(_tag("col")):
         low = int(column.get("min", "1"))
         high = int(column.get("max", low))
-        if low <= 11 <= high:
+        if low <= TEMPLATE_COLUMN_COUNT <= high:
             default = column
-        for index in range(low, min(high, 11) + 1):
+        for index in range(low, min(high, TEMPLATE_COLUMN_COUNT) + 1):
             by_index[index - 1] = column
     return by_index, default
 
@@ -341,9 +348,10 @@ def _replace_columns(sheet_root, ordered_keys, hidden_keys, primary_styles):
     for child in list(cols_node):
         cols_node.remove(child)
 
-    original_indexes = {key: index for index, (key, _) in enumerate(EXPORT_COLUMNS)}
+    original_indexes = {key: index for index, key in enumerate(TEMPLATE_COLUMN_KEYS)}
     for target_index, key in enumerate(ordered_keys, start=1):
-        source_index = original_indexes[key]
+        style_source = "date" if key == "orderDate" else key
+        source_index = original_indexes[style_source]
         template = templates.get(source_index, default_template)
         column = copy.deepcopy(template) if template is not None else ET.Element(_tag("col"))
         column.set("min", str(target_index))
@@ -356,7 +364,7 @@ def _replace_columns(sheet_root, ordered_keys, hidden_keys, primary_styles):
 
     if default_template is not None:
         trailing = copy.deepcopy(default_template)
-        trailing.set("min", "12")
+        trailing.set("min", str(len(ordered_keys) + 1))
         trailing.set("max", "16379")
         cols_node.append(trailing)
 
@@ -378,7 +386,7 @@ def _replace_body_merges(sheet_root, groups, ordered_keys):
     for first_row, last_row in groups:
         if first_row == last_row:
             continue
-        for key in ("serial", "date", "customer", "goods", "quantity", "address"):
+        for key in ("serial", "date", "orderDate", "customer", "goods", "quantity", "address"):
             column = _column_name(positions[key] + 1)
             ET.SubElement(merges, _tag("mergeCell"), {
                 "ref": f"{column}{first_row}:{column}{last_row}"
@@ -401,6 +409,16 @@ def _set_header_rows(sheet_root, author, date_range, ordered_keys):
     if header is None:
         header = ET.Element(_tag("row"), {"r": "3", "ht": "31.25", "customHeight": "1"})
         sheet_data.append(header)
+
+    merges = sheet_root.find(_tag("mergeCells"))
+    if merges is not None:
+        last_column = _column_name(len(ordered_keys))
+        for merged_cell in merges.findall(_tag("mergeCell")):
+            reference = merged_cell.get("ref", "")
+            if reference.startswith("A1:") and reference.endswith("1"):
+                merged_cell.set("ref", f"A1:{last_column}1")
+            elif reference.startswith("G2:") and reference.endswith("2"):
+                merged_cell.set("ref", f"G2:{last_column}2")
 
     header_cells = {
         _column_number(re.match(r"([A-Z]+)", cell.get("r", "")).group(1)): cell
@@ -460,9 +478,12 @@ def build_logistics_workbook(records, settings=None, author="", date_range=""):
         int(row.get("r", "0")): row
         for row in sheet_data.findall(_tag("row"))
     }
-    original_keys = [key for key, _ in EXPORT_COLUMNS]
-    primary_styles = _style_ids(template_rows[6], original_keys)
-    continuation_styles = _style_ids(template_rows[5], original_keys)
+    primary_styles = _style_ids(template_rows[6], TEMPLATE_COLUMN_KEYS)
+    continuation_styles = _style_ids(template_rows[5], TEMPLATE_COLUMN_KEYS)
+    if "date" in primary_styles:
+        primary_styles["orderDate"] = primary_styles["date"]
+    if "date" in continuation_styles:
+        continuation_styles["orderDate"] = continuation_styles["date"]
     _replace_columns(sheet_root, ordered_keys, hidden_keys, primary_styles)
     _set_header_rows(sheet_root, author, date_range, ordered_keys)
 
@@ -477,7 +498,7 @@ def build_logistics_workbook(records, settings=None, author="", date_range=""):
         for line_index, values in enumerate(rows):
             styles = primary_styles if line_index == 0 else continuation_styles
             row = ET.SubElement(sheet_data, _tag("row"), {
-                "r": str(row_index), "ht": "33", "customHeight": "1", "spans": "1:11"
+                "r": str(row_index), "ht": "33", "customHeight": "1", "spans": f"1:{len(ordered_keys)}"
             })
             for column_index, key in enumerate(ordered_keys):
                 value = None if key in hidden_keys else values.get(key)
@@ -487,7 +508,7 @@ def build_logistics_workbook(records, settings=None, author="", date_range=""):
 
     while row_index < 4 + target_body_count:
         row = ET.SubElement(sheet_data, _tag("row"), {
-            "r": str(row_index), "ht": "33", "customHeight": "1", "spans": "1:11"
+            "r": str(row_index), "ht": "33", "customHeight": "1", "spans": f"1:{len(ordered_keys)}"
         })
         for column_index, key in enumerate(ordered_keys):
             _write_cell(row, row_index, column_index, key, None, primary_styles)
@@ -497,7 +518,7 @@ def build_logistics_workbook(records, settings=None, author="", date_range=""):
     dimension = sheet_root.find(_tag("dimension"))
     last_row = max(27, row_index - 1)
     if dimension is not None:
-        dimension.set("ref", f"A1:K{last_row}")
+        dimension.set("ref", f"A1:{_column_name(len(ordered_keys))}{last_row}")
     package[sheet_path] = (package[sheet_path][0], ET.tostring(
         sheet_root, encoding="utf-8", xml_declaration=True
     ))
