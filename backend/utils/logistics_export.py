@@ -235,9 +235,8 @@ def _record_rows(record, serial, settings):
     primary = {
         "serial": serial,
         "date": _excel_date(
-            record.get("created_at")
-            if is_shipment
-            else record.get("shipped_date") or record.get("completed_date") or record.get("date")
+            record.get("shipped_date")
+            or (record.get("created_at") if is_shipment else record.get("completed_date") or record.get("date"))
         ),
         "customer": _text(record.get("sender_name" if is_shipment else "order_client")),
         "goods": _goods_names(record, settings["goodsNameMode"]),

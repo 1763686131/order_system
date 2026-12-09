@@ -2970,6 +2970,7 @@ def _ensure_logistics_shipments_schema(conn):
                 receipt_img_url TEXT NOT NULL DEFAULT '',
                 created_by INTEGER NOT NULL,
                 request_key TEXT,
+                shipped_date TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 UNIQUE (created_by, request_key)
@@ -2978,6 +2979,8 @@ def _ensure_logistics_shipments_schema(conn):
         columns = {row[1] for row in conn.execute("PRAGMA table_info(logistics_shipments)")}
         if "receiver_phone" not in columns:
             conn.execute("ALTER TABLE logistics_shipments ADD COLUMN receiver_phone TEXT NOT NULL DEFAULT ''")
+        if "shipped_date" not in columns:
+            conn.execute("ALTER TABLE logistics_shipments ADD COLUMN shipped_date TEXT")
         conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_logistics_shipments_store_date
             ON logistics_shipments(store_id, created_at DESC, id DESC)

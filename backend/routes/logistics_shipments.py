@@ -10,7 +10,7 @@ from utils.auth import get_current_user, require_admin_permission, require_permi
 from utils.db import get_db
 from utils.document_numbers import (
     DocumentNumberError, business_now, claim_document_number, entered_number,
-    next_document_number,
+    next_document_number, numbering_date,
 )
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS, ADMIN_SALES_ORDER_PERMISSIONS
 from utils.receipt_images import remove_receipt_image, replace_receipt_image
@@ -79,7 +79,7 @@ def _shipment_values(data):
     method = data.get("shipping_method")
     if type(method) is not int or method not in range(5):
         raise ValueError("请选择有效的发货方式")
-    return {
+    values = {
         "sender_name": _text(data, "sender_name", "发货人", 120, required=True),
         "sender_address": _text(data, "sender_address", "发货地址", 500, required=True),
         "receiver_name": _text(data, "receiver_name", "收货人", 120, required=True),
@@ -93,6 +93,13 @@ def _shipment_values(data):
         "tracking_number": _text(data, "tracking_number", "物流单号", 160),
         "freight_costs": _freight_costs(data.get("freight_costs", [])),
     }
+    if "shipped_date" in data:
+        try:
+            value = _text(data, "shipped_date", "发货日期", 10, required=True)
+            values["shipped_date"] = numbering_date(value)
+        except ValueError as error:
+            raise ValueError("请选择有效的发货日期") from error
+    return values
 
 
 def _parse_store_id(value):
@@ -112,6 +119,7 @@ def _serialize_shipment(row):
     result.pop("request_key")
     result.pop("created_by")
     result["freight_costs"] = json.loads(row["freight_costs"])
+    result["shipped_date"] = result.get("shipped_date") or row["created_at"][:10]
     return result
 
 
@@ -295,6 +303,7 @@ def create_logistics_shipment():
         if not _is_active_store(conn, store_id):
             return _error("所属门店已停用或不存在", 400)
         now = business_now()
+        values.setdefault("shipped_date", now.date().isoformat())
         try:
             shipment_no = claim_document_number(conn, "WL", now.date().isoformat(), requested_number)
         except DocumentNumberError as error:
@@ -304,11 +313,11 @@ def create_logistics_shipment():
             INSERT INTO logistics_shipments (
                 shipment_no, store_id, sender_name, sender_address, receiver_name, receiver_phone, receiver_address,
                 goods_description, remark, shipping_method, shipping_custom, carrier_name,
-                tracking_number, freight_costs, created_by, request_key, created_at, updated_at
+                tracking_number, freight_costs, shipped_date, created_by, request_key, created_at, updated_at
             ) VALUES (
                 :shipment_no, :store_id, :sender_name, :sender_address, :receiver_name, :receiver_phone, :receiver_address,
                 :goods_description, :remark, :shipping_method, :shipping_custom, :carrier_name,
-                :tracking_number, :freight_costs, :created_by, :request_key, :now, :now
+                :tracking_number, :freight_costs, :shipped_date, :created_by, :request_key, :now, :now
             )
         """, {
             **values, "shipment_no": shipment_no, "store_id": store_id, "created_by": user["id"],
@@ -352,6 +361,7 @@ def update_logistics_shipment(shipment_id):
                 return _error("所属门店已停用或不存在", 400)
         if "receiver_phone" not in data:
             values["receiver_phone"] = shipment["receiver_phone"]
+        values.setdefault("shipped_date", shipment["shipped_date"])
         conn.execute("""
             UPDATE logistics_shipments SET
                 store_id = :store_id,
@@ -360,7 +370,7 @@ def update_logistics_shipment(shipment_id):
                 goods_description = :goods_description, remark = :remark,
                 shipping_method = :shipping_method, shipping_custom = :shipping_custom,
                 carrier_name = :carrier_name, tracking_number = :tracking_number,
-                freight_costs = :freight_costs, updated_at = :now
+                freight_costs = :freight_costs, shipped_date = :shipped_date, updated_at = :now
             WHERE id = :id
         """, {
             **values, "id": shipment_id, "store_id": store_id,

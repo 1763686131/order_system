@@ -93,9 +93,19 @@
               <section class="content-card logistics-contact-card" aria-labelledby="logisticsContactTitle">
                 <div class="card-header">
                   <h3 id="logisticsContactTitle">{{ isStandaloneLogistics ? '发货与收货信息' : '订单与收货信息' }}</h3>
+                  <label v-if="isStandaloneLogistics" class="shipment-date-field">
+                    <span>发货日期</span>
+                    <input
+                      v-model="shipmentForm.shipped_date"
+                      class="modern-input"
+                      type="date"
+                      form="standaloneShipmentForm"
+                      required
+                    />
+                  </label>
                 </div>
 
-                <form v-if="isStandaloneLogistics" ref="shipmentFormElement" class="contact-card-body shipment-form" @submit.prevent="submitEditShipOrder">
+                <form v-if="isStandaloneLogistics" id="standaloneShipmentForm" ref="shipmentFormElement" class="contact-card-body shipment-form" @submit.prevent="submitEditShipOrder">
                   <section class="contact-group" aria-labelledby="shipmentSenderTitle">
                     <header class="contact-group-header">
                       <h4 id="shipmentSenderTitle"><span class="contact-mark" aria-hidden="true">发</span>发货方</h4>
@@ -619,7 +629,7 @@ import { useUserStore } from '@/stores/user'
 import { useOrderStore } from '@/stores/order'
 import request from '@/api/request'
 import CustomModal from '@/components/CustomModal.vue'
-import { documentNumberProblem } from '@/utils/documentNumbers'
+import { currentBusinessDate, documentNumberProblem } from '@/utils/documentNumbers'
 import { copyToClipboard } from '@/utils/tools'
 
 const userStore = useUserStore()
@@ -1042,6 +1052,7 @@ const open = (orderId, mode, selectedOrder) => {
     shipmentForm.value = {
       store_id: order?.store_id ?? selectedOrder?.store_id ?? '',
       shipment_no: order?.shipment_no || order?.order_number || '',
+      shipped_date: order?.shipped_date || order?.created_at?.slice(0, 10) || currentBusinessDate(),
       sender_name: order?.sender_name || '',
       sender_address: order?.sender_address || '',
       receiver_name: order?.receiver_name || '',
@@ -1753,7 +1764,29 @@ button.document-number-badge:hover {
 
 .logistics-layout .card-header {
   min-height: 44px;
-  padding: 9px 15px;
+  padding: 7px 15px;
+}
+
+.logistics-contact-card .card-header {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.shipment-date-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.shipment-date-field .modern-input {
+  width: 126px;
+  height: 28px;
+  padding-inline: 6px;
+  font-variant-numeric: tabular-nums;
 }
 
 .action-modal-body::-webkit-scrollbar {

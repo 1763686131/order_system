@@ -1271,8 +1271,8 @@
                 </div>
                 <dl class="meta-grid">
                   <div>
-                    <dt>{{ selectedOrder.shipmentId ? '录入日期' : '订单日期' }}</dt>
-                    <dd>{{ formatDate(selectedOrder) }}</dd>
+                    <dt>{{ selectedOrder.shipmentId ? '录入时间' : '订单日期' }}</dt>
+                    <dd>{{ selectedOrder.shipmentId ? formatDateTime(selectedOrder.created_at?.replace(' ', 'T')) : formatDate(selectedOrder) }}</dd>
                   </div>
                   <div v-for="field in orderDetailContactFields" :key="field.label">
                     <dt>{{ field.label }}</dt>
@@ -1439,8 +1439,8 @@
                     <dd>{{ getShippingMethodText(selectedOrder) }}</dd>
                   </div>
                   <div>
-                    <dt>{{ selectedOrder.shipmentId ? '录入时间' : '发货日期' }}</dt>
-                    <dd>{{ selectedOrder.shipmentId ? formatDateTime(selectedOrder.created_at.replace(' ', 'T')) : selectedOrder.shipped_date || selectedOrder.completed_date || '-' }}</dd>
+                    <dt>发货日期</dt>
+                    <dd>{{ selectedOrder.shipmentId ? formatDate(selectedOrder) : selectedOrder.shipped_date || selectedOrder.completed_date || '-' }}</dd>
                   </div>
                   <div>
                     <dt>物流单号</dt>
@@ -2319,7 +2319,7 @@ const toLogisticsRow = shipment => ({
   id: `shipment:${shipment.id}`,
   shipmentId: shipment.id,
   order_number: shipment.shipment_no,
-  date: shipment.created_at,
+  date: shipment.shipped_date || shipment.created_at,
   status: 'shipped',
   goods_name: shipment.goods_description,
   logistics_no: [shipment.carrier_name, shipment.tracking_number].filter(Boolean).join('-')
@@ -2409,11 +2409,17 @@ const fetchOrdersData = async () => {
   }
 }
 
-// 格式化日期
 const formatDate = (order) => {
-  // 物流列表和财务列表都显示销售日期（date字段）
   const date = order.date || ''
   return date ? date.substring(0, 10) : '-'
+}
+
+const sortableOrderDate = order => {
+  const date = order.date || ''
+  // 独立物流单按发货日期排序，同一天再按录入时间排序。
+  return order.shipmentId && order.shipped_date
+    ? date + (order.created_at?.slice(10) || '')
+    : date
 }
 
 // 格式化日期时间
@@ -2552,9 +2558,8 @@ const filteredOrders = computed(() => {
 
   // 日期排序
   result.sort((a, b) => {
-    // 物流列表和财务列表都按销售日期（date字段）排序
-    const dateA = a.date || ''
-    const dateB = b.date || ''
+    const dateA = sortableOrderDate(a)
+    const dateB = sortableOrderDate(b)
 
     if (sortOrder.value === 'desc') {
       return dateB.localeCompare(dateA) // 最近到远
