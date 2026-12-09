@@ -1,187 +1,249 @@
 <template>
-  <div class="export-templates-page">
-    <header class="page-header">
-      <div class="heading">
-        <span class="heading-icon"><Sheet aria-hidden="true" /></span>
-        <div>
-          <h1>Excel 导出模板</h1>
-          <p>设置物流运费记录单的排版。发布后可在物流列表的导出设置中选用。</p>
-        </div>
-      </div>
-      <button type="button" class="button primary" :disabled="loading || busy || !builtin" @click="newTemplate(builtin)">
-        <Plus aria-hidden="true" /> 新建模板
-      </button>
-    </header>
-
-    <div v-if="loading" class="card status-panel" role="status">正在加载模板…</div>
-    <div v-else-if="!builtin" class="card status-panel" role="alert">
+  <section class="export-templates-page" aria-labelledby="excel-export-template-title">
+    <h1 id="excel-export-template-title" class="sr-only">Excel 导出模板</h1>
+    <div v-if="loading" class="status-panel" role="status">正在加载模板…</div>
+    <div v-else-if="!builtin" class="status-panel" role="alert">
       {{ notice.text }}
       <button type="button" class="button" @click="load">重新加载</button>
     </div>
+    <template v-else>
+      <header class="studio-toolbar">
+        <div class="template-controls">
+          <label class="template-picker" :title="`${form.name || '未命名模板'} · ${activeBadge}`">
+            <FileSpreadsheet class="template-icon" aria-hidden="true" />
+            <span class="template-name" aria-hidden="true">{{ form.name || '未命名模板' }}</span>
+            <span class="template-badge" :class="{ unsaved: dirty, published: selected?.version && !dirty }" aria-hidden="true">
+              {{ activeBadge }}
+            </span>
+            <ChevronDown aria-hidden="true" />
+            <select aria-label="切换导出模板" :aria-describedby="activeId ? 'export-template-status' : undefined" :value="activeId" :disabled="busy" @change="selectTemplate(Number($event.target.value))">
+              <option :value="0">{{ builtin.name }} · 内置</option>
+              <option v-for="entry in templates" :key="entry.id" :value="entry.id">{{ templateOptionLabel(entry) }}</option>
+            </select>
+          </label>
+          <button type="button" class="button new-template" aria-label="新建模板" title="新建模板" :disabled="busy" @click="newTemplate(builtin)">
+            <Plus aria-hidden="true" />
+          </button>
+          <span v-if="activeId" id="export-template-status" class="draft-status" :title="draftStatus">{{ draftStatus }}</span>
+        </div>
 
-    <div v-else class="workspace">
-      <aside class="card template-list" aria-label="物流模板列表">
-        <h2>物流模板</h2>
-        <button
-          type="button"
-          class="template-item"
-          :class="{ selected: activeId === 0 }"
-          :aria-pressed="activeId === 0"
-          :disabled="busy"
-          @click="selectTemplate(0)"
-        >
-          <FileSpreadsheet aria-hidden="true" />
-          <span class="template-name">{{ builtin.name }}</span>
-          <span class="badge">内置</span>
-        </button>
-        <button
-          v-for="entry in templates"
-          :key="entry.id"
-          type="button"
-          class="template-item"
-          :class="{ selected: activeId === entry.id }"
-          :aria-pressed="activeId === entry.id"
-          :disabled="busy"
-          @click="selectTemplate(entry.id)"
-        >
-          <FileSpreadsheet aria-hidden="true" />
-          <span class="template-name" :title="drafts[entry.id]?.name || entry.layout.name">{{ drafts[entry.id]?.name || entry.layout.name || '未命名模板' }}</span>
-          <span class="badge" :class="{ published: entry.version }">
-            {{ entry.version ? `V${entry.version}` : entry.id < 0 ? '未保存' : '草稿' }}
-          </span>
-        </button>
-      </aside>
+        <div class="toolbar-actions" role="group" aria-label="模板操作">
+          <button type="button" class="button ghost" :title="discardLabel" :aria-label="discardLabel" :disabled="busy || !dirty" @click="discardChanges">
+            <RotateCcw aria-hidden="true" /><span>{{ activeId < 0 ? '取消新建' : '还原' }}</span>
+          </button>
+          <button type="button" class="button" title="复制模板" aria-label="复制模板" :disabled="busy" @click="newTemplate(form, true)">
+            <Copy aria-hidden="true" /><span>复制</span>
+          </button>
+          <button type="button" class="button" title="下载预览" aria-label="下载预览" :disabled="busy" @click="downloadPreview">
+            <Download aria-hidden="true" /><span>{{ pending === 'preview' ? '正在生成…' : '下载预览' }}</span>
+          </button>
+          <button type="submit" form="export-template-editor" class="button" title="保存草稿" aria-label="保存草稿" :disabled="busy || !dirty">
+            <Save aria-hidden="true" /><span>{{ pending === 'save' ? '正在保存…' : '保存草稿' }}</span>
+          </button>
+          <button type="button" class="button primary" title="发布模板" aria-label="发布模板" :disabled="busy || !canPublish" @click="publish">
+            <Check aria-hidden="true" /><span>{{ pending === 'publish' ? '正在发布…' : '发布模板' }}</span>
+          </button>
+        </div>
+      </header>
 
-      <div class="template-content">
-        <section class="card template-header">
-          <div class="template-heading">
-            <h2>{{ form.name || '未命名模板' }}</h2>
-            <p v-if="!activeId">从系统模板复制后，可调整工作表布局。</p>
-            <p v-else>{{ draftStatus }}</p>
+      <p v-if="notice.text" class="notice" :class="{ error: notice.error }" :role="notice.error ? 'alert' : 'status'">{{ notice.text }}</p>
+
+      <div class="workspace">
+        <section class="preview-pane" aria-labelledby="export-preview-title">
+          <div class="preview-caption">
+            <h2 id="export-preview-title">工作表实时预览</h2>
+            <span class="preview-hint">点击表格区域查看样式</span>
+            <span class="preview-column-count">{{ visibleColumnCount }} / {{ orderedColumns.length }} 列</span>
           </div>
-          <div class="template-actions" aria-label="模板操作">
-            <button type="button" class="button" :disabled="busy" @click="newTemplate(form, true)">
-              <Copy aria-hidden="true" /> 复制模板
-            </button>
-            <button type="button" class="button" :disabled="busy" @click="downloadPreview">
-              <Download aria-hidden="true" /> {{ pending === 'preview' ? '正在生成…' : '下载预览' }}
-            </button>
-            <button v-if="activeId" type="button" class="button" :disabled="busy || !dirty" @click="saveDraft">
-              <Save aria-hidden="true" /> {{ pending === 'save' ? '正在保存…' : '保存草稿' }}
-            </button>
-            <button v-if="activeId" type="button" class="button primary" :disabled="busy || !canPublish" @click="publish">
-              <Check aria-hidden="true" /> {{ pending === 'publish' ? '正在发布…' : '发布模板' }}
-            </button>
-          </div>
-          <p v-if="notice.text" class="notice" :class="{ error: notice.error }" :role="notice.error ? 'alert' : 'status'">
-            {{ notice.text }}
-          </p>
-        </section>
-
-        <section class="card panel" aria-labelledby="export-preview-title">
-          <div class="section-header">
-            <div>
-              <h2 id="export-preview-title">工作表预览</h2>
-              <p>示例含销售发货单、独立物流单及附加费明细。下载可在 Excel 中核对打印效果。</p>
-            </div>
-            <div class="preview-scale" role="group" aria-label="预览缩放">
+          <LogisticsExportPreview
+            :layout="form"
+            :example="example"
+            :builtin="activeId === 0"
+            :fit="fitPreview"
+            :show-margins="showMargins"
+            :active-region="activeTab === 'styles' ? activeRegion : ''"
+            @select-region="selectRegion"
+          />
+          <div class="preview-tools">
+            <div class="segmented-control preview-scale" role="group" aria-label="预览缩放">
               <button type="button" :aria-pressed="fitPreview" @click="fitPreview = true">适应宽度</button>
               <button type="button" :aria-pressed="!fitPreview" @click="fitPreview = false">实际大小</button>
             </div>
+            <button type="button" class="button ghost margin-toggle" :aria-pressed="showMargins" @click="showMargins = !showMargins">
+              <ScanLine aria-hidden="true" /> 页边距线
+            </button>
           </div>
-          <LogisticsExportPreview :layout="form" :example="example" :builtin="activeId === 0" :fit="fitPreview" />
         </section>
 
-        <form v-if="activeId" ref="editorForm" class="editor" @submit.prevent="saveDraft">
-          <fieldset class="editor-fields" :disabled="busy">
-            <section class="card panel">
-              <div class="section-header">
-                <div><h2>标题与单据信息</h2></div>
-                <button v-if="dirty" type="button" class="text-button" @click="discardChanges">
-                  {{ activeId < 0 ? '取消新建' : '还原到已保存草稿' }}
+        <aside class="inspector" aria-label="模板属性">
+          <div v-if="!activeId" class="readonly-banner">
+            <span>内置模板只读</span>
+            <button type="button" class="button" :disabled="busy" @click="newTemplate(form, true)">复制编辑</button>
+          </div>
+          <div class="inspector-tab-bar">
+            <div class="segmented-control" role="tablist" aria-label="模板属性分类" @keydown="handleTabKeydown">
+              <button
+                v-for="tab in inspectorTabs"
+                :id="`export-tab-${tab.key}`"
+                :key="tab.key"
+                type="button"
+                role="tab"
+                :aria-controls="`export-panel-${tab.key}`"
+                :aria-selected="activeTab === tab.key"
+                :tabindex="activeTab === tab.key ? 0 : -1"
+                @click="activeTab = tab.key"
+              >{{ tab.label }}</button>
+            </div>
+          </div>
+
+          <form id="export-template-editor" :key="`${activeId}:${selected?.revision ?? 0}:${editorReset}`" ref="editorForm" class="editor" novalidate @submit.prevent="saveDraft">
+            <div id="export-panel-layout" v-show="activeTab === 'layout'" class="inspector-panel" data-tab="layout" role="tabpanel" aria-labelledby="export-tab-layout" tabindex="0">
+              <fieldset class="inspector-fields" :disabled="editorDisabled">
+                <section class="settings-section fields">
+                  <label>模板名称<input ref="nameInput" v-model="form.name" type="text" placeholder="输入模板名称" maxlength="60" required /></label>
+                  <label>表格标题<input v-model="form.title" type="text" placeholder="运费记录单" maxlength="100" /></label>
+                </section>
+
+                <section class="settings-section">
+                  <h3>信息行位置</h3>
+                  <div v-for="field in metadataFields" :key="field.key" class="property-row">
+                    <span>{{ field.label }}</span>
+                    <div class="segmented-control" role="group" :aria-label="`${field.label}位置`">
+                      <button
+                        v-for="position in metadataPositions"
+                        :key="position.key"
+                        type="button"
+                        :aria-pressed="form.metadata[field.key] === position.key"
+                        @click="form.metadata[field.key] = position.key"
+                      >{{ position.label }}</button>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="settings-section checks">
+                  <h3>合并规则</h3>
+                  <label>合并标题所在行<input v-model="form.mergeTitle" type="checkbox" /></label>
+                  <label>合并同单附加费行的公共字段<input v-model="form.mergeOrderCells" type="checkbox" /></label>
+                </section>
+
+                <section class="settings-section">
+                  <div class="settings-heading"><h3>打印页边距 (mm)</h3><p>留空沿用系统模板</p></div>
+                  <div class="fields margin-grid">
+                    <label v-for="edge in edges" :key="edge.key" :style="{ gridArea: edge.key }">
+                      {{ edge.label }}
+                      <input
+                        type="number" min="0" max="55" step="any"
+                        :value.attr="form.margins[edge.key]"
+                        :placeholder="numberHint(example.margins[edge.key])"
+                        @input="setNumber(form.margins, edge.key, $event)"
+                      />
+                    </label>
+                    <div class="margin-page" aria-hidden="true"></div>
+                  </div>
+                </section>
+              </fieldset>
+            </div>
+
+            <div id="export-panel-columns" v-show="activeTab === 'columns'" class="inspector-panel" data-tab="columns" role="tabpanel" aria-labelledby="export-tab-columns" tabindex="0">
+              <fieldset class="inspector-fields" :disabled="editorDisabled">
+                <div class="settings-heading">
+                  <div><h3>导出字段</h3><p>列宽留空沿用系统模板</p></div>
+                  <button type="button" class="button" @click="orderDialog = true"><ListFilter aria-hidden="true" /> 排序与显隐</button>
+                </div>
+                <div class="column-list">
+                  <div v-for="column in orderedColumns" :key="column.key" class="column-row" :class="{ 'is-hidden': form.hiddenKeys.includes(column.key) }">
+                    <button
+                      type="button"
+                      class="button ghost column-visibility"
+                      :aria-label="`导出${column.label}列`"
+                      :aria-pressed="!form.hiddenKeys.includes(column.key)"
+                      :disabled="visibleColumnCount === 1 && !form.hiddenKeys.includes(column.key)"
+                      :title="form.hiddenKeys.includes(column.key) ? '显示该列' : '隐藏该列'"
+                      @click="toggleColumn(column.key)"
+                    >
+                      <EyeOff v-if="form.hiddenKeys.includes(column.key)" aria-hidden="true" />
+                      <Eye v-else aria-hidden="true" />
+                    </button>
+                    <span>{{ column.label }}</span>
+                    <label class="column-width">
+                      <span>列宽</span>
+                      <input
+                        type="number" min="5" max="100" step="any"
+                        :aria-label="`${column.label}列宽`"
+                        :value.attr="form.widths[column.key]"
+                        :placeholder="numberHint(example.widths[column.key])"
+                        @input="setNumber(form.widths, column.key, $event)"
+                      />
+                    </label>
+                  </div>
+                </div>
+              </fieldset>
+            </div>
+
+            <div id="export-panel-styles" v-show="activeTab === 'styles'" ref="stylePanel" class="inspector-panel" data-tab="styles" role="tabpanel" aria-labelledby="export-tab-styles" tabindex="0">
+              <div class="segmented-control region-picker" role="group" aria-label="单元格区域">
+                <button v-for="region in regions" :key="region.key" type="button" :aria-pressed="activeRegion === region.key" @click="selectRegion(region.key)">
+                  {{ region.label }}
                 </button>
               </div>
-              <div class="fields two-columns">
-                <label>模板名称<input ref="nameInput" v-model="form.name" type="text" placeholder="输入模板名称" maxlength="60" required /></label>
-                <label>表格标题<input v-model="form.title" type="text" placeholder="运费记录单" maxlength="100" /></label>
-              </div>
-              <div class="fields metadata-fields">
-                <label v-for="field in metadataFields" :key="field.key">
-                  {{ field.label }}
-                  <select v-model="form.metadata[field.key]">
-                    <option value="left">信息行左侧</option>
-                    <option value="right">信息行右侧</option>
-                    <option value="hidden">隐藏</option>
+              <fieldset
+                v-for="region in regions"
+                v-show="activeRegion === region.key"
+                :key="region.key"
+                :data-style-region="region.key"
+                class="inspector-fields style-fields"
+                :disabled="editorDisabled"
+                :aria-label="`${region.label}样式`"
+              >
+                <p>留空或选择「沿用」时使用系统样式。</p>
+                <div class="fields two-columns">
+                  <label>
+                    行高 (pt)
+                    <input
+                      type="number" min="12" max="120" step="any"
+                      :value.attr="form.heights[region.key]"
+                      :placeholder="numberHint(example.heights[region.key])"
+                      @input="setNumber(form.heights, region.key, $event)"
+                    />
+                  </label>
+                  <label>
+                    字号 (pt)
+                    <input
+                      type="number" min="8" max="48" step="any"
+                      :value.attr="form.styles[region.key].size"
+                      placeholder="沿用"
+                      @input="setNumber(form.styles[region.key], 'size', $event)"
+                    />
+                  </label>
+                </div>
+                <label class="field">
+                  字体
+                  <select :value="form.styles[region.key].font || ''" @change="setOption(form.styles[region.key], 'font', $event.target.value)">
+                    <option value="">沿用原样</option>
+                    <option value="Microsoft YaHei">微软雅黑</option>
+                    <option value="SimSun">宋体</option>
+                    <option value="SimHei">黑体</option>
+                    <option value="Arial">Arial</option>
                   </select>
                 </label>
-              </div>
-              <div class="checks">
-                <label><input v-model="form.mergeTitle" type="checkbox" />合并标题所在行</label>
-                <label><input v-model="form.mergeOrderCells" type="checkbox" />合并同单附加费行的公共字段</label>
-              </div>
-            </section>
-
-            <section class="card panel">
-              <div class="section-header">
-                <div><h2>导出字段与列宽</h2><p>列宽留空时沿用系统模板。</p></div>
-                <button type="button" class="button" @click="orderDialog = true"><ListFilter aria-hidden="true" /> 字段顺序与显隐</button>
-              </div>
-              <div class="fields column-widths">
-                <label v-for="column in orderedColumns" :key="column.key">
-                  <span>{{ column.label }} <small v-if="form.hiddenKeys.includes(column.key)">隐藏</small></span>
-                  <input
-                    type="number" min="5" max="100" step="any"
-                    :value="form.widths[column.key]"
-                    :placeholder="numberHint(example.widths[column.key])"
-                    @input="setNumber(form.widths, column.key, $event)"
-                  />
-                </label>
-              </div>
-            </section>
-
-            <section class="card panel">
-              <div class="section-header">
-                <div><h2>单元格样式</h2><p>行高和字号使用 pt。留空时沿用系统模板。</p></div>
-              </div>
-              <div class="style-scroll">
-                <table class="style-grid">
-                  <thead><tr><th scope="col">区域</th><th scope="col">行高</th><th scope="col">字体</th><th scope="col">字号</th><th scope="col">字重</th><th scope="col">对齐</th><th scope="col">边框</th></tr></thead>
-                  <tbody>
-                    <tr v-for="region in regions" :key="region.key">
-                      <th scope="row">{{ region.label }}</th>
-                      <td><input type="number" min="12" max="120" step="any" :aria-label="`${region.label}行高`" :value="form.heights[region.key]" :placeholder="numberHint(example.heights[region.key])" @input="setNumber(form.heights, region.key, $event)" /></td>
-                      <td><select :aria-label="`${region.label}字体`" :value="form.styles[region.key].font || ''" @change="setOption(form.styles[region.key], 'font', $event.target.value)">
-                        <option value="">沿用原样</option><option value="Microsoft YaHei">微软雅黑</option><option value="SimSun">宋体</option><option value="SimHei">黑体</option><option value="Arial">Arial</option>
-                      </select></td>
-                      <td><input type="number" min="8" max="48" step="any" :aria-label="`${region.label}字号`" :value="form.styles[region.key].size" placeholder="沿用" @input="setNumber(form.styles[region.key], 'size', $event)" /></td>
-                      <td><select :aria-label="`${region.label}字重`" :value="form.styles[region.key].bold?.toString() ?? ''" @change="setBold(form.styles[region.key], $event.target.value)">
-                        <option value="">沿用原样</option><option value="true">加粗</option><option value="false">常规</option>
-                      </select></td>
-                      <td><select :aria-label="`${region.label}对齐`" :value="form.styles[region.key].align || ''" @change="setOption(form.styles[region.key], 'align', $event.target.value)">
-                        <option value="">沿用原样</option><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option>
-                      </select></td>
-                      <td><select :aria-label="`${region.label}边框`" :value="form.styles[region.key].border || ''" @change="setOption(form.styles[region.key], 'border', $event.target.value)">
-                        <option value="">沿用原样</option><option value="thin">细实线</option><option value="none">无边框</option>
-                      </select></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
-            <section class="card panel">
-              <div class="section-header"><div><h2>打印页边距</h2><p>单位为毫米，留空时沿用系统模板。</p></div></div>
-              <div class="fields margin-fields">
-                <label v-for="edge in edges" :key="edge.key">
-                  {{ edge.label }}
-                  <input type="number" min="0" max="55" step="any" :value="form.margins[edge.key]" :placeholder="numberHint(example.margins[edge.key])" @input="setNumber(form.margins, edge.key, $event)" />
-                </label>
-              </div>
-            </section>
-          </fieldset>
-        </form>
+                <div v-for="property in styleProperties" :key="property.key" class="field">
+                  <span>{{ property.label }}</span>
+                  <div class="segmented-control" role="group" :aria-label="property.label">
+                    <button
+                      v-for="option in property.options"
+                      :key="option.label"
+                      type="button"
+                      :aria-pressed="(form.styles[region.key][property.key] ?? '') === option.value"
+                      @click="setOption(form.styles[region.key], property.key, option.value)"
+                    >{{ option.label }}</button>
+                  </div>
+                </div>
+              </fieldset>
+            </div>
+          </form>
+        </aside>
       </div>
-    </div>
+    </template>
 
     <TableColumnOrderDialog
       v-if="form && activeId"
@@ -192,12 +254,12 @@
       :hidden-keys="form.hiddenKeys"
       @apply="applyColumnOrder"
     />
-  </div>
+  </section>
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
-import { Check, Copy, Download, FileSpreadsheet, ListFilter, Plus, Save, Sheet } from '@lucide/vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { Check, ChevronDown, Copy, Download, Eye, EyeOff, FileSpreadsheet, ListFilter, Plus, RotateCcw, Save, ScanLine } from '@lucide/vue'
 import request from '@/api/request'
 import LogisticsExportPreview from '@/components/admin/LogisticsExportPreview.vue'
 import TableColumnOrderDialog from '@/components/common/TableColumnOrderDialog.vue'
@@ -210,11 +272,45 @@ const metadataFields = [
   { key: 'dateRange', label: '日期范围' },
   { key: 'count', label: '单据总数' }
 ]
+const metadataPositions = [
+  { key: 'left', label: '左侧' },
+  { key: 'right', label: '右侧' },
+  { key: 'hidden', label: '隐藏' }
+]
+const inspectorTabs = [
+  { key: 'layout', label: '版式与信息' },
+  { key: 'columns', label: '字段与列宽' },
+  { key: 'styles', label: '单元格样式' }
+]
 const regions = [
   { key: 'title', label: '标题' },
   { key: 'info', label: '信息行' },
   { key: 'header', label: '表头' },
   { key: 'body', label: '明细' }
+]
+const styleProperties = [
+  {
+    key: 'bold', label: '字重', options: [
+      { value: '', label: '沿用' },
+      { value: false, label: '常规' },
+      { value: true, label: '加粗' }
+    ]
+  },
+  {
+    key: 'align', label: '对齐', options: [
+      { value: '', label: '沿用' },
+      { value: 'left', label: '左对齐' },
+      { value: 'center', label: '居中' },
+      { value: 'right', label: '右对齐' }
+    ]
+  },
+  {
+    key: 'border', label: '边框', options: [
+      { value: '', label: '沿用' },
+      { value: 'thin', label: '细实线' },
+      { value: 'none', label: '无边框' }
+    ]
+  }
 ]
 const edges = [
   { key: 'top', label: '上边距' }, { key: 'right', label: '右边距' },
@@ -231,17 +327,38 @@ const pending = ref('')
 const busy = computed(() => Boolean(pending.value))
 const notice = ref({ text: '', error: false })
 const fitPreview = ref(true)
+const showMargins = ref(true)
+const activeTab = ref('layout')
+const activeRegion = ref('title')
 const orderDialog = ref(false)
 const editorForm = ref(null)
+const editorReset = ref(0)
 const nameInput = ref(null)
+const stylePanel = ref(null)
 let localId = 0
 
+const templateBadge = entry => {
+  if (entry.id < 0) return '未保存'
+  if (!entry.version) return '草稿'
+  return entry.hasUnpublishedChanges ? `V${entry.version} 草稿` : `V${entry.version}`
+}
+const templateOptionLabel = entry => {
+  const name = (drafts.value[entry.id]?.name ?? entry.layout.name) || '未命名模板'
+  return `${name} · ${templateBadge(entry)}`
+}
 const selected = computed(() => templates.value.find(template => template.id === activeId.value))
 const form = computed(() => activeId.value ? drafts.value[activeId.value] : builtin.value)
 const orderedColumns = computed(() => normalizeColumnOrder(LOGISTICS_EXPORT_COLUMNS, form.value?.columnOrder))
+const visibleColumnCount = computed(() => orderedColumns.value.filter(column => !form.value.hiddenKeys.includes(column.key)).length)
+const editorDisabled = computed(() => !activeId.value || busy.value)
 const dirty = computed(() => activeId.value < 0 || Boolean(selected.value &&
   JSON.stringify(form.value) !== JSON.stringify(selected.value.layout)))
 const canPublish = computed(() => activeId.value > 0 && !dirty.value && selected.value?.hasUnpublishedChanges)
+const activeBadge = computed(() => {
+  if (!selected.value) return '内置'
+  return activeId.value > 0 && dirty.value ? '有修改' : templateBadge(selected.value)
+})
+const discardLabel = computed(() => activeId.value < 0 ? '取消新建' : '还原到已保存草稿')
 const draftStatus = computed(() => {
   if (dirty.value) return '有未保存的修改，保存草稿后可发布。'
   if (!selected.value?.version) return '草稿已保存，发布后可用于导出。'
@@ -252,6 +369,11 @@ const draftStatus = computed(() => {
 
 const clone = value => JSON.parse(JSON.stringify(value))
 const setNotice = (text = '', error = false) => { notice.value = { text, error } }
+watch(notice, ({ text, error }, _previous, onCleanup) => {
+  if (!text || error) return
+  const timer = setTimeout(setNotice, 3000)
+  onCleanup(() => clearTimeout(timer))
+})
 const apiError = async (error, fallback) => {
   let data = error?.response?.data
   if (data instanceof Blob) {
@@ -285,12 +407,36 @@ const selectTemplate = id => {
   setNotice()
 }
 
+const handleTabKeydown = event => {
+  const current = inspectorTabs.findIndex(tab => tab.key === activeTab.value)
+  const count = inspectorTabs.length
+  let index
+  switch (event.key) {
+    case 'ArrowLeft': index = (current - 1 + count) % count; break
+    case 'ArrowRight': index = (current + 1) % count; break
+    case 'Home': index = 0; break
+    case 'End': index = count - 1; break
+    default: return
+  }
+  event.preventDefault()
+  activeTab.value = inspectorTabs[index].key
+  event.currentTarget.children[index].focus()
+}
+
+const selectRegion = async region => {
+  activeRegion.value = region
+  activeTab.value = 'styles'
+  await nextTick()
+  stylePanel.value?.scrollTo(0, 0)
+}
+
 const newTemplate = async (source, copy = false) => {
   const layout = clone(source)
   layout.name = copy ? `${(source.name || '未命名模板').slice(0, 57)} 副本` : ''
   const id = --localId
   templates.value.unshift({ id, layout, version: 0 })
   selectTemplate(id)
+  activeTab.value = 'layout'
   await nextTick()
   nameInput.value?.focus()
   nameInput.value?.select()
@@ -303,6 +449,7 @@ const discardChanges = () => {
     templates.value = templates.value.filter(template => template.id !== id)
     selectTemplate(0)
   } else {
+    editorReset.value += 1
     selectTemplate(id)
   }
 }
@@ -315,11 +462,23 @@ const storeResponse = (id, template) => {
 }
 
 const saveDraft = async () => {
-  if (busy.value || !dirty.value || !editorForm.value?.reportValidity()) return
+  if (busy.value || !dirty.value) return
+  const invalidInput = editorForm.value.querySelector('input:invalid')
+  if (invalidInput) {
+    activeTab.value = invalidInput.closest('[data-tab]').dataset.tab
+    const region = invalidInput.closest('[data-style-region]')?.dataset.styleRegion
+    if (region) activeRegion.value = region
+    await nextTick()
+    invalidInput.focus()
+    invalidInput.reportValidity()
+    return
+  }
   const id = activeId.value
   const name = form.value.name.trim()
   if (!name || name === builtin.value.name) {
     setNotice('请填写自定义模板名称', true)
+    activeTab.value = 'layout'
+    await nextTick()
     nameInput.value?.focus()
     return
   }
@@ -379,11 +538,16 @@ const setOption = (object, key, value) => {
   else object[key] = value
 }
 const setNumber = (object, key, event) => {
+  // :value.attr 保留当前输入，预览只读取已通过校验的值。
   const input = event.target
   if (input.value === '' && !input.validity.badInput) delete object[key]
   else if (input.validity.valid) object[key] = input.valueAsNumber
 }
-const setBold = (style, value) => setOption(style, 'bold', value === '' ? '' : value === 'true')
+const toggleColumn = key => {
+  const hidden = form.value.hiddenKeys
+  if (hidden.includes(key)) form.value.hiddenKeys = hidden.filter(columnKey => columnKey !== key)
+  else if (visibleColumnCount.value > 1) hidden.push(key)
+}
 const applyColumnOrder = (order, hidden) => {
   form.value.columnOrder = order
   form.value.hiddenKeys = hidden
@@ -393,164 +557,346 @@ onMounted(load)
 </script>
 
 <style scoped>
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .export-templates-page {
-  display: grid;
-  gap: 14px;
-  color: #182638;
-  font-size: 14px;
-}
+  --studio-border: #dce5ed;
+  --studio-muted: #586b80;
+  --studio-soft: #f1f5f8;
+  --studio-accent: #08745a;
+  --studio-tint: #e9f8f3;
 
-.page-header, .card {
-  min-width: 0;
-  padding: 16px;
-  border: 1px solid #d9e3ec;
-  border-radius: 8px;
-  background: #fff;
-}
-
-.page-header, .template-header, .section-header {
   display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  container-type: inline-size;
+  border: 1px solid var(--studio-border);
+  border-radius: 10px;
+  background: #fff;
+  color: #172638;
+  font-size: 13px;
+}
+
+.studio-toolbar {
+  display: flex;
+  flex: 0 0 58px;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 12px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--studio-border);
 }
 
-.heading, .template-actions, .button, .checks, .status-panel {
+.template-controls, .toolbar-actions, .template-picker, .button {
   display: flex;
   align-items: center;
+  gap: 6px;
+}
+
+.template-controls {
+  flex: 1;
+  min-width: 0;
   gap: 8px;
 }
 
-.heading { gap: 12px; }
-.heading-icon {
-  display: grid;
-  flex: 0 0 42px;
-  width: 42px;
-  height: 42px;
-  place-items: center;
+.template-picker {
+  position: relative;
+  min-width: 0;
+  max-width: 280px;
+  height: 36px;
+  padding: 0 9px;
+  border: 1px solid var(--studio-border);
   border-radius: 8px;
-  background: #e6f5f0;
-  color: #087559;
+  background: #fff;
 }
 
-.heading-icon svg { width: 21px; height: 21px; }
-.export-templates-page h1, .export-templates-page h2, .export-templates-page p { margin: 0; }
-.export-templates-page h1 { font-size: 20px; line-height: 1.4; }
-.export-templates-page h2 { font-size: 15px; line-height: 1.45; }
-.export-templates-page p { margin-top: 4px; color: #5d7087; font-size: 13px; line-height: 1.45; }
-.template-heading { min-width: 0; overflow-wrap: anywhere; }
-.template-actions, .checks { flex-wrap: wrap; }
-.template-actions { min-width: 0; justify-content: flex-end; }
-
-.button, .text-button, .template-item {
+.template-picker:hover, .button:not(:disabled):hover { background: var(--studio-soft); }
+.template-picker:focus-within { outline: 2px solid var(--studio-accent); outline-offset: 2px; }
+.template-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   font: inherit;
+  opacity: 0;
   cursor: pointer;
 }
 
-.button {
-  min-height: 36px;
-  padding: 0 11px;
-  border: 1px solid #cedae6;
-  border-radius: 6px;
-  background: #fff;
-  color: #30465d;
-  font-size: 13px;
-  font-weight: 600;
+.template-picker select:disabled { cursor: default; }
+.template-picker svg, .button svg { flex: none; width: 15px; height: 15px; }
+.template-icon { color: var(--studio-accent); }
+.template-name, .draft-status, .preview-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.button svg, .template-item svg { flex: none; width: 15px; height: 15px; }
-.button:not(:disabled):hover { background: #f0f5f8; }
-.button.primary { border-color: #087b60; background: #087b60; color: #fff; }
-.button.primary:not(:disabled):hover { background: #06694f; }
-.button:disabled, .template-item:disabled { opacity: .54; cursor: default; }
-.text-button { padding: 4px 0; border: 0; background: none; color: #087559; font-size: 13px; }
-.text-button:hover { text-decoration: underline; }
-
-.workspace { display: grid; grid-template-columns: minmax(190px, 224px) minmax(0, 1fr); gap: 14px; align-items: start; }
-.template-list { display: grid; gap: 5px; padding: 12px; }
-.template-list h2 { padding: 2px 7px 7px; }
-.template-item {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 7px;
-  padding: 8px;
-  min-height: 38px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: #3d536c;
-  font-size: 13px;
-  text-align: left;
+.template-name { font-weight: 600; }
+.draft-status { flex: 1; color: var(--studio-muted); font-size: 12px; }
+.template-badge {
+  flex: none;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--studio-soft);
+  color: var(--studio-muted);
+  font-size: 11px;
+  font-weight: 600;
 }
 
-.template-item:not(:disabled):hover { background: #f1f5f8; }
-.template-item.selected, .template-item.selected:not(:disabled):hover { border-color: #bfe3d6; background: #ecf8f3; color: #066a52; }
-.template-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.badge { padding: 2px 5px; border-radius: 4px; background: #eef3f7; color: #536981; font-size: 11px; line-height: 1.4; }
-.badge.published { background: #dbf2e9; color: #08634d; }
-.template-content, .editor-fields { display: grid; min-width: 0; gap: 14px; }
-.editor-fields { margin: 0; padding: 0; border: 0; }
-.panel { display: grid; gap: 12px; }
-.notice { flex: 1 0 100%; padding: 8px 10px; border-radius: 5px; background: #eaf7f0; color: #09694e !important; }
-.notice.error { background: #fff1ee; color: #9c2f21 !important; }
-.preview-scale { display: inline-flex; padding: 3px; gap: 2px; border-radius: 6px; background: #edf2f6; }
-.preview-scale button {
-  min-height: 26px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: #4f657b;
+.template-badge.published { background: var(--studio-tint); color: var(--studio-accent); }
+.template-badge.unsaved { background: #fff3d7; color: #8d5207; }
+.toolbar-actions { flex: none; }
+.button {
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--studio-border);
+  border-radius: 7px;
+  background: #fff;
+  color: #354960;
   font: inherit;
   font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
-.preview-scale button[aria-pressed="true"] { background: #fff; color: #087559; }
 
-.fields { display: grid; gap: 10px; }
+.button.primary { border-color: #087b60; background: #087b60; color: #fff; }
+.button.primary:not(:disabled):hover { background: #06694f; }
+.button.ghost { border-color: transparent; background: transparent; }
+.button:disabled, .segmented-control button:disabled { opacity: .52; cursor: default; }
+.new-template { flex: none; width: 34px; min-height: 34px; padding: 0; color: var(--studio-accent); }
+.export-templates-page :focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 2px; }
+
+.status-panel, .notice { padding: 10px 14px; }
+.status-panel { display: flex; align-items: center; gap: 10px; }
+.notice { background: var(--studio-tint); color: var(--studio-accent); overflow-wrap: anywhere; }
+.notice.error { background: #fff1ee; color: #9c2f21; }
+
+.workspace {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr) clamp(320px, 36%, 380px);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.preview-pane, .inspector, .editor {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.preview-pane {
+  position: relative;
+  background: #edf2f6 radial-gradient(#ccd8e3 1px, transparent 1px) 0 0 / 18px 18px;
+}
+
+.preview-caption {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px 0;
+  color: var(--studio-muted);
+  font-size: 12px;
+}
+
+.preview-caption h2 { flex: none; color: #263d54; font-size: 13px; }
+.preview-column-count { flex: none; margin-left: auto; font-variant-numeric: tabular-nums; }
+.preview-tools {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  z-index: 1;
+  display: flex;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  align-items: center;
+  gap: 5px;
+  padding: 4px;
+  transform: translateX(-50%);
+  border: 1px solid var(--studio-border);
+  border-radius: 999px;
+  background: #ffffffeb;
+  box-shadow: 0 4px 16px #24395116;
+  backdrop-filter: blur(8px);
+}
+
+.segmented-control {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--studio-border);
+  border-radius: 8px;
+  background: var(--studio-soft);
+}
+
+.segmented-control button {
+  flex: 1;
+  min-width: 0;
+  min-height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--studio-muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.segmented-control button:hover:not(:disabled) { color: #253b52; }
+.segmented-control button[aria-selected="true"], .segmented-control button[aria-pressed="true"] {
+  background: #fff;
+  box-shadow: 0 1px 3px #253b5218;
+  color: var(--studio-accent);
+  font-weight: 600;
+}
+
+.preview-scale, .preview-scale button, .margin-toggle { border-radius: 999px; }
+.preview-scale { border: 0; }
+.margin-toggle[aria-pressed="true"] { color: var(--studio-accent); }
+
+.inspector { border-left: 1px solid var(--studio-border); }
+.readonly-banner {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--studio-border);
+  background: var(--studio-tint);
+  color: var(--studio-accent);
+  font-weight: 600;
+}
+
+.readonly-banner .button { min-height: 28px; color: var(--studio-accent); }
+.inspector-tab-bar { flex: none; padding: 10px 12px; border-bottom: 1px solid var(--studio-border); }
+.inspector-tab-bar button { min-height: 30px; }
+.editor, .inspector-panel { flex: 1; }
+.inspector-panel {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #c4d0dc transparent;
+  padding: 16px;
+}
+
+.inspector-panel:focus-visible { outline-offset: -2px; }
+.inspector-fields { min-width: 0; padding: 0; border: 0; }
+.inspector h3 { margin: 0; font-size: 13px; font-weight: 650; }
+.inspector p { color: var(--studio-muted); font-size: 12px; }
+.settings-section + .settings-section { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--studio-border); }
+.settings-heading, .property-row, .checks label, .column-width {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.settings-heading p { margin-top: 3px; }
+.property-row, .checks label { margin-top: 8px; }
+.checks input { width: 16px; height: 16px; accent-color: var(--studio-accent); }
+.fields, .style-fields, .column-list { display: grid; gap: 10px; }
 .two-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.metadata-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.column-widths, .margin-fields { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); }
-.fields label { display: grid; min-width: 0; gap: 5px; color: #3c5168; font-size: 13px; }
-.fields small { margin-left: 4px; color: #667a90; font-size: 11px; }
-.checks { gap: 12px 18px; }
-.checks label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
-.checks input { width: 16px; height: 16px; accent-color: #087b60; }
+.fields label, .field { display: grid; min-width: 0; gap: 5px; }
 
-.fields input, .fields select, .style-grid input, .style-grid select {
+.inspector input:not([type="checkbox"]), .inspector select {
   width: 100%;
   min-width: 0;
-  height: 34px;
-  padding: 0 7px;
-  border: 1px solid #d4dfea;
-  border-radius: 5px;
+  height: 33px;
+  padding: 0 8px;
+  border: 1px solid var(--studio-border);
+  border-radius: 6px;
   background: #fff;
-  color: #263b51;
+  color: inherit;
   font: inherit;
 }
 
-.fields input::placeholder, .style-grid input::placeholder { color: #667a90; }
-.export-templates-page :focus-visible { outline: 2px solid #0c8c6c; outline-offset: 2px; }
-.style-scroll { overflow-x: auto; }
-.style-grid { width: 100%; min-width: 570px; border-collapse: collapse; font-size: 13px; }
-.style-grid td, .style-grid th { padding: 6px; border-bottom: 1px solid #e3ebf2; text-align: left; }
-.style-grid thead { background: #f4f7fa; color: #485f77; }
-.style-grid th { font-weight: 600; white-space: nowrap; }
-
-@media (max-width: 1000px) {
-  .workspace { grid-template-columns: 1fr; }
-  .template-list { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
-  .template-list h2 { grid-column: 1 / -1; }
+.inspector input::placeholder { color: var(--studio-muted); }
+.inspector input:disabled, .inspector select:disabled { background: var(--studio-soft); }
+.margin-grid {
+  align-items: center;
+  grid-template-areas: ". top ." "left paper right" ". bottom .";
+  grid-template-columns: repeat(3, minmax(0, 72px));
+  justify-content: center;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--studio-border);
+  border-radius: 8px;
+  background: var(--studio-soft);
+  text-align: center;
 }
 
-@media (max-width: 600px) {
-  .page-header, .card { padding: 12px; }
-  .heading { align-items: flex-start; }
-  .template-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
-  .template-actions .button { justify-content: center; }
-  .metadata-fields { grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); }
+.margin-grid input { text-align: center; }
+.margin-page {
+  grid-area: paper;
+  height: 46px;
+  padding: 6px;
+  border: 1px solid #c4d0dc;
+  border-radius: 2px;
+  background: #fff;
+}
+
+.margin-page::before { display: block; height: 100%; border: 1px dashed #71a5f1; content: ''; }
+.column-list { gap: 6px; margin-top: 12px; }
+.column-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  min-height: 42px;
+  padding: 4px 8px;
+  border: 1px solid var(--studio-border);
+  border-radius: 7px;
+}
+
+.column-row.is-hidden { background: var(--studio-soft); color: var(--studio-muted); }
+.column-visibility { width: 28px; min-height: 28px; padding: 0; }
+.column-visibility[aria-pressed="true"] { color: var(--studio-accent); }
+.column-width span { color: var(--studio-muted); font-size: 12px; white-space: nowrap; }
+.column-width input[type="number"] { width: 65px; height: 29px; text-align: right; }
+.style-fields { gap: 12px; margin-top: 12px; }
+
+@container (max-width: 940px) {
+  .draft-status { display: none; }
+}
+
+@container (max-width: 680px) {
+  .studio-toolbar { gap: 6px; padding: 0 8px; }
+  .template-controls, .toolbar-actions { gap: 4px; }
+  .toolbar-actions .button { width: 32px; padding: 0; }
+  .toolbar-actions .button span { display: none; }
+  .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); }
+  .inspector { border-top: 1px solid var(--studio-border); border-left: 0; }
+}
+
+@container (max-width: 390px) {
+  .template-picker { padding: 0 5px; }
+  .template-picker .template-icon, .preview-hint { display: none; }
+  .new-template, .toolbar-actions .button { width: 30px; }
+}
+
+@container (max-width: 340px) {
+  .template-badge { display: none; }
 }
 </style>
