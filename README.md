@@ -60,7 +60,7 @@
 | --- | --- |
 | 应用版本 | `3.0.0`（以 `package.json` 为准） |
 | 权限/API 文档版本 | `5.19` |
-| 文档更新 | `2026-12-08` |
+| 文档更新 | `2026-12-10` |
 | 前端 | Vue 3、Vite 8、Pinia、Vue Router、Axios、vue-print-designer |
 | 后端 | Python、Flask、SQLite |
 | 开发端口 | 前端 `3000`，后端 `7899` |
@@ -89,7 +89,7 @@
 - 入库单待审核、审核、反审核、红冲、重新启用和删除
 - 入库记录与出库记录统一流水组件
 - 回单上传、查看、旋转和删除
-- Excel 导出字段设置：销售订单、客户/供应商、采购入库申请/采购订单、付款/收款历史、应收/应付欠款及员工管理可排序和隐藏导出列，并按当前筛选导出
+- Excel 导出设置：常用业务表格可排序和隐藏导出列；模板工作台支持物流运费、销售订单、对账单分类、`.xlsx` 版式识别、字段拖拽绑定、空白列调整、草稿发布，并将已发布版式用于原有销售订单和客户对账数据导出
 - 数据库打印模板、可视化设计、业务变量预览、浏览器打印和 C-Lodop 本地打印
 - 首次部署超级管理员初始化、员工档案、登录账号和角色组管理
 - 员工头像裁剪、缩放、上传、替换和物理文件清理
@@ -288,6 +288,7 @@ order_system/
 │  │  ├─ customers.py                # 客户、应收欠款与账户汇总接口
 │  │  ├─ payment_receipts.py         # 收款单、附件、审核和反审核接口
 │  │  ├─ export_settings.py          # 按账号和业务范围保存导出字段配置
+│  │  ├─ export_templates.py         # Excel 模板分类、字段定义、草稿保存和版本发布
 │  │  ├─ settings.py                 # 系统路径、固固助手服务商配置和登录设备会话管理
 │  │  ├─ ai.py                       # 固固助手配置状态与后台聊天接口
 │  │  ├─ print_templates.py          # 打印模板 CRUD、默认模板和历史模板迁移
@@ -314,6 +315,8 @@ order_system/
 │  │  ├─ db.py                       # SQLite 连接、建表和结构升级
 │  │  ├─ base_schema.py              # EXE 首次启动时创建空库所需的基础业务表
 │  │  ├─ runtime_paths.py            # 区分 EXE、本地 Python 和 Docker 的网页、数据及附件路径
+│  │  ├─ export_template_catalog.py  # 模板分类字段、内置版式和预览样例
+│  │  ├─ export_templates.py         # 已发布模板读取和业务导出模板选项
 │  │  ├─ supplier_ledger.py          # 采购入库应付、供应商流水和来源汇总
 │  │  ├─ supplier_settlement.py      # 付款、余额核销、银行及发票共同校验
 │  │  ├─ purchase_pricing.py         # 采购含税单价、税额和金额计算
@@ -387,6 +390,9 @@ order_system/
 │  │  │  ├─ MessageInbox.vue         # 留言会话与审核通知双模式面板
 │  │  │  ├─ ChatWindow.vue           # 可拖动的一对一留言和附件窗口
 │  │  │  ├─ LogisticsCopySettingsDialog.vue # 物流复制模板、变量、绑定和预览设置
+│  │  │  ├─ LogisticsTemplateCreateDialog.vue # 本地读取 Excel 样表和版式识别
+│  │  │  ├─ LogisticsTemplateFieldPalette.vue # 明细/信息字段选择、拖拽和绑定
+│  │  │  ├─ LogisticsExportPreview.vue # 工作表预览、区域选择、列调整和字段放置
 │  │  │  ├─ ProductFormModal.vue     # 成品/原材料共用档案弹窗
 │  │  │  ├─ InventoryMovementModal.vue # 原材料库存流水详情弹窗
 │  │  │  ├─ PartyList.vue             # 客户/供应商共用列表、详情、编辑和财务展示
@@ -438,7 +444,7 @@ order_system/
 │  │     │  └─ WarehouseManage.vue   # 仓库档案和启停维护
 │  │     ├─ finance/                 # 财务
 │  │     │  ├─ Receivables.vue       # receivable/payable 双模式应收/应付汇总
-│  │     │  ├─ DebtDetails.vue       # 客户/供应商共用的独立对账页面、筛选和打印
+│  │     │  ├─ DebtDetails.vue       # 客户/供应商共用欠款详情、筛选、打印和客户模板导出
 │  │     │  ├─ PaymentHistory.vue    # receipt/payment 双模式收款/付款历史、录单与审核
 │  │     │  └─ BankAccounts.vue      # 银行账户管理和余额展示
 │  │     ├─ system/                  # 角色组、门店、打印模板、操作日志和系统配置
@@ -446,6 +452,7 @@ order_system/
 │  │     │  ├─ StoreManage.vue       # 门店档案管理
 │  │     │  ├─ Settings.vue          # 系统参数、固固助手服务商和银行卡图片路径配置
 │  │     │  ├─ PrintTemplate.vue     # 打印模板管理
+│  │     │  ├─ ExportTemplates.vue   # 分类 Excel 导出模板工作台
 │  │     │  └─ OperationLogs.vue     # 操作日志筛选、分页、详情和清空
 │  │     └─ hr/                      # 人事行政
 │  │        ├─ AccountManage.vue     # 员工档案、可选登录账号和头像上传
@@ -468,6 +475,10 @@ order_system/
 │  │  ├─ printImageShare.js          # 预览转 PNG、剪贴板写入与系统文件分享
 │  │  ├─ chineseMoney.js             # 金额中文大写
 │  │  ├─ supplierFinance.js          # 供应商账务标签、金额和幂等键工具
+│  │  ├─ logisticsExport.js          # 物流导出字段和模板列布局标准化
+│  │  ├─ logisticsTemplateImport.js  # `.xlsx` 样表读取、区域识别和字段绑定建议
+│  │  ├─ exportTemplatePreview.js    # 销售/对账模板本地预览工作簿
+│  │  ├─ exportTemplateWorkbook.js   # 按已发布版式输出现有业务数据
 │  │  └─ ...                         # 日期、单位和通用工具
 │  ├─ App.vue                        # 应用根组件
 │  ├─ main.js                        # 注册 v-table-layout，保留 v-resizable-columns 兼容别名
@@ -651,7 +662,7 @@ Windows EXE 的环境配置和双击打包步骤见 [Windows 单文件演示版]
 
 配置保存在 SQLite 的 `user_export_settings` 表中，以 `(user_id, scope)` 隔离，登录同一账号后可在其它设备继续使用。客户与供应商、付款与收款历史、应收与应付分别使用独立业务范围；接口仅接受当前范围允许的字段，并校验对应页面权限。
 
-销售订单、客户/供应商、采购入库申请、采购订单、付款历史、收款历史、应收欠款、应付欠款及员工管理已接入公共设置弹窗。物流列表额外提供货物名称范围、地址截取和 Excel 模板选项。
+销售订单、客户/供应商、采购入库申请、采购订单、付款历史、收款历史、应收欠款、应付欠款及员工管理已接入公共设置弹窗。物流列表额外提供货物名称范围、地址截取和 Excel 模板选项；销售订单和客户应收对账还可应用模板工作台中已发布的版式。
 
 | 接口 | 用途 |
 | --- | --- |
@@ -659,18 +670,38 @@ Windows EXE 的环境配置和双击打包步骤见 [Windows 单文件演示版]
 | `PUT /api/export-settings/{scope}` | 保存列顺序和隐藏字段，服务端按范围白名单校验 |
 | `GET/PUT /api/logistics-shipments/export-settings` | 读取已发布模板及当前账号配置，或保存模板选择与字段偏好 |
 
-### 物流 Excel 模板
+### 分类模板工作台
 
-有系统设置权限的账号可进入「设置 → Excel 导出模板」，从系统模板新建或复制已有模板。可修改标题、制单人/日期范围/单据总数的位置与显隐、导出字段顺序、列宽、行高、字体、边框、对齐、合并规则及打印页边距。页面会用示例数据更新预览，也可下载 `.xlsx` 核对 Excel 打印样式。草稿保存到 `export_templates` 表，发布后才会更新用户可选的版本。
+有系统设置权限的账号可进入「设置 → Excel 导出模板」，在分类间切换并新建或复制模板。当前分类如下：
 
-在「销售 → 物流列表 → 导出 Excel」选择系统默认模板或已发布模板。选择模板会载入其默认字段顺序与显隐，账号可以继续调整。点「保存设置」后，模板选择以及个人调整会随账号跨设备同步。运费记录单默认在日期旁显示「共 N 单」，按实际导出的单据去重计数，附加费明细和预留空行不计入。
+- `物流运费`（`logistics`）：保留现有运费记录模板、货物名称范围、地址长度等导出选项。
+- `销售订单`（`sales-orders`）：按提供的销售明细样表初始化默认版式，样表字段默认显示；应收、已收、未收和状态等字段也可自行显示。
+- `对账单`（`reconciliation`）：按提供的客户对账样表初始化默认版式，样表中的 11 列默认显示；业务类型、本单变动和当前欠款等账务字段可按需加入。
+
+#### 导入与编辑版式
+
+新建模板时可以从内置版式开始，也可以在当前浏览器选择 `.xlsx` 样表。识别会读取标题、信息行、表头、明细区域、合并单元格、行高、列宽和页边距，并为字段绑定提供建议；用户可手动修正区域、拖拽或点选字段绑定到表头/信息行，也可在预览表格中按需插入或删除空白列。识别预览最多读取 80 行、40 列，文件上限为 10 MB。
+
+上传文件只用于借鉴版式：工作簿在浏览器本地解析，不作为业务数据上传或保存；模板只保存识别后的字段、版式和样式配置。正式导出仍使用原销售订单筛选结果或客户账务明细。保存草稿写入 `export_templates`，发布后生成业务导出可选的版本。各分类分别加载字段和模板，避免销售与对账字段串用。
+
+工作台可修改标题、信息字段位置与显隐、列顺序和宽度、行高、字体、字重、对齐、边框、合并规则及打印页边距。左侧预览随编辑更新，也可下载 `.xlsx` 核对最终样式；销售和对账预览文件由浏览器生成，Excel 样式库在下载预览时才加载。
+
+#### 应用已发布模板
+
+- 销售订单：在销售订单导出设置中选择内置样表或已发布模板。数据仍来自页面当前筛选结果，不经过分页切片；可继续调整字段并保存账号设置。
+- 客户对账：在客户欠款详情导出设置中选择对账样表或已发布模板，数据仍来自当前客户的账务明细及筛选条件。供应商应付导出不使用此客户模板。
+- 选择“系统默认格式”会沿用对应页面原有导出格式。模板选择和个人字段偏好按账号、业务范围保存。
 
 | 接口 | 用途 |
 | --- | --- |
-| `GET/POST /api/export-templates/logistics` | 列出模板草稿与预览样例，或新建模板草稿 |
-| `PUT /api/export-templates/logistics/{id}` | 保存草稿修改 |
-| `POST /api/export-templates/logistics/{id}/publish` | 发布当前草稿版本 |
-| `POST /api/export-templates/logistics/preview` | 用示例单据生成预览工作簿 |
+| `GET /api/export-templates/categories` | 读取可用模板分类 |
+| `GET /api/export-templates/{scope}` | 读取分类字段、内置版式、预览样例及模板草稿 |
+| `POST /api/export-templates/{scope}` | 新建指定分类的模板草稿 |
+| `PUT /api/export-templates/{scope}/{id}` | 保存草稿修改 |
+| `POST /api/export-templates/{scope}/{id}/publish` | 发布当前草稿版本 |
+| `POST /api/export-templates/logistics/preview` | 用示例物流单据生成服务端预览；销售/对账预览在浏览器本地生成 |
+| `GET/PUT /api/export-settings/sales-orders` | 读取或保存销售订单导出设置及已发布模板选择 |
+| `GET/PUT /api/export-settings/reconciliation` | 读取或保存客户对账导出设置及已发布模板选择 |
 | `POST /api/logistics-shipments/export` | 用选定的已发布模板导出可访问的物流单据 |
 
 ## 权限与数据范围
@@ -915,6 +946,7 @@ import {
 | `/admin/finance/supplier-payments?tab=refund` | 付款历史内的退款入账页签 | `/api/supplier-refunds` |
 | `/admin/finance/bank-accounts` | 银行账户管理 | `/api/bank-accounts`、`/api/upload/bank-*` |
 | `/admin/finance/debt-details/:type/:targetId` | 客户/供应商共用的独立欠款详情页面，支持刷新和返回 | `/api/customers/:id/debt-details` 或 `/api/suppliers/:id/debt-details` |
+| `/admin/settings/export-templates` | 分类 Excel 模板工作台：导入识别、字段绑定、预览和发布 | `/api/export-templates/*` |
 | `/admin/system/print-template` | 打印模板管理和设计器 | `/api/print-templates` |
 | `/admin/system/operation-logs` | 操作日志查询、筛选和清空 | `/api/admin/operation-logs` |
 | `/admin/hr/employees` | 员工档案、登录账号和头像维护 | `/api/admin/employees`、`/api/admin/employees/:id/avatar` |
