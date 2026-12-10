@@ -1,9 +1,14 @@
 <template>
-  <div v-if="visible" class="order-print-preview-overlay">
+  <div
+    v-if="visible"
+    class="order-print-preview-overlay"
+    :class="{ 'template-preview-overlay': templateWorkbench }"
+    @click.self="templateWorkbench && handleClose()"
+  >
     <div
       ref="dialogRef"
       class="order-print-preview-dialog"
-      :class="{ 'with-template-picker': templateSelection }"
+      :class="{ 'with-template-picker': templateSelection, 'template-preview-dialog': templateWorkbench }"
       :inert="imagePreviewVisible"
       :aria-hidden="imagePreviewVisible ? 'true' : undefined"
       role="dialog"
@@ -13,7 +18,12 @@
       @keydown.esc.prevent="handleClose"
     >
       <div class="order-print-preview-header">
-        <div>
+        <div v-if="templateWorkbench" class="template-preview-heading">
+          <h3>{{ template?.name || title }}</h3>
+          <span v-if="template" class="template-preview-type">{{ templateBusinessLabel }}</span>
+          <span v-if="template">{{ template.paperType || '自定义' }} · {{ template.pageWidth }} × {{ template.pageHeight }} mm</span>
+        </div>
+        <div v-else>
           <h3>{{ templateSelection ? title : template?.name || title }}</h3>
           <span>
             <template v-if="documentNumber">{{ documentNumber }} · </template>
@@ -22,7 +32,7 @@
             · {{ resolvedPrinterName }}
           </span>
         </div>
-        <button type="button" class="preview-close" title="关闭" @click="handleClose">×</button>
+        <button type="button" class="preview-close" title="关闭" aria-label="关闭预览" @click="handleClose">×</button>
       </div>
 
       <div class="preview-workspace">
@@ -159,7 +169,7 @@
           aria-live="polite"
           :class="{ 'preview-footer-error': imageShareError || printErrorMessage || imageShareUnavailableReason }"
         >
-          {{ imageShareError || printErrorMessage || imageShareMessage || imageShareUnavailableReason || printDestinationHint }}
+          {{ imageShareError || printErrorMessage || imageShareMessage || imageShareUnavailableReason || previewFooterHint }}
         </span>
         <div class="preview-footer-actions">
           <button
@@ -184,6 +194,7 @@
             <RefreshCw :size="16" aria-hidden="true" />
           </button>
           <button
+            v-if="!templateWorkbench"
             type="button"
             class="preview-footer-button preview-share-button"
             :title="imageShareTitle"
@@ -195,6 +206,7 @@
             <Share2 v-else :size="16" aria-hidden="true" />
             {{ imageShareLabel }}
           </button>
+          <button v-if="templateWorkbench" type="button" class="preview-footer-button" @click="handleClose">关闭</button>
           <button
             type="button"
             class="preview-footer-button preview-print-button"
@@ -203,9 +215,16 @@
             @click="handlePrint"
           >
             <Printer :size="16" aria-hidden="true" />
-            {{ printing ? '正在连接...' : '打印' }}
+            {{ printing ? '正在连接...' : templateWorkbench ? '打印测试页' : '打印' }}
           </button>
-          <button type="button" class="preview-footer-button" @click="handleClose">关闭</button>
+          <button
+            v-if="templateWorkbench"
+            type="button"
+            class="preview-footer-button preview-design-button"
+            :disabled="printing"
+            @click="emit('design')"
+          >进入设计器</button>
+          <button v-else type="button" class="preview-footer-button" @click="handleClose">关闭</button>
         </div>
       </div>
     </div>
@@ -250,6 +269,8 @@ import { getPrintClientConfig } from '@/utils/printClientConfig'
 import { usePrintAvailability } from '@/composables/usePrintAvailability'
 import { usePrintImageShare } from '@/composables/usePrintImageShare'
 import { printImageFileName } from '@/utils/printImageShare'
+import { printBusinessTypes } from '@/utils/printTemplateDefaults'
+import { normalizePrintTemplateHtml } from '@/utils/printTemplatePreview'
 import PrintClientSettingsDialog from '@/components/print/PrintClientSettingsDialog.vue'
 import PrintImageShareDialog from '@/components/print/PrintImageShareDialog.vue'
 
@@ -258,6 +279,7 @@ const props = defineProps({
   showReturnToSalesList: { type: Boolean, default: false },
   template: { type: Object, default: null },
   templateSelection: { type: Boolean, default: false },
+  templateWorkbench: { type: Boolean, default: false },
   templateOptions: { type: Array, default: () => [] },
   templatesLoading: { type: Boolean, default: false },
   templatesError: { type: String, default: '' },
@@ -276,7 +298,7 @@ const props = defineProps({
   hideZeroValues: { type: Boolean, default: true }
 })
 
-const emit = defineEmits(['close', 'select-template', 'reload-templates', 'return-to-sales-list'])
+const emit = defineEmits(['close', 'design', 'select-template', 'reload-templates', 'return-to-sales-list'])
 const router = useRouter()
 const dialogRef = ref(null)
 const designerRef = ref(null)
@@ -297,6 +319,14 @@ const templateListRef = ref(null)
 const templateDropdownOpen = ref(false)
 const templateSearch = ref('')
 const activeTemplateIndex = ref(0)
+const templateBusinessLabel = computed(() => {
+  const type = props.template?.businessType
+  return printBusinessTypes.find(option => option.value === type)?.label || type || '未分类'
+})
+const previewFooterHint = computed(() => props.templateWorkbench
+  ? '测试页使用示例数据，业务打印时将填充实际单据。'
+  : printDestinationHint.value
+)
 const {
   printConfig: activePrintConfig,
   checkingPrintService,
@@ -567,68 +597,6 @@ const printButtonTitle = computed(() => {
     : `使用 ${resolvedPrinterName.value} 打印`
 })
 
-const normalizePrintHtml = (html, design) => {
-  if (typeof DOMParser === 'undefined') return html
-
-  const document = new DOMParser().parseFromString(
-    `<body>${String(html || '')}</body>`,
-    'text/html'
-  )
-
-  document.body.querySelectorAll('table th, table td').forEach((cell) => {
-    cell.style.setProperty('vertical-align', 'middle', 'important')
-    cell.style.setProperty('line-height', 'normal', 'important')
-  })
-
-  const textElements = (design?.pages || [])
-    .flatMap(page => page?.elements || [])
-    .filter(element => (
-      String(element?.type || '').toLowerCase() === 'text' &&
-      String(element?.style?.writingMode || '').startsWith('vertical')
-    ))
-  const wrappers = Array.from(document.body.querySelectorAll('[data-element-id]'))
-
-  textElements.forEach((element) => {
-    const writingMode = element.style.writingMode || 'vertical-rl'
-    const textOrientation = element.style.textOrientation || 'mixed'
-    const matchingWrappers = wrappers.filter(wrapper => (
-      wrapper.getAttribute('data-element-id') === String(element.id)
-    ))
-
-    matchingWrappers.forEach((wrapper) => {
-      wrapper.dataset.lodopVerticalWrapper = 'true'
-
-      const contentNodes = Array.from(
-        wrapper.querySelectorAll('[data-text-content="true"]')
-      )
-      const fallbackContent = contentNodes.length === 0
-        ? Array.from(wrapper.querySelectorAll('div')).find(node => (
-            node.children.length === 0 && node.textContent?.trim()
-          ))
-        : null
-      const targets = [wrapper, ...contentNodes]
-      const printableContentNodes = contentNodes.length > 0
-        ? contentNodes
-        : [fallbackContent || wrapper]
-
-      if (fallbackContent) targets.push(fallbackContent)
-
-      targets.forEach((target) => {
-        target.style.setProperty('writing-mode', writingMode, 'important')
-        target.style.setProperty('-webkit-writing-mode', writingMode, 'important')
-        target.style.setProperty('text-orientation', textOrientation, 'important')
-      })
-
-      printableContentNodes.forEach((target) => {
-        target.dataset.lodopVerticalText = 'true'
-        target.dataset.lodopVerticalAlign = element.style.verticalAlign || 'top'
-      })
-    })
-  })
-
-  return document.body.innerHTML
-}
-
 const wrapPreviewHtml = (html) => `<!doctype html>
 <html lang="zh-CN">
   <head>
@@ -672,7 +640,7 @@ const handlePreviewLoad = () => {
   const content = previewFrameRef.value?.contentDocument?.getElementById('preview-paper-content')
   if (!props.visible || loading.value || content?.dataset.previewRequest !== String(renderRequestId)) return
   fitPreviewToWidth()
-  prepareShareImage(content)
+  if (!props.templateWorkbench) prepareShareImage(content)
 }
 
 watch(previewFrameRef, (frame, previousFrame, onCleanup) => {
@@ -1044,7 +1012,7 @@ const loadPreview = async () => {
     await designer.setTestData(previewRuntime.variables, { merge: false })
     await designer.setTemplateVariables(previewRuntime.variables, { merge: false })
     await designer.setVariables(previewRuntime.variables, { merge: false })
-    const html = normalizePrintHtml(
+    const html = normalizePrintTemplateHtml(
       await designer.getPreviewHtml(),
       previewRuntime.design
     )
@@ -1617,6 +1585,71 @@ const handleClose = () => emit('close')
   cursor: not-allowed;
 }
 
+.template-preview-overlay {
+  background: rgba(15, 23, 42, 0.46);
+}
+
+.template-preview-dialog {
+  width: min(800px, 100%);
+  height: min(720px, 90vh);
+  background: #f4f6f9;
+  border-color: #e3e8ef;
+  border-radius: 16px;
+  box-shadow: 0 24px 48px -12px rgba(15, 23, 42, 0.24);
+}
+
+.template-preview-dialog .order-print-preview-header,
+.template-preview-dialog .order-print-preview-footer {
+  padding: 14px 20px;
+  background: #fbfcfd;
+  border-color: #e3e8ef;
+}
+
+.template-preview-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.template-preview-heading h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.template-preview-heading .template-preview-type {
+  padding: 3px 8px;
+  border-radius: 999px;
+  color: #047857;
+  background: rgba(14, 159, 118, 0.11);
+}
+
+.template-preview-dialog .preview-frame {
+  background: #f4f6f9;
+}
+
+.template-preview-dialog .preview-close,
+.template-preview-dialog .preview-footer-button {
+  height: 32px;
+  border-color: #e3e8ef;
+  border-radius: 8px;
+}
+
+.template-preview-dialog .preview-print-button:not(:disabled) {
+  color: #475569;
+  background: #fff;
+}
+
+.template-preview-dialog .preview-design-button {
+  color: #fff;
+  background: #0e9f76;
+  border-color: #0e9f76;
+}
+
+.template-preview-dialog .preview-design-button:hover:not(:disabled) {
+  background: #0a8562;
+}
+
 .preview-driver {
   position: fixed;
   left: -10000px;
@@ -1677,6 +1710,21 @@ const handleClose = () => emit('close')
   .preview-footer-actions {
     width: 100%;
     justify-content: flex-end;
+  }
+
+  .template-preview-overlay {
+    padding: 12px;
+  }
+
+  .order-print-preview-dialog.template-preview-dialog {
+    width: 100%;
+    height: min(720px, calc(100dvh - 24px));
+    border-radius: 16px;
+  }
+
+  .template-preview-dialog .order-print-preview-header,
+  .template-preview-dialog .order-print-preview-footer {
+    padding: 12px;
   }
 }
 </style>

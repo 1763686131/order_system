@@ -35,6 +35,7 @@
               type="button"
               class="designer-save-main"
               title="保存模板"
+              :disabled="saving"
               @click="requestSaveConfirmation"
             >
               <svg aria-hidden="true" viewBox="0 0 24 24">
@@ -42,7 +43,7 @@
                 <path d="M8 3v6h8V3"></path>
                 <path d="M8 14h8v7H8z"></path>
               </svg>
-              <span>保存模板</span>
+              <span>{{ saving ? '正在保存…' : '保存模板' }}</span>
             </button>
             <button
               type="button"
@@ -82,7 +83,7 @@
             </button>
           </div>
         </div>
-        <button type="button" class="designer-btn" @click="requestCloseConfirmation">退出</button>
+        <button type="button" class="designer-btn" :disabled="saving" @click="requestCloseConfirmation">退出</button>
       </div>
     </div>
     <div class="print-designer-canvas">
@@ -114,14 +115,19 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import 'vue-print-designer'
 import 'vue-print-designer/style.css'
-import { toChineseMoney } from '@/utils/chineseMoney'
+import {
+  printBusinessTypes as businessTypeOptions,
+  printPaperPresets as paperSizePresets,
+  printTemplateSampleData as defaultVariables
+} from '@/utils/printTemplateDefaults'
 import OrderPrintPreview from '@/components/print/OrderPrintPreview.vue'
 import CustomModal from '@/components/CustomModal.vue'
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
   template: { type: Object, default: null },
-  templates: { type: Array, default: () => [] }
+  templates: { type: Array, default: () => [] },
+  saving: { type: Boolean, default: false }
 })
 
 const emit = defineEmits(['save', 'close'])
@@ -145,22 +151,6 @@ const confirmation = ref({
 })
 const configured = ref(false)
 const NEW_TEMPLATE_ID = '__order_system_new_template__'
-const businessTypeOptions = [
-  { value: 'sale', label: '销售' },
-  { value: 'purchase', label: '采购' },
-  { value: 'return', label: '退货' },
-  { value: 'transfer', label: '调拨' },
-  { value: 'inventory', label: '盘点' },
-  { value: 'receipt', label: '收款' },
-  { value: 'payment', label: '付款' }
-]
-const paperSizePresets = [
-  { width: 210, height: 140, label: '三联单' },
-  { width: 241, height: 140, label: '二等分' },
-  { width: 210, height: 297, label: 'A4', rotate: true },
-  { width: 297, height: 420, label: 'A3', rotate: true },
-  { width: 148, height: 210, label: 'A5', rotate: true }
-]
 let activeDesignerTemplateId = ''
 let activeCanvasSizeKey = ''
 let designerDomObserver = null
@@ -237,65 +227,6 @@ const syncDesignerPageSize = () => {
   if (canvasSizeChanged) {
     paperType.value = detectPaperType(nextWidth, nextHeight) || '自定义'
   }
-}
-
-const defaultVariables = {
-  storeId: 'store-001',
-  storeName: '示例门店',
-  customerId: 'customer-001',
-  customerName: '示例客户',
-  warehouseId: 'warehouse-001',
-  warehouseName: '默认仓库',
-  orderDate: '2026-09-13',
-  orderNumber: 'ZG20260913001',
-  orderNo: 'ZG20260913001',
-  contactPerson: '张三',
-  contactPhone: '13800000000',
-  contactAddress: '浙江省杭州市示例地址',
-  projectName: '示例工程项目',
-  logisticsService: '送货上门',
-  goodsPackaging: '袋装',
-  packaging: '袋装',
-  salesPerson: '柯晓',
-  creator: '下单员',
-  orderRemark: '这是订单备注',
-  taxEnabled: true,
-  taxRate: 13,
-  totalPackages: 2,
-  totalQuantity: 100,
-  totalAmount: '1250.00',
-  totalTaxAmount: '1412.50',
-  discountAmount: '1250.00',
-  otherFees: '0.00',
-  settlementAccount: '默认结算账户',
-  customerReceivable: '0.00',
-  shouldReceive: '1250.00',
-  amountInWords: toChineseMoney('1250.00'),
-  currentPayment: '1250.00',
-  currentDebt: '0.00',
-  items: [
-    {
-      index: 1,
-      productId: 'product-001',
-      goodsName: '示例商品',
-      spec: '标准规格',
-      unit: '公斤',
-      warehouseId: 'warehouse-001',
-      warehouseName: '默认仓库',
-      currentStock: 1000,
-      baseUnitId: 'unit-kg',
-      conversionRate: 50,
-      unitConversions: [{ unit: '袋', value: 50 }],
-      packages: 2,
-      quantity: 100,
-      price: 12.5,
-      taxRate: 13,
-      taxIncludedPrice: 14.13,
-      amount: 1250,
-      totalAmount: 1412.5,
-      remark: '商品备注'
-    }
-  ]
 }
 
 const availableVariables = [
@@ -387,16 +318,6 @@ const availableVariables = [
     ]
   }
 ]
-
-const defaultTemplateData = {
-  canvasSize: { width: 794, height: 529 },
-  pages: [{ id: 'sale-page', elements: [] }],
-  unit: 'mm',
-  testData: defaultVariables,
-  ext: {
-    availableVariables
-  }
-}
 
 const normalizeVariableKey = (value) => {
   const token = String(value ?? '').trim()
@@ -570,6 +491,17 @@ const normalizeTableFooters = (design) => {
 
 let footerFixTimer = null
 
+const getDesignerData = template => normalizeTableFooters(
+  template?.content || template?.design || template?.data || {
+    canvasSize: {
+      width: (Number(template?.pageWidth) || 210) * 96 / 25.4,
+      height: (Number(template?.pageHeight) || 140) * 96 / 25.4
+    },
+    pages: [{ id: 'sale-page', elements: [] }],
+    unit: 'mm'
+  }
+)
+
 const getDesignerTemplateId = (template) => (
   template?.id === undefined || template?.id === null
     ? ''
@@ -585,12 +517,7 @@ const getDesignerTemplateList = () => {
   const mappedTemplates = props.templates.map((template) => ({
     id: getDesignerTemplateId(template),
     name: template.name || '未命名模板',
-    data: normalizeTableFooters(
-      template.content ||
-      template.design ||
-      template.data ||
-      defaultTemplateData
-    ),
+    data: getDesignerData(template),
     updatedAt: getTemplateUpdatedAt(template),
     permissions: {
       editable: true,
@@ -610,12 +537,7 @@ const getDesignerTemplateList = () => {
     {
       id: NEW_TEMPLATE_ID,
       name: props.template?.name || '销售三联单',
-      data: normalizeTableFooters(
-        props.template?.content ||
-        props.template?.design ||
-        props.template?.data ||
-        defaultTemplateData
-      ),
+      data: getDesignerData(props.template),
       updatedAt: Date.now(),
       permissions: {
         editable: true,
@@ -828,6 +750,7 @@ const closePreview = () => {
 }
 
 const requestSaveConfirmation = () => {
+  if (props.saving) return
   saveMenuOpen.value = false
   confirmation.value = {
     visible: true,
@@ -840,6 +763,7 @@ const requestSaveConfirmation = () => {
 }
 
 const requestCloseConfirmation = () => {
+  if (props.saving) return
   saveMenuOpen.value = false
   confirmation.value = {
     visible: true,
@@ -870,7 +794,7 @@ const confirmPendingAction = () => {
 
 const saveTemplate = async () => {
   const designer = designerRef.value
-  if (!designer) return
+  if (!designer || props.saving) return
   await nextTick()
   ensureLiveTableFooters()
   const design = normalizeTableFooters(designer.getTemplateData())
@@ -1025,6 +949,12 @@ onBeforeUnmount(() => {
   background: #fff;
   color: #475569;
   cursor: pointer;
+}
+
+.designer-btn:disabled,
+.designer-save-main:disabled {
+  cursor: wait;
+  opacity: 0.6;
 }
 
 .designer-save-menu {
