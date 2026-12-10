@@ -21,7 +21,7 @@
               <option v-for="entry in templates" :key="entry.id" :value="entry.id">{{ templateOptionLabel(entry) }}</option>
             </select>
           </label>
-          <button type="button" class="button new-template" aria-label="新建模板" title="新建模板" :disabled="busy" @click="newTemplate(builtin)">
+          <button type="button" class="button new-template" aria-label="新建模板" aria-haspopup="dialog" title="新建模板" :disabled="busy" @click="createDialog.open()">
             <Plus aria-hidden="true" />
           </button>
           <span v-if="activeId" id="export-template-status" class="draft-status" :title="draftStatus">{{ draftStatus }}</span>
@@ -52,8 +52,8 @@
         <section class="preview-pane" aria-labelledby="export-preview-title">
           <div class="preview-caption">
             <h2 id="export-preview-title">工作表实时预览</h2>
-            <span class="preview-hint">点击表格区域查看样式</span>
-            <span class="preview-column-count">{{ visibleColumnCount }} / {{ orderedColumns.length }} 列</span>
+            <span class="preview-hint">{{ bindingActive ? '拖动字段到空白列表头，悬停列可增删' : columnEditing ? '悬停列时在表头显示 − / +' : '点击表格区域查看样式' }}</span>
+            <span class="preview-column-count">{{ tableColumns.length }} 列</span>
           </div>
           <LogisticsExportPreview
             :layout="form"
@@ -62,6 +62,10 @@
             :fit="fitPreview"
             :show-margins="showMargins"
             :active-region="activeTab === 'styles' ? activeRegion : ''"
+            :binding="bindingActive ? binding : null"
+            :column-editing="columnEditing"
+            @remove-column="removePreviewColumn"
+            @add-column-after="addBlankColumnAfter"
             @select-region="selectRegion"
           />
           <div class="preview-tools">
@@ -106,7 +110,7 @@
 
                 <section class="settings-section">
                   <h3>信息行位置</h3>
-                  <div v-for="field in metadataFields" :key="field.key" class="property-row">
+                  <div v-for="field in LOGISTICS_EXPORT_METADATA_FIELDS" :key="field.key" class="property-row">
                     <span>{{ field.label }}</span>
                     <div class="segmented-control" role="group" :aria-label="`${field.label}位置`">
                       <button
@@ -150,6 +154,21 @@
                   <div><h3>导出字段</h3><p>列宽留空沿用系统模板</p></div>
                   <button type="button" class="button" @click="orderDialog = true"><ListFilter aria-hidden="true" /> 排序与显隐</button>
                 </div>
+                <div v-if="activeId" class="binding-settings" @keydown.esc.stop="binding.clear">
+                  <h3>明细字段</h3>
+                  <p>拖到左侧空白列，或点选字段后点击空白列表头。</p>
+                  <LogisticsTemplateFieldPalette
+                    :fields="LOGISTICS_EXPORT_COLUMNS" label="可绑定的明细字段" :bound-keys="visibleColumns.map(column => column.key)"
+                    :selected="selectedColumnField" :disabled="busy"
+                    @select="binding.select('column', $event)" @drag-field="startColumnDrag" @end-drag="binding.clear"
+                  />
+                  <h3>信息行字段</h3>
+                  <LogisticsTemplateFieldPalette
+                    :fields="LOGISTICS_EXPORT_METADATA_FIELDS" label="可绑定的信息字段" :bound-keys="boundMetadata"
+                    :selected="selectedMetadataField" :disabled="busy"
+                    @select="binding.select('metadata', $event)" @drag-field="startMetadataDrag" @end-drag="binding.clear"
+                  />
+                </div>
                 <div class="column-list">
                   <div v-for="column in orderedColumns" :key="column.key" class="column-row" :class="{ 'is-hidden': form.hiddenKeys.includes(column.key) }">
                     <button
@@ -173,6 +192,20 @@
                         :value.attr="form.widths[column.key]"
                         :placeholder="numberHint(example.widths[column.key])"
                         @input="setNumber(form.widths, column.key, $event)"
+                      />
+                    </label>
+                  </div>
+                  <div v-for="column in blankColumns" :key="column.id" class="column-row blank-column-row">
+                    <span class="blank-column-mark" aria-hidden="true">□</span>
+                    <span>空白列</span>
+                    <label class="column-width">
+                      <span>列宽</span>
+                      <input
+                        type="number" min="5" max="100" step="any"
+                        :aria-label="`空白列宽度`"
+                        :value.attr="form.widths[column.id]"
+                        :placeholder="numberHint(example.widths.remark)"
+                        @input="setNumber(form.widths, column.id, $event)"
                       />
                     </label>
                   </div>
@@ -243,6 +276,8 @@
           </form>
         </aside>
       </div>
+
+      <LogisticsTemplateCreateDialog ref="createDialog" @direct="newTemplate(builtin, false, 'columns')" @import-layout="createImportedTemplate" />
     </template>
 
     <TableColumnOrderDialog
@@ -262,16 +297,14 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Check, ChevronDown, Copy, Download, Eye, EyeOff, FileSpreadsheet, ListFilter, Plus, RotateCcw, Save, ScanLine } from '@lucide/vue'
 import request from '@/api/request'
 import LogisticsExportPreview from '@/components/admin/LogisticsExportPreview.vue'
+import LogisticsTemplateCreateDialog from '@/components/admin/LogisticsTemplateCreateDialog.vue'
+import LogisticsTemplateFieldPalette from '@/components/admin/LogisticsTemplateFieldPalette.vue'
 import TableColumnOrderDialog from '@/components/common/TableColumnOrderDialog.vue'
+import { useLogisticsFieldBinding } from '@/composables/useLogisticsFieldBinding'
 import { normalizeColumnOrder } from '@/composables/useTableColumnOrder'
-import { LOGISTICS_EXPORT_COLUMNS } from '@/utils/logisticsExport'
+import { LOGISTICS_EXPORT_COLUMNS, LOGISTICS_EXPORT_METADATA_FIELDS, normalizeLogisticsColumnLayout } from '@/utils/logisticsExport'
 
 const endpoint = '/export-templates/logistics'
-const metadataFields = [
-  { key: 'author', label: '制单人' },
-  { key: 'dateRange', label: '日期范围' },
-  { key: 'count', label: '单据总数' }
-]
 const metadataPositions = [
   { key: 'left', label: '左侧' },
   { key: 'right', label: '右侧' },
@@ -335,6 +368,8 @@ const editorForm = ref(null)
 const editorReset = ref(0)
 const nameInput = ref(null)
 const stylePanel = ref(null)
+const createDialog = ref(null)
+const binding = useLogisticsFieldBinding(bindField)
 let localId = 0
 
 const templateBadge = entry => {
@@ -349,8 +384,17 @@ const templateOptionLabel = entry => {
 const selected = computed(() => templates.value.find(template => template.id === activeId.value))
 const form = computed(() => activeId.value ? drafts.value[activeId.value] : builtin.value)
 const orderedColumns = computed(() => normalizeColumnOrder(LOGISTICS_EXPORT_COLUMNS, form.value?.columnOrder))
-const visibleColumnCount = computed(() => orderedColumns.value.filter(column => !form.value.hiddenKeys.includes(column.key)).length)
+const visibleColumns = computed(() => orderedColumns.value.filter(column => !form.value.hiddenKeys.includes(column.key)))
+const tableColumns = computed(() => normalizeLogisticsColumnLayout(form.value || {}))
+const blankColumns = computed(() => tableColumns.value.filter(column => !column.key))
+const visibleColumnCount = computed(() => visibleColumns.value.length)
+const boundMetadata = computed(() => LOGISTICS_EXPORT_METADATA_FIELDS.filter(field => form.value.metadata[field.key] !== 'hidden').map(field => field.key))
+const selectedColumnField = computed(() => binding.field?.type === 'column' ? binding.field.key : '')
+const selectedMetadataField = computed(() => binding.field?.type === 'metadata' ? binding.field.key : '')
 const editorDisabled = computed(() => !activeId.value || busy.value)
+const bindingActive = computed(() => !editorDisabled.value && activeTab.value === 'columns')
+const columnEditing = computed(() => !editorDisabled.value)
+watch([activeTab, activeId, busy], binding.clear)
 const dirty = computed(() => activeId.value < 0 || Boolean(selected.value &&
   JSON.stringify(form.value) !== JSON.stringify(selected.value.layout)))
 const canPublish = computed(() => activeId.value > 0 && !dirty.value && selected.value?.hasUnpublishedChanges)
@@ -368,6 +412,39 @@ const draftStatus = computed(() => {
 })
 
 const clone = value => JSON.parse(JSON.stringify(value))
+let blankColumnCounter = 0
+
+const ensureColumnLayout = () => {
+  if (!Array.isArray(form.value.columnLayout)) {
+    form.value.columnLayout = normalizeLogisticsColumnLayout(form.value).map(({ id, key }) => ({ id, key }))
+  }
+  return form.value.columnLayout
+}
+
+const uniqueColumnId = (base, columns = tableColumns.value) => {
+  const used = new Set(columns.map(column => column.id))
+  let id = base
+  let suffix = 1
+  while (used.has(id)) id = `${base}-${suffix++}`
+  return id
+}
+
+const newBlankColumnId = () => {
+  let id
+  do { id = `blank-${++blankColumnCounter}` }
+  while (tableColumns.value.some(column => column.id === id))
+  return id
+}
+
+const syncColumnSettings = () => {
+  const columns = ensureColumnLayout()
+  const bound = columns.map(column => column.key).filter(Boolean)
+  const boundSet = new Set(bound)
+  const previousOrder = normalizeColumnOrder(LOGISTICS_EXPORT_COLUMNS, form.value.columnOrder).map(column => column.key)
+  form.value.columnOrder = [...bound, ...previousOrder.filter(key => !boundSet.has(key))]
+  form.value.hiddenKeys = LOGISTICS_EXPORT_COLUMNS.map(column => column.key).filter(key => !boundSet.has(key))
+}
+
 const setNotice = (text = '', error = false) => { notice.value = { text, error } }
 watch(notice, ({ text, error }, _previous, onCleanup) => {
   if (!text || error) return
@@ -430,16 +507,29 @@ const selectRegion = async region => {
   stylePanel.value?.scrollTo(0, 0)
 }
 
-const newTemplate = async (source, copy = false) => {
+const newTemplate = (source, copy = false, tab = 'layout') => {
   const layout = clone(source)
   layout.name = copy ? `${(source.name || '未命名模板').slice(0, 57)} 副本` : ''
+  return addTemplate(layout, tab)
+}
+
+const createImportedTemplate = importedLayout => addTemplate({ ...clone(builtin.value), ...importedLayout }, 'columns')
+
+const addTemplate = async (layout, tab) => {
+  if (!Array.isArray(layout.columnLayout)) {
+    layout.columnLayout = normalizeLogisticsColumnLayout(layout).map(({ id, key }) => ({ id, key }))
+  }
   const id = --localId
   templates.value.unshift({ id, layout, version: 0 })
   selectTemplate(id)
-  activeTab.value = 'layout'
+  activeTab.value = tab
   await nextTick()
-  nameInput.value?.focus()
-  nameInput.value?.select()
+  if (tab === 'layout') {
+    nameInput.value?.focus()
+    nameInput.value?.select()
+  } else {
+    editorForm.value?.querySelector('#export-panel-columns')?.focus()
+  }
 }
 
 const discardChanges = () => {
@@ -544,13 +634,90 @@ const setNumber = (object, key, event) => {
   else if (input.validity.valid) object[key] = input.valueAsNumber
 }
 const toggleColumn = key => {
-  const hidden = form.value.hiddenKeys
-  if (hidden.includes(key)) form.value.hiddenKeys = hidden.filter(columnKey => columnKey !== key)
-  else if (visibleColumnCount.value > 1) hidden.push(key)
+  const columns = ensureColumnLayout()
+  const index = columns.findIndex(column => column.key === key)
+  if (index >= 0) {
+    if (visibleColumnCount.value <= 1) return
+    columns.splice(index, 1)
+  } else {
+    const id = uniqueColumnId(key, columns)
+    columns.push({ id, key })
+  }
+  syncColumnSettings()
+}
+const removePreviewColumn = key => {
+  if (!columnEditing.value) return
+  const columns = ensureColumnLayout()
+  const index = columns.findIndex(column => column.id === key)
+  if (index < 0 || columns.length <= 1) return
+  if (columns[index].key && visibleColumnCount.value <= 1) return
+  const [removed] = columns.splice(index, 1)
+  if (!removed.key) delete form.value.widths[removed.id]
+  syncColumnSettings()
+}
+const addBlankColumnAfter = key => {
+  if (!columnEditing.value) return
+  const columns = ensureColumnLayout()
+  if (columns.length >= 64) return
+  const index = columns.findIndex(column => column.id === key)
+  if (index < 0) return
+  const previous = columns[index]
+  const id = newBlankColumnId()
+  form.value.widths[id] = form.value.widths[previous.id] ?? form.value.widths[previous.key] ?? example.value.widths[previous.key] ?? example.value.widths.remark
+  columns.splice(index + 1, 0, { id, key: null })
+  syncColumnSettings()
 }
 const applyColumnOrder = (order, hidden) => {
   form.value.columnOrder = order
   form.value.hiddenKeys = hidden
+  const columns = ensureColumnLayout()
+  const nextKeys = order.filter(key => !hidden.includes(key))
+  let nextIndex = 0
+  const nextColumns = []
+  for (const column of columns) {
+    if (column.key) {
+      const key = nextKeys[nextIndex++]
+      if (key) nextColumns.push({ ...column, key })
+    } else {
+      nextColumns.push(column)
+    }
+  }
+  while (nextIndex < nextKeys.length) {
+    const key = nextKeys[nextIndex++]
+    nextColumns.push({ id: uniqueColumnId(key, nextColumns), key })
+  }
+  form.value.columnLayout = nextColumns
+  syncColumnSettings()
+}
+
+const startColumnDrag = (key, event) => binding.startDrag('column', key, event)
+const startMetadataDrag = (key, event) => binding.startDrag('metadata', key, event)
+
+function bindField(type, key, target, field) {
+  if (!bindingActive.value) return
+  if (type === 'metadata') {
+    form.value.metadata[key] = target
+    return
+  }
+  const columns = ensureColumnLayout()
+  const targetIndex = columns.findIndex(column => column.id === target.columnId)
+  if (targetIndex < 0) return
+  if (field?.sourceId) {
+    const sourceIndex = columns.findIndex(column => column.id === field.sourceId)
+    if (sourceIndex < 0 || sourceIndex === targetIndex) return
+    const [column] = columns.splice(sourceIndex, 1)
+    const nextTargetIndex = columns.findIndex(item => item.id === target.columnId)
+    columns.splice(nextTargetIndex + Number(target.after), 0, column)
+    syncColumnSettings()
+    return
+  }
+  if (!key) return
+  const sourceIndex = columns.findIndex(column => column.key === key)
+  if (sourceIndex === targetIndex) return
+  const targetKey = columns[targetIndex].key
+  columns[targetIndex].key = key
+  if (sourceIndex >= 0) columns[sourceIndex].key = targetKey
+  syncColumnSettings()
 }
 
 onMounted(load)
@@ -858,6 +1025,8 @@ onMounted(load)
 }
 
 .margin-page::before { display: block; height: 100%; border: 1px dashed #71a5f1; content: ''; }
+.binding-settings { display: grid; gap: 7px; margin-top: 12px; padding: 10px 0 12px; border-bottom: 1px solid var(--studio-border); }
+.binding-settings h3:not(:first-child) { margin-top: 4px; }
 .column-list { gap: 6px; margin-top: 12px; }
 .column-row {
   display: grid;
@@ -871,6 +1040,7 @@ onMounted(load)
 }
 
 .column-row.is-hidden { background: var(--studio-soft); color: var(--studio-muted); }
+.blank-column-mark { width: 28px; color: var(--studio-muted); text-align: center; }
 .column-visibility { width: 28px; min-height: 28px; padding: 0; }
 .column-visibility[aria-pressed="true"] { color: var(--studio-accent); }
 .column-width span { color: var(--studio-muted); font-size: 12px; white-space: nowrap; }

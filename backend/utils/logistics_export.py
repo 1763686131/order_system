@@ -151,6 +151,91 @@ def _label(value, limit):
     return re.sub(r"[\t\n\r]", " ", INVALID_XML_TEXT.sub("", value)).strip()[:limit]
 
 
+def _normalize_column_layout(layout, settings):
+    keys = [key for key, _ in EXPORT_COLUMNS]
+    key_set = set(keys)
+    requested_hidden = set(settings["hiddenKeys"])
+    source = layout.get("columnLayout")
+    if not isinstance(source, list):
+        return [
+            {"id": key, "key": key}
+            for key in settings["columnOrder"]
+            if key not in requested_hidden
+        ]
+
+    columns = []
+    ids = set()
+    bound = set()
+
+    def next_id(index):
+        candidate = f"blank-{index + 1}"
+        suffix = 1
+        while candidate in ids or candidate in key_set:
+            candidate = f"blank-{index + 1}-{suffix}"
+            suffix += 1
+        return candidate
+
+    for index, item in enumerate(source[:64]):
+        item = _object(item)
+        key = item.get("key")
+        if not isinstance(key, str) or key not in key_set or key in bound or key in requested_hidden:
+            key = None
+        column_id = item.get("id")
+        if not isinstance(column_id, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", column_id) or column_id in ids:
+            column_id = key if key and key not in ids else next_id(index)
+        elif key is None and column_id in key_set:
+            column_id = next_id(index)
+        ids.add(column_id)
+        if key:
+            bound.add(key)
+        columns.append({"id": column_id, "key": key})
+
+    if not columns:
+        return _normalize_column_layout({"columnLayout": None}, settings)
+    if not bound:
+        key = next((key for key in settings["columnOrder"] if key not in requested_hidden), keys[0])
+        columns[0]["key"] = key
+        bound.add(key)
+
+    order = [column["key"] for column in columns if column["key"]]
+    order.extend(key for key in settings["columnOrder"] if key not in bound)
+    settings["columnOrder"] = order
+    settings["hiddenKeys"] = [key for key in keys if key not in bound]
+    return columns
+
+
+def _columns_for_export(layout, settings):
+    source = layout.get("columnLayout")
+    if not isinstance(source, list):
+        return [{"id": key, "key": key} for key in settings["columnOrder"]]
+
+    hidden = set(settings["hiddenKeys"])
+    requested = [key for key in settings["columnOrder"] if key not in hidden]
+    columns = []
+    next_key = 0
+    used_ids = {column["id"] for column in source}
+    for column in source:
+        key = column.get("key")
+        if key is None:
+            columns.append(column)
+            continue
+        if key in hidden:
+            continue
+        if next_key < len(requested):
+            columns.append({**column, "key": requested[next_key]})
+            next_key += 1
+
+    for key in requested[next_key:]:
+        column_id = key if key not in used_ids else f"field-{key}"
+        suffix = 1
+        while column_id in used_ids:
+            column_id = f"field-{key}-{suffix}"
+            suffix += 1
+        used_ids.add(column_id)
+        columns.append({"id": column_id, "key": key})
+    return columns
+
+
 def _style_options(value):
     style = _object(value)
     result = _bounded_numbers(style, ("size",), 8, 48)
@@ -168,14 +253,17 @@ def normalize_template_layout(value):
     """Accept only the editable parts of the logistics workbook layout."""
     layout = _object(value)
     settings = normalize_export_settings(layout)
+    column_layout = _normalize_column_layout(layout, settings)
     metadata = _object(layout.get("metadata"))
     styles = _object(layout.get("styles"))
+    width_keys = set(settings["columnOrder"]) | {column["id"] for column in column_layout}
     return {
         "name": _label(layout.get("name"), 60),
         "title": _label(layout.get("title"), 100) or DEFAULT_TITLE,
         "columnOrder": settings["columnOrder"],
         "hiddenKeys": settings["hiddenKeys"],
-        "widths": _bounded_numbers(layout.get("widths"), settings["columnOrder"], 5, 100),
+        "columnLayout": column_layout,
+        "widths": _bounded_numbers(layout.get("widths"), width_keys, 5, 100),
         "heights": _bounded_numbers(layout.get("heights"), LAYOUT_REGIONS, 12, 120),
         "styles": {key: _style_options(styles.get(key)) for key in LAYOUT_REGIONS},
         "metadata": {
@@ -414,7 +502,7 @@ def _set_inline_text(cell, value):
 
 def _write_cell(row, row_index, column_index, key, value, styles):
     attrs = {"r": f"{_column_name(column_index + 1)}{row_index}"}
-    style = styles.get(key)
+    style = styles.get(key) if key is not None else styles.get("date")
     if style is not None:
         attrs["s"] = style
     cell = ET.SubElement(row, _tag("c"), attrs)
@@ -477,7 +565,7 @@ def logistics_template_example():
     }
 
 
-def _replace_columns(sheet_root, ordered_keys, hidden_keys, widths):
+def _replace_columns(sheet_root, columns, hidden_keys, widths):
     cols_node = sheet_root.find(_tag("cols"))
     if cols_node is None:
         cols_node = ET.Element(_tag("cols"))
@@ -489,15 +577,17 @@ def _replace_columns(sheet_root, ordered_keys, hidden_keys, widths):
         cols_node.remove(child)
 
     original_indexes = {key: index for index, key in enumerate(TEMPLATE_COLUMN_KEYS)}
-    for target_index, key in enumerate(ordered_keys, start=1):
-        style_source = "date" if key == "orderDate" else key
+    for target_index, descriptor in enumerate(columns, start=1):
+        key = descriptor.get("key")
+        style_source = "date" if key in (None, "orderDate") else key
         source_index = original_indexes[style_source]
         template = templates.get(source_index, default_template)
         column = copy.deepcopy(template) if template is not None else ET.Element(_tag("col"))
         column.set("min", str(target_index))
         column.set("max", str(target_index))
-        if key in widths:
-            column.set("width", str(widths[key]))
+        width = widths.get(descriptor["id"], widths.get(key))
+        if width is not None:
+            column.set("width", str(width))
             column.set("customWidth", "1")
         if key in hidden_keys:
             column.set("hidden", "1")
@@ -507,12 +597,12 @@ def _replace_columns(sheet_root, ordered_keys, hidden_keys, widths):
 
     if default_template is not None:
         trailing = copy.deepcopy(default_template)
-        trailing.set("min", str(len(ordered_keys) + 1))
+        trailing.set("min", str(len(columns) + 1))
         trailing.set("max", "16379")
         cols_node.append(trailing)
 
 
-def _replace_body_merges(sheet_root, groups, ordered_keys, enabled):
+def _replace_body_merges(sheet_root, columns, enabled):
     merges = sheet_root.find(_tag("mergeCells"))
     if merges is None:
         merges = ET.Element(_tag("mergeCells"))
@@ -525,11 +615,13 @@ def _replace_body_merges(sheet_root, groups, ordered_keys, enabled):
         if match and int(match.group()) >= 4:
             merges.remove(child)
 
-    positions = {key: index for index, key in enumerate(ordered_keys)}
+    positions = {column["key"]: index for index, column in enumerate(columns) if column.get("key")}
     for first_row, last_row in groups:
         if not enabled or first_row == last_row:
             continue
         for key in MERGED_ORDER_FIELDS:
+            if key not in positions:
+                continue
             column = _column_name(positions[key] + 1)
             ET.SubElement(merges, _tag("mergeCell"), {
                 "ref": f"{column}{first_row}:{column}{last_row}"
@@ -572,11 +664,11 @@ def _set_metadata_row(row, merges, visible, values, positions, column_count):
         row.set("ht", str(22 + 17 * sum(map(len, groups))))
 
 
-def _set_header_rows(sheet_root, author, date_range, count, ordered_keys, hidden_keys, layout):
+def _set_header_rows(sheet_root, author, date_range, count, columns, hidden_keys, layout):
     sheet_data = sheet_root.find(_tag("sheetData"))
     rows = {int(row.get("r", "0")): row for row in sheet_data.findall(_tag("row"))}
-    visible = [index for index, key in enumerate(ordered_keys, 1) if key not in hidden_keys]
-    last = len(ordered_keys)
+    visible = [index for index, column in enumerate(columns, 1) if column.get("key") not in hidden_keys]
+    last = len(columns)
     merges = sheet_root.find(_tag("mergeCells"))
     for cell in list(merges):
         if cell.get("ref", "") in ("A1:I1", "G2:I2"):
@@ -610,9 +702,9 @@ def _set_header_rows(sheet_root, author, date_range, count, ordered_keys, hidden
     for child in list(rows[3]):
         rows[3].remove(child)
     labels = dict(EXPORT_COLUMNS)
-    for index, key in enumerate(ordered_keys, 1):
+    for index, column in enumerate(columns, 1):
         cell = ET.SubElement(rows[3], _tag("c"), {"r": f"{_column_name(index)}3", "s": "5"})
-        _set_inline_text(cell, labels[key])
+        _set_inline_text(cell, labels.get(column.get("key"), ""))
     for number, region in enumerate(LAYOUT_REGIONS[:3], 1):
         row = rows[number]
         row.set("spans", f"1:{last}")
@@ -629,8 +721,8 @@ def build_logistics_workbook(records, settings=None, author="", date_range="", l
 
     layout = normalize_template_layout(layout) if layout is not None else {}
     config = normalize_export_settings({**layout, **_object(settings)})
-    ordered_keys = config["columnOrder"]
-    hidden_keys = set(config["hiddenKeys"])
+    columns = _columns_for_export(layout, config)
+    hidden_keys = set() if isinstance(layout.get("columnLayout"), list) else set(config["hiddenKeys"])
     record_rows = [
         _record_rows(record, serial, config)
         for serial, record in enumerate(records, start=1)
@@ -658,8 +750,8 @@ def build_logistics_workbook(records, settings=None, author="", date_range="", l
         primary_styles["orderDate"] = primary_styles["date"]
     if "date" in continuation_styles:
         continuation_styles["orderDate"] = continuation_styles["date"]
-    _replace_columns(sheet_root, ordered_keys, hidden_keys, layout.get("widths", {}))
-    header_rows = _set_header_rows(sheet_root, author, date_range, len(record_rows), ordered_keys, hidden_keys, layout)
+    _replace_columns(sheet_root, columns, hidden_keys, layout.get("widths", {}))
+    header_rows = _set_header_rows(sheet_root, author, date_range, len(record_rows), columns, hidden_keys, layout)
     body_height = str(layout.get("heights", {}).get("body", 33))
 
     styles = layout.get("styles", {})
@@ -694,27 +786,29 @@ def build_logistics_workbook(records, settings=None, author="", date_range="", l
         for line_index, values in enumerate(rows):
             styles = primary_styles if line_index == 0 else continuation_styles
             row = ET.SubElement(sheet_data, _tag("row"), {
-                "r": str(row_index), "ht": body_height, "customHeight": "1", "spans": f"1:{len(ordered_keys)}"
+                "r": str(row_index), "ht": body_height, "customHeight": "1", "spans": f"1:{len(columns)}"
             })
-            for column_index, key in enumerate(ordered_keys):
-                value = None if key in hidden_keys else values.get(key)
+            for column_index, column in enumerate(columns):
+                key = column.get("key")
+                value = None if key is None or key in hidden_keys else values.get(key)
                 _write_cell(row, row_index, column_index, key, value, styles)
             row_index += 1
         groups.append((first_row, row_index - 1))
 
     while row_index < 4 + target_body_count:
         row = ET.SubElement(sheet_data, _tag("row"), {
-            "r": str(row_index), "ht": body_height, "customHeight": "1", "spans": f"1:{len(ordered_keys)}"
+            "r": str(row_index), "ht": body_height, "customHeight": "1", "spans": f"1:{len(columns)}"
         })
-        for column_index, key in enumerate(ordered_keys):
+        for column_index, column in enumerate(columns):
+            key = column.get("key")
             _write_cell(row, row_index, column_index, key, None, primary_styles)
         row_index += 1
 
-    _replace_body_merges(sheet_root, groups, ordered_keys, layout.get("mergeOrderCells", True))
+    _replace_body_merges(sheet_root, groups, columns, layout.get("mergeOrderCells", True))
     dimension = sheet_root.find(_tag("dimension"))
     last_row = max(27, row_index - 1)
     if dimension is not None:
-        dimension.set("ref", f"A1:{_column_name(len(ordered_keys))}{last_row}")
+        dimension.set("ref", f"A1:{_column_name(len(columns))}{last_row}")
     package[sheet_path] = (package[sheet_path][0], ET.tostring(
         sheet_root, encoding="utf-8", xml_declaration=True
     ))

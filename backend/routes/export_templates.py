@@ -29,7 +29,7 @@ def _error(message, status):
 def _serialize(row):
     return {
         "id": row["id"],
-        "layout": json.loads(row["draft_json"]),
+        "layout": normalize_template_layout(json.loads(row["draft_json"])),
         "version": row["version"],
         "revision": row["revision"],
         "hasUnpublishedChanges": row["draft_json"] != row["published_json"],
