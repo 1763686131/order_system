@@ -25,8 +25,11 @@
 
 公司资质的游客读取接口 `GET /api/hr/qualifications/share/{token}` 是本模块的匿名例外：只按随机分享标识和数据库开关返回单个文件，游客页面不携带登录 Cookie。目录、文件管理及分享设置接口仍使用上述 Session 和后台权限校验，详见[第 21 章](#21-公司资质自定义文件与二维码分享)。
 
-除文件上传接口外，请求和响应均使用 JSON。常见错误响应包含 `message` 或
-`error` 字段，前端应优先显示服务端返回的信息。
+业务请求和返回默认使用 JSON。文件上传、下载和事件流使用各接口标注的内容类型。常见错误响应包含 `message` 或 `error`，前端可显示服务端返回的信息。
+
+### 服务健康检查
+
+`GET /api/health` 返回 `status`、`message` 和 `serverDate`。服务可用时 `status` 为 `ok`，`serverDate` 是服务端日期，格式为 `YYYY-MM-DD`。
 
 ### 公共单据表单调用约定
 
@@ -132,7 +135,7 @@
 6. [运营商标签管理](#6-运营商标签管理)
 7. [客户管理](#7-客户管理)
 8. [原材料触屏出库](#8-原材料触屏出库)
-9. [运费记录管理](#9-运费记录管理)
+9. [运费记录管理](#9-运费记录管理已移除)
 10. [人事检测报告文件管理](#10-人事检测报告文件管理)
 11. [供应商与入库管理](#11-供应商与入库管理)
 12. [收款单与应收核销](#12-收款单与应收核销)
@@ -143,8 +146,9 @@
 17. [留言、附件与审核通知](#17-留言附件与审核通知)
 18. [操作日志](#18-操作日志)
 19. [物流复制字段配置](#19-物流复制字段配置)
-20. [固固助手（GuGu）与 AI 配置](#20-gugu-ai)
+20. [固固助手（GuGu）与 AI 配置](#20-固固助手gugu与-ai-配置)
 21. [公司资质自定义文件与二维码分享](#21-公司资质自定义文件与二维码分享)
+22. [Excel 导出模板与导出设置](#22-excel-导出模板与导出设置)
 
 ---
 
@@ -2547,6 +2551,10 @@ receipt_image: File (图片文件)
 
 8. **前端视觉标识**：期初欠款记录使用黄色标签（#d97706 背景），储值记录使用蓝色标签（#0891b2 背景），与普通订单和收款记录明确区分。
 
+### 7.8 获取指定客户的当前应收
+
+`GET /api/customers/{id}/receivable` 返回 `{ "receivable": 0 }`。`receivable` 取客户当前应收，缺省值为 `0`。客户不存在时返回 `404`。
+
 ---
 
 ## 8. 原材料触屏出库
@@ -4025,13 +4033,19 @@ GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&l
 
 单据编号格式为 `SK + YYYYMMDD + 三位流水号`。预览编号仅供录入界面展示，最终编号在保存事务内重新生成，防止并发重复。
 
+### 12.2.1 查询可核销的客户欠款单据
+
+`GET /api/customers/{id}/receivable-documents` 返回 `customerId`、`customerName`、`receivable`、`items` 和 `total`。客户不存在时返回 `404`。
+
+`items` 仅包含尚有余额的期初欠款、销售订单及兼容流水，按单据日期从早到晚排序。每项包含 `sourceType`、`sourceId`、`documentNo`、`documentDate`、`amount` 和 `outstandingAmount`。手动核销提交选中的来源标识和分配金额，审核时后端重新校验余额。
+
 ### 12.3 上传收款附件
 
 - **URL**: `/api/payment-receipts/attachments`
 - **Method**: `POST`
 - **Content-Type**: `multipart/form-data`
 - **文件字段**: `attachment`
-- **限制**: 支持 JPG、JPEG、PNG、WebP、GIF，最大 10MB
+- **限制**: 支持 JPG、JPEG、PNG、WebP、GIF，整个 multipart 请求体上限为 10 MiB
 
 接口把图片保存到路径配置 `receiptAttachmentPath` 对应目录下的 `YYYY-MM/` 子目录，默认 `uploads/payment-receipts/YYYY-MM/`。响应 `attachmentUrl` 为 `/api/payment-receipts/attachments/{token}`，数据库保存访问地址和上传时的实际存储目录；目录配置变更后历史附件仍可访问。
 
@@ -4389,7 +4403,7 @@ GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&l
 
 系统路径配置保存在 SQLite 的 `system_settings` 表中。检测报告模块使用键 `reports.path` 保存报告根目录；银行卡背景图和银行图标分别使用 `bank_cards.bg_path`、`bank_cards.icon_path`；收款单附件和供应商付款单附件分别使用 `payment_receipts.attachment_path`、`supplier_payments.attachment_path`。相关上传接口读取当前目录，附件记录保留各文件原存储目录，因此修改配置不影响历史附件访问。默认目录分别为 `uploads/payment-receipts` 和 `uploads/supplier-payments`。
 
-同属 `/api/settings` 的固固助手服务商配置接口见 [第 20 章](#20-gugu-ai)，其读取和写入均要求 `admin.route.system.settings` 权限。
+固固助手服务商配置的读取和写入均要求 `admin.route.system.settings` 权限。见[第 20 章](#20-固固助手gugu与-ai-配置)。
 
 ### 15.1 获取路径配置
 
@@ -5900,7 +5914,7 @@ CREATE TABLE logistics_copy_settings (
 
 后端依赖 `cryptography>=42,<47`。加密密钥由 Flask `SECRET_KEY` 派生，启动时优先读取 `APP_SECRET_KEY`，否则使用自动持久化的 `data/.app_secret_key`（容器内 `/app/data/.app_secret_key`）。数据库备份和迁移需保留对应的密钥文件或相同环境变量；更换密钥后，已有 API 密钥无法解密，需在系统设置中重新输入并保存。
 
-聊天时浏览器只调用本系统接口，由后端附加密钥并请求服务商。离线部署可使用 `Settings/order-backend.tar` 导入包含依赖的后端镜像，但云端聊天仍需后端联网；内网兼容服务可通过自定义配置接入。Windows `backend/start.bat` 直接运行 Docker，NAS 的 `docker-compose.yml` 使用其独立的宿主机挂载路径，具体命令见 [README 部署说明](../README.md#离线部署)。
+聊天时浏览器只调用本系统接口，由后端附加密钥并请求服务商。云端聊天需后端访问服务商，内网可通过自定义配置接入兼容服务。Docker 镜像和命令见[离线部署](部署说明.md#离线部署)。
 
 ---
 
@@ -7158,11 +7172,61 @@ Flask 提供的分享页面外壳同样设置禁止缓存、来源和搜索索�
 
 面向客户使用时，须先部署客户可达的系统域名，建议 HTTPS，再通过该地址打开后台生成二维码。`localhost` 或仅公司内网可达的地址不会因为开启分享而变为外网可达，变更域名/端口后须重新生成二维码图片。反向代理需要支持分享页面的直接打开/刷新，以及 `/api/hr/qualifications/share/{token}` 的转发，不应缓存其响应或将整个后台/API 放开匿名访问。若代理另设统一登录，仅按需放行分享页面、所需静态资源和对应只读接口。
 
-前端发布仍需将构建结果部署到 Flask 实际读取的 `frontend/`，同时更新并重启后端。上线后使用未登录浏览器检查开启、关闭和后台登录拦截，具体步骤见 [README 的公司资质说明](../README.md#公司资质与外部二维码)及[游客二维码部署](../README.md#游客二维码部署)。
+前端发布需将构建结果同步到 Flask 读取的 `frontend/`，并更新和重启后端。上线后用未登录浏览器检查分享开关和后台登录拦截。见[公司资质操作](使用与维护.md#公司资质与外部二维码)及[游客二维码与反向代理](部署说明.md#游客二维码与反向代理)。
+
+## 22. Excel 导出模板与导出设置
+
+模板工作台要求登录后台并具备 `admin.route.system.settings` 权限。分类为 `logistics`、`sales-orders` 和 `reconciliation`，每个分类有各自的字段和信息行配置。
+
+### 22.1 模板分类与草稿
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/export-templates/categories` | 返回可用分类 `{ categories: [{ scope, label }] }` |
+| `GET /api/export-templates/{scope}` | 返回分类信息、字段、元数据字段、草稿模板、内置模板及预览样例 |
+| `POST /api/export-templates/{scope}` | 传入 `layout` 新建草稿 |
+| `PUT /api/export-templates/{scope}/{id}` | 传入 `layout` 和当前 `revision` 更新草稿 |
+| `POST /api/export-templates/{scope}/{id}/publish` | 传入当前 `revision` 发布草稿 |
+| `POST /api/export-templates/logistics/preview` | 生成物流分类的 `.xlsx` 预览文件 |
+
+读取分类会返回 `category`、`fields`、`metadataFields`、`templates`、`builtin` 和 `example`。编辑时可以从响应中的 `builtin` 或草稿 `layout` 开始，按需更新以下字段。
+
+| 字段 | 用途 |
+| --- | --- |
+| `name`、`title` | 模板名称和工作表标题。新建及更新要求填写独立于内置模板的名称 |
+| `columnOrder`、`hiddenKeys`、`columnLayout` | 分类内的字段顺序、隐藏字段及实际列布局。`columnLayout` 每项为 `{ id, key }`，空白列的 `key` 为 `null` |
+| `metadata` | 信息行字段到 `left`、`right` 或 `hidden` 的映射 |
+| `widths`、`heights`、`styles`、`margins` | 列宽、区域行高、单元格样式和页边距。区域键为 `title`、`info`、`header`、`body` |
+| `mergeTitle`、`mergeOrderCells` | 控制标题合并和同单据的共用字段合并 |
+
+保存或发布成功返回 `{ template }`。模板对象包含 `id`、`layout`、`version`、`revision`、`hasUnpublishedChanges` 和 `updatedAt`。新建草稿的 `revision` 为 `1`，发布版本 `version` 为 `0`。更新草稿增加 `revision`。有新内容发布时，服务端保存发布快照，同时增加 `version` 和 `revision`。后续草稿编辑会保留上次发布的快照供业务导出使用。
+
+无效分类返回 `404`，无效请求返回 `400`。更新或发布时遇到版本冲突返回 `409`，客户端应重新加载后再编辑。发布接口在模板不存在时返回 `404`。
+
+物流预览接收 `{ "layout": { ... } }`。为内置样表预览时，可同时传 `"builtin": true`。成功响应为 `运费记录单-模板预览.xlsx`。销售订单和客户对账预览由浏览器生成，样表也在浏览器本地读取。
+
+### 22.2 账号级导出字段设置
+
+`GET/PUT /api/export-settings/{scope}` 使用后台会话并按业务范围校验权限。配置按 `(user_id, scope)` 保存于 `user_export_settings`。保存请求体为 `{ "settings": { "columnOrder": [...], "hiddenKeys": [...], "templateId": 123 } }`，服务端过滤范围外的字段并补齐缺失字段。
+
+可配置范围为 `sales-orders`、`reconciliation`、`customers`、`suppliers`、`purchase-inbound`、`purchase-orders`、`supplier-payments`、`payment-history`、`receivables`、`payables` 和 `employees`。GET 返回 `{ settings, templates }`，PUT 返回 `{ settings }`。仅销售订单和对账范围使用 `templateId`、`templateLayout` 和模板列表，其中 `0` 为默认样表，`null` 为系统默认格式，正整数引用已发布模板。销售订单设置需同时拥有销售订单页面权限及 `admin.sales.order.export`，客户对账设置需拥有 `admin.route.finance.receivables`。
+
+### 22.3 物流导出
+
+物流导出要求 `admin.route.sales.logistics` 和 `touch.order.read`。账号设置保存在 `logistics_export_settings`，模板来自物流分类。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/logistics-shipments/export-settings` | 读取当前账号字段设置与已发布物流模板 |
+| `PUT /api/logistics-shipments/export-settings` | 传入 `settings` 保存账号导出偏好 |
+| `POST /api/logistics-shipments/export` | 按提交的记录标识生成物流 `.xlsx`，单次支持 1 至 2000 条 |
+
+导出请求的 `records` 包含 `{ type, id }` 条目，`type` 取 `order`（销售来源订单）或 `shipment`（独立物流单），`id` 为正整数。可选 `dateRange` 用于显示日期范围。`settings` 可包含列顺序、隐藏字段、模板 `templateId`、`goodsNameMode`（`all` 或 `first`）和 `addressLength`（`all` 或 `6`）。后端移除重复标识并按账号门店范围筛选，下载文件为 `运费记录单-YYYYMMDD.xlsx`。模板无已发布版本，或筛选后无可导出记录时返回 `404`。
+
+模板工作台的操作方法见[表格导出功能](表格导出功能.md#分类-excel-模板工作台)。
 
 ## 技术支持
 
-如有问题，请联系开发团队或查看：
-- 项目说明：[README.md](../README.md)
-- 数据迁移：[本文数据迁移章节](#数据迁移)
-- 后端测试目录：[backend/tests/](../backend/tests/)
+- [项目首页](../README.md)
+- [数据迁移](#数据迁移)
+- [自动化测试](../tests/)
