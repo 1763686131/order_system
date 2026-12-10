@@ -1,5 +1,5 @@
 <template>
-  <div ref="scrollArea" class="sheet-scroll" tabindex="0" aria-label="运费记录单样例，可滚动查看">
+  <div ref="scrollArea" class="sheet-scroll" tabindex="0" :aria-label="`${layout.title}样例，可滚动查看`">
     <div v-if="binding" class="binding-targets" role="group" aria-label="信息行字段放置位置" @keydown.esc.stop="binding.clear">
       <span>信息行</span>
       <button
@@ -30,7 +30,7 @@
             <th :colspan="layout.mergeTitle ? columns.length : 1" scope="colgroup">{{ layout.title.trim() || '运费记录单' }}</th>
             <td v-if="!layout.mergeTitle && columns.length > 1" :colspan="columns.length - 1"></td>
           </tr>
-          <tr v-bind="regionAttributes('info')" :style="regionStyles.info" :class="borderClass('info')">
+          <tr v-if="metadataSlots.length" v-bind="regionAttributes('info')" :style="regionStyles.info" :class="borderClass('info')">
             <td v-for="(slot, index) in metadataSlots" :key="index" :colspan="slot.span">{{ slot.text }}</td>
           </tr>
           <tr
@@ -106,11 +106,14 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { normalizeLogisticsColumnLayout } from '@/utils/logisticsExport'
+import { LOGISTICS_EXPORT_COLUMNS, LOGISTICS_EXPORT_METADATA_FIELDS, normalizeLogisticsColumnLayout } from '@/utils/logisticsExport'
 
 const props = defineProps({
   layout: { type: Object, required: true },
   example: { type: Object, required: true },
+  scope: { type: String, default: 'logistics' },
+  fields: { type: Array, default: () => LOGISTICS_EXPORT_COLUMNS },
+  metadataFields: { type: Array, default: () => LOGISTICS_EXPORT_METADATA_FIELDS },
   builtin: { type: Boolean, default: false },
   fit: { type: Boolean, default: true },
   showMargins: { type: Boolean, default: true },
@@ -131,7 +134,7 @@ let resizeObserver
 let resizeFrame
 let columnExitTimer = null
 
-const columns = computed(() => normalizeLogisticsColumnLayout(props.layout))
+const columns = computed(() => normalizeLogisticsColumnLayout(props.layout, props.fields))
 const boundColumnCount = computed(() => columns.value.filter(column => column.key).length)
 const activeColumnId = computed(() => {
   if (!props.columnEditing || props.binding?.dragging) return null
@@ -139,7 +142,10 @@ const activeColumnId = computed(() => {
     .find(id => columns.value.some(column => column.id === id)) ?? null
 })
 const mergedFields = computed(() => new Set(props.layout.mergeOrderCells ? props.example.mergedFields : []))
-const columnWidth = column => Math.round((props.layout.widths[column.id] ?? props.layout.widths[column.key] ?? props.example.widths[column.key] ?? props.example.widths.remark) * 7 + 5)
+const columnWidth = column => {
+  const fieldWidth = props.fields.find(field => field.key === column.key)?.width
+  return Math.round((props.layout.widths[column.id] ?? props.layout.widths[column.key] ?? props.example.widths[column.key] ?? fieldWidth ?? 14) * 7 + 5)
+}
 const sheetWidth = computed(() => columns.value.reduce((sum, column) => sum + columnWidth(column), 0))
 
 const paperStyle = computed(() => {
@@ -223,25 +229,24 @@ const headerTarget = column => {
 }
 
 const metadataSlots = computed(() => {
-  const values = {
-    author: '制单人：示例制单人',
-    dateRange: `日期：${props.example.dateRange}`,
-    count: `共 ${props.example.records.length} 单`
-  }
+  const values = props.metadataFields.map(field => {
+    const value = props.example.metadataValues?.[field.key]
+      ?? (field.key === 'author' ? '示例制单人' : field.key === 'dateRange' ? props.example.dateRange : field.key === 'count' ? String(props.example.records.length) : '')
+    return { key: field.key, text: value === '' ? '' : `${field.prefix || `${field.label}：`}${value}${field.suffix || ''}` }
+  }).filter(field => field.text && props.layout.metadata[field.key] !== 'hidden')
   const count = columns.value.length
-  if (props.builtin) {
+  if (!values.length) return []
+  if (props.builtin && props.scope === 'logistics') {
+    const byKey = new Map(values.map(field => [field.key, field.text]))
     return [
       { span: 1, text: '' },
-      { span: 1, text: values.author },
+      { span: 1, text: byKey.get('author') || '' },
       { span: 4, text: '' },
-      { span: count - 6, text: `${values.dateRange}    ${values.count}` }
+      { span: count - 6, text: [byKey.get('dateRange'), byKey.get('count')].filter(Boolean).join('    ') }
     ]
   }
-  const groupParts = side => Object.entries(values)
-    .filter(([key]) => props.layout.metadata[key] === side)
-    .map(([, value]) => value)
-  const left = groupParts('left')
-  const right = groupParts('right')
+  const left = values.filter(({ key }) => props.layout.metadata[key] === 'left').map(({ text }) => text)
+  const right = values.filter(({ key }) => props.layout.metadata[key] === 'right').map(({ text }) => text)
   if (count < 4) return [{ span: count, text: [...left, ...right].join('\n') }]
   const split = Math.floor(count / 2)
   if (left.length && right.length) {
@@ -438,6 +443,7 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
   vertical-align: middle;
 }
+.example-sheet [data-region="title"] th { white-space: pre-line; }
 
 .border-thin > * {
   border: 1px solid #485161;

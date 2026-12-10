@@ -4,11 +4,18 @@
     <div v-if="loading" class="status-panel" role="status">正在加载模板…</div>
     <div v-else-if="!builtin" class="status-panel" role="alert">
       {{ notice.text }}
-      <button type="button" class="button" @click="load">重新加载</button>
+      <button type="button" class="button" @click="load()">重新加载</button>
     </div>
     <template v-else>
       <header class="studio-toolbar">
         <div class="template-controls">
+          <label class="category-picker" :title="currentCategory?.label || '模板分类'">
+            <span>{{ currentCategory?.label || '模板分类' }}</span>
+            <ChevronDown aria-hidden="true" />
+            <select aria-label="切换模板分类" :value="scope" :disabled="busy || loading" @change="changeCategory($event.target.value)">
+              <option v-for="category in categories" :key="category.scope" :value="category.scope">{{ category.label }}</option>
+            </select>
+          </label>
           <label class="template-picker" :title="`${form.name || '未命名模板'} · ${activeBadge}`">
             <FileSpreadsheet class="template-icon" aria-hidden="true" />
             <span class="template-name" aria-hidden="true">{{ form.name || '未命名模板' }}</span>
@@ -58,6 +65,9 @@
           <LogisticsExportPreview
             :layout="form"
             :example="example"
+            :scope="scope"
+            :fields="categoryFields"
+            :metadata-fields="categoryMetadataFields"
             :builtin="activeId === 0"
             :fit="fitPreview"
             :show-margins="showMargins"
@@ -105,12 +115,12 @@
               <fieldset class="inspector-fields" :disabled="editorDisabled">
                 <section class="settings-section fields">
                   <label>模板名称<input ref="nameInput" v-model="form.name" type="text" placeholder="输入模板名称" maxlength="60" required /></label>
-                  <label>表格标题<input v-model="form.title" type="text" placeholder="运费记录单" maxlength="100" /></label>
+                  <label>表格标题<input v-model="form.title" type="text" placeholder="输入表格标题" maxlength="100" /></label>
                 </section>
 
                 <section class="settings-section">
                   <h3>信息行位置</h3>
-                  <div v-for="field in LOGISTICS_EXPORT_METADATA_FIELDS" :key="field.key" class="property-row">
+                  <div v-for="field in categoryMetadataFields" :key="field.key" class="property-row">
                     <span>{{ field.label }}</span>
                     <div class="segmented-control" role="group" :aria-label="`${field.label}位置`">
                       <button
@@ -158,13 +168,13 @@
                   <h3>明细字段</h3>
                   <p>拖到左侧空白列，或点选字段后点击空白列表头。</p>
                   <LogisticsTemplateFieldPalette
-                    :fields="LOGISTICS_EXPORT_COLUMNS" label="可绑定的明细字段" :bound-keys="visibleColumns.map(column => column.key)"
+                    :fields="categoryFields" label="可绑定的明细字段" :bound-keys="visibleColumns.map(column => column.key)"
                     :selected="selectedColumnField" :disabled="busy"
                     @select="binding.select('column', $event)" @drag-field="startColumnDrag" @end-drag="binding.clear"
                   />
                   <h3>信息行字段</h3>
                   <LogisticsTemplateFieldPalette
-                    :fields="LOGISTICS_EXPORT_METADATA_FIELDS" label="可绑定的信息字段" :bound-keys="boundMetadata"
+                    :fields="categoryMetadataFields" label="可绑定的信息字段" :bound-keys="boundMetadata"
                     :selected="selectedMetadataField" :disabled="busy"
                     @select="binding.select('metadata', $event)" @drag-field="startMetadataDrag" @end-drag="binding.clear"
                   />
@@ -204,7 +214,7 @@
                         type="number" min="5" max="100" step="any"
                         :aria-label="`空白列宽度`"
                         :value.attr="form.widths[column.id]"
-                        :placeholder="numberHint(example.widths.remark)"
+                        :placeholder="numberHint(example.widths[categoryFields[0]?.key] ?? 14)"
                         @input="setNumber(form.widths, column.id, $event)"
                       />
                     </label>
@@ -277,7 +287,7 @@
         </aside>
       </div>
 
-      <LogisticsTemplateCreateDialog ref="createDialog" @direct="newTemplate(builtin, false, 'columns')" @import-layout="createImportedTemplate" />
+      <LogisticsTemplateCreateDialog ref="createDialog" :fields="categoryFields" :metadata-fields="categoryMetadataFields" @direct="newTemplate(builtin, false, 'columns')" @import-layout="createImportedTemplate" />
     </template>
 
     <TableColumnOrderDialog
@@ -285,7 +295,7 @@
       v-model:visible="orderDialog"
       title="模板字段顺序与显隐"
       :columns="orderedColumns"
-      :default-columns="LOGISTICS_EXPORT_COLUMNS"
+      :default-columns="categoryFields"
       :hidden-keys="form.hiddenKeys"
       @apply="applyColumnOrder"
     />
@@ -303,8 +313,14 @@ import TableColumnOrderDialog from '@/components/common/TableColumnOrderDialog.v
 import { useLogisticsFieldBinding } from '@/composables/useLogisticsFieldBinding'
 import { normalizeColumnOrder } from '@/composables/useTableColumnOrder'
 import { LOGISTICS_EXPORT_COLUMNS, LOGISTICS_EXPORT_METADATA_FIELDS, normalizeLogisticsColumnLayout } from '@/utils/logisticsExport'
+import { createExportTemplatePreview } from '@/utils/exportTemplatePreview'
 
-const endpoint = '/export-templates/logistics'
+const scope = ref('logistics')
+const categories = ref([])
+const categoryFields = ref(LOGISTICS_EXPORT_COLUMNS)
+const categoryMetadataFields = ref(LOGISTICS_EXPORT_METADATA_FIELDS)
+const currentCategory = computed(() => categories.value.find(category => category.scope === scope.value))
+const endpoint = computed(() => `/export-templates/${scope.value}`)
 const metadataPositions = [
   { key: 'left', label: '左侧' },
   { key: 'right', label: '右侧' },
@@ -353,8 +369,13 @@ const edges = [
 const templates = ref([])
 const builtin = ref(null)
 const example = ref(null)
-const activeId = ref(0)
+const activeIds = ref({ logistics: 0 })
+const activeId = computed({
+  get: () => activeIds.value[scope.value] ?? 0,
+  set: id => { activeIds.value = { ...activeIds.value, [scope.value]: id } }
+})
 const drafts = ref({})
+const localTemplates = ref({})
 const loading = ref(true)
 const pending = ref('')
 const busy = computed(() => Boolean(pending.value))
@@ -371,6 +392,7 @@ const stylePanel = ref(null)
 const createDialog = ref(null)
 const binding = useLogisticsFieldBinding(bindField)
 let localId = 0
+const draftKey = (id, categoryScope = scope.value) => `${categoryScope}:${id}`
 
 const templateBadge = entry => {
   if (entry.id < 0) return '未保存'
@@ -378,23 +400,23 @@ const templateBadge = entry => {
   return entry.hasUnpublishedChanges ? `V${entry.version} 草稿` : `V${entry.version}`
 }
 const templateOptionLabel = entry => {
-  const name = (drafts.value[entry.id]?.name ?? entry.layout.name) || '未命名模板'
+  const name = (drafts.value[draftKey(entry.id)]?.name ?? entry.layout.name) || '未命名模板'
   return `${name} · ${templateBadge(entry)}`
 }
 const selected = computed(() => templates.value.find(template => template.id === activeId.value))
-const form = computed(() => activeId.value ? drafts.value[activeId.value] : builtin.value)
-const orderedColumns = computed(() => normalizeColumnOrder(LOGISTICS_EXPORT_COLUMNS, form.value?.columnOrder))
+const form = computed(() => activeId.value ? drafts.value[draftKey(activeId.value)] : builtin.value)
+const orderedColumns = computed(() => normalizeColumnOrder(categoryFields.value, form.value?.columnOrder))
 const visibleColumns = computed(() => orderedColumns.value.filter(column => !form.value.hiddenKeys.includes(column.key)))
-const tableColumns = computed(() => normalizeLogisticsColumnLayout(form.value || {}))
+const tableColumns = computed(() => normalizeLogisticsColumnLayout(form.value || {}, categoryFields.value))
 const blankColumns = computed(() => tableColumns.value.filter(column => !column.key))
 const visibleColumnCount = computed(() => visibleColumns.value.length)
-const boundMetadata = computed(() => LOGISTICS_EXPORT_METADATA_FIELDS.filter(field => form.value.metadata[field.key] !== 'hidden').map(field => field.key))
+const boundMetadata = computed(() => categoryMetadataFields.value.filter(field => form.value.metadata[field.key] !== 'hidden').map(field => field.key))
 const selectedColumnField = computed(() => binding.field?.type === 'column' ? binding.field.key : '')
 const selectedMetadataField = computed(() => binding.field?.type === 'metadata' ? binding.field.key : '')
 const editorDisabled = computed(() => !activeId.value || busy.value)
 const bindingActive = computed(() => !editorDisabled.value && activeTab.value === 'columns')
 const columnEditing = computed(() => !editorDisabled.value)
-watch([activeTab, activeId, busy], binding.clear)
+watch([activeTab, activeId, scope, busy], binding.clear)
 const dirty = computed(() => activeId.value < 0 || Boolean(selected.value &&
   JSON.stringify(form.value) !== JSON.stringify(selected.value.layout)))
 const canPublish = computed(() => activeId.value > 0 && !dirty.value && selected.value?.hasUnpublishedChanges)
@@ -416,7 +438,7 @@ let blankColumnCounter = 0
 
 const ensureColumnLayout = () => {
   if (!Array.isArray(form.value.columnLayout)) {
-    form.value.columnLayout = normalizeLogisticsColumnLayout(form.value).map(({ id, key }) => ({ id, key }))
+    form.value.columnLayout = normalizeLogisticsColumnLayout(form.value, categoryFields.value).map(({ id, key }) => ({ id, key }))
   }
   return form.value.columnLayout
 }
@@ -440,9 +462,9 @@ const syncColumnSettings = () => {
   const columns = ensureColumnLayout()
   const bound = columns.map(column => column.key).filter(Boolean)
   const boundSet = new Set(bound)
-  const previousOrder = normalizeColumnOrder(LOGISTICS_EXPORT_COLUMNS, form.value.columnOrder).map(column => column.key)
+  const previousOrder = normalizeColumnOrder(categoryFields.value, form.value.columnOrder).map(column => column.key)
   form.value.columnOrder = [...bound, ...previousOrder.filter(key => !boundSet.has(key))]
-  form.value.hiddenKeys = LOGISTICS_EXPORT_COLUMNS.map(column => column.key).filter(key => !boundSet.has(key))
+  form.value.hiddenKeys = categoryFields.value.map(column => column.key).filter(key => !boundSet.has(key))
 }
 
 const setNotice = (text = '', error = false) => { notice.value = { text, error } }
@@ -463,24 +485,47 @@ const apiError = async (error, fallback) => {
   setNotice(data?.error || data?.message || fallback, true)
 }
 
-const load = async () => {
+const load = async (nextScope = scope.value) => {
+  if (nextScope !== scope.value) {
+    localTemplates.value = {
+      ...localTemplates.value,
+      [scope.value]: templates.value.filter(template => template.id < 0)
+    }
+    scope.value = nextScope
+  }
   loading.value = true
   setNotice()
   try {
-    const result = await request.get(endpoint)
-    templates.value = result.templates
+    const categoryRequest = categories.value.length
+      ? Promise.resolve(null)
+      : request.get('/export-templates/categories')
+    const [categoryResult, result] = await Promise.all([
+      categoryRequest,
+      request.get(endpoint.value)
+    ])
+    if (categoryResult) categories.value = categoryResult.categories
+    const local = localTemplates.value[scope.value] || []
+    templates.value = [...local, ...result.templates]
     builtin.value = result.builtin
     example.value = result.example
+    categoryFields.value = result.fields
+    categoryMetadataFields.value = result.metadataFields
+    if (activeId.value && !templates.value.some(template => template.id === activeId.value)) activeId.value = 0
   } catch (error) {
-    await apiError(error, '加载物流模板失败')
+    await apiError(error, '加载模板分类失败')
   } finally {
     loading.value = false
   }
 }
 
+const changeCategory = nextScope => {
+  if (nextScope !== scope.value && categories.value.some(category => category.scope === nextScope)) load(nextScope)
+}
+
 const selectTemplate = id => {
   activeId.value = id
-  if (id && !drafts.value[id]) drafts.value[id] = clone(selected.value.layout)
+  const key = draftKey(id)
+  if (id && !drafts.value[key]) drafts.value[key] = clone(selected.value.layout)
   setNotice()
 }
 
@@ -517,7 +562,7 @@ const createImportedTemplate = importedLayout => addTemplate({ ...clone(builtin.
 
 const addTemplate = async (layout, tab) => {
   if (!Array.isArray(layout.columnLayout)) {
-    layout.columnLayout = normalizeLogisticsColumnLayout(layout).map(({ id, key }) => ({ id, key }))
+    layout.columnLayout = normalizeLogisticsColumnLayout(layout, categoryFields.value).map(({ id, key }) => ({ id, key }))
   }
   const id = --localId
   templates.value.unshift({ id, layout, version: 0 })
@@ -534,9 +579,13 @@ const addTemplate = async (layout, tab) => {
 
 const discardChanges = () => {
   const id = activeId.value
-  delete drafts.value[id]
+  delete drafts.value[draftKey(id)]
   if (id < 0) {
     templates.value = templates.value.filter(template => template.id !== id)
+    localTemplates.value = {
+      ...localTemplates.value,
+      [scope.value]: (localTemplates.value[scope.value] || []).filter(template => template.id !== id)
+    }
     selectTemplate(0)
   } else {
     editorReset.value += 1
@@ -546,8 +595,14 @@ const discardChanges = () => {
 
 const storeResponse = (id, template) => {
   const index = templates.value.findIndex(entry => entry.id === id)
-  templates.value.splice(index, 1, template)
-  delete drafts.value[id]
+  if (index >= 0) templates.value.splice(index, 1, template)
+  else templates.value.unshift(template)
+  delete drafts.value[draftKey(id)]
+  delete drafts.value[draftKey(template.id)]
+  localTemplates.value = {
+    ...localTemplates.value,
+    [scope.value]: (localTemplates.value[scope.value] || []).filter(entry => entry.id !== id)
+  }
   selectTemplate(template.id)
 }
 
@@ -577,7 +632,7 @@ const saveDraft = async () => {
   setNotice()
   try {
     const data = { layout: form.value, revision: selected.value.revision }
-    const result = id < 0 ? await request.post(endpoint, data) : await request.put(`${endpoint}/${id}`, data)
+    const result = id < 0 ? await request.post(endpoint.value, data) : await request.put(`${endpoint.value}/${id}`, data)
     storeResponse(id, result.template)
     setNotice('草稿已保存')
   } catch (error) {
@@ -593,9 +648,9 @@ const publish = async () => {
   pending.value = 'publish'
   setNotice()
   try {
-    const result = await request.post(`${endpoint}/${id}/publish`, { revision: selected.value.revision })
+    const result = await request.post(`${endpoint.value}/${id}/publish`, { revision: selected.value.revision })
     storeResponse(id, result.template)
-    setNotice(`V${result.template.version} 已发布，可在物流导出设置中选用`)
+    setNotice(`${currentCategory.value?.label || '模板'} V${result.template.version} 已发布`)
   } catch (error) {
     await apiError(error, '发布模板失败')
   } finally {
@@ -608,11 +663,13 @@ const downloadPreview = async () => {
   pending.value = 'preview'
   setNotice()
   try {
-    const blob = await request.post(`${endpoint}/preview`, { layout: form.value, builtin: activeId.value === 0 }, { responseType: 'blob' })
+    const blob = scope.value === 'logistics'
+      ? await request.post(`${endpoint.value}/preview`, { layout: form.value, builtin: activeId.value === 0 }, { responseType: 'blob' })
+      : createExportTemplatePreview({ layout: form.value, fields: categoryFields.value, metadataFields: categoryMetadataFields.value, example: example.value })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = '运费记录单-模板预览.xlsx'
+    link.download = `${(form.value.title || currentCategory.value?.label || '导出模板').replace(/[\\/:*?"<>|]/g, '_')}-模板预览.xlsx`
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   } catch (error) {
@@ -663,7 +720,7 @@ const addBlankColumnAfter = key => {
   if (index < 0) return
   const previous = columns[index]
   const id = newBlankColumnId()
-  form.value.widths[id] = form.value.widths[previous.id] ?? form.value.widths[previous.key] ?? example.value.widths[previous.key] ?? example.value.widths.remark
+  form.value.widths[id] = form.value.widths[previous.id] ?? form.value.widths[previous.key] ?? example.value.widths[previous.key] ?? 14
   columns.splice(index + 1, 0, { id, key: null })
   syncColumnSettings()
 }
@@ -772,6 +829,29 @@ onMounted(load)
   align-items: center;
   gap: 6px;
 }
+
+.category-picker {
+  position: relative;
+  display: flex;
+  flex: none;
+  max-width: 125px;
+  height: 36px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  border: 1px solid var(--studio-border);
+  border-radius: 8px;
+  background: #fff;
+  color: #354960;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.category-picker span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.category-picker svg { flex: none; width: 14px; height: 14px; }
+.category-picker:hover { background: var(--studio-soft); }
+.category-picker:focus-within { outline: 2px solid var(--studio-accent); outline-offset: 2px; }
+.category-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 
 .template-controls {
   flex: 1;
@@ -1062,6 +1142,7 @@ onMounted(load)
 
 @container (max-width: 390px) {
   .template-picker { padding: 0 5px; }
+  .category-picker { max-width: 90px; padding: 0 5px; }
   .template-picker .template-icon, .preview-hint { display: none; }
   .new-template, .toolbar-actions .button { width: 30px; }
 }

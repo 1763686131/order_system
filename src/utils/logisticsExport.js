@@ -39,8 +39,8 @@ export function normalizeLogisticsExportSettings(settings = {}) {
   }
 }
 
-export function normalizeLogisticsColumnLayout(layout = {}) {
-  const known = new Map(LOGISTICS_EXPORT_COLUMNS.map(column => [column.key, column]))
+export function normalizeLogisticsColumnLayout(layout = {}, fields = LOGISTICS_EXPORT_COLUMNS) {
+  const known = new Map(fields.map(column => [column.key, column]))
   if (Array.isArray(layout?.columnLayout)) {
     const ids = new Set()
     const keys = new Set()
@@ -59,9 +59,10 @@ export function normalizeLogisticsColumnLayout(layout = {}) {
     if (columns.length) return columns
   }
 
-  const settings = normalizeLogisticsExportSettings(layout)
-  const hidden = new Set(settings.hiddenKeys)
-  return settings.columnOrder
+  const order = normalizeColumnOrder(fields, layout?.columnOrder).map(column => column.key)
+  const hiddenKeys = normalizeHiddenColumnKeys(fields, layout?.hiddenKeys)
+  const hidden = new Set(hiddenKeys)
+  return order
     .filter(key => !hidden.has(key))
     .map(key => ({ id: key, key, label: known.get(key).label }))
 }

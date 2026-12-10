@@ -136,10 +136,29 @@
       v-model="salesExportDialogVisible"
       scope="sales-orders"
       :columns="salesExportColumns"
+      :default-settings="defaultSalesExportSettings"
       :exporting="salesExportBusy"
       title="销售订单导出字段设置"
       @export="exportSalesOrders"
-    />
+    >
+      <template #template-selector="{ templateId, templates, disabled, selectTemplate }">
+        <div class="logistics-export-template">
+          <label for="sales-order-export-template">Excel 模板</label>
+          <select
+            id="sales-order-export-template"
+            :value="templateId ?? ''"
+            :disabled="disabled"
+            @change="selectTemplate($event.target.value)"
+          >
+            <option value="">系统默认格式</option>
+            <option v-for="template in templates" :key="template.id" :value="template.id">
+              {{ template.name }} · V{{ template.version }}
+            </option>
+          </select>
+          <small v-if="templates.length">仅使用已发布模板，订单数据仍来自当前筛选结果</small>
+        </div>
+      </template>
+    </ExportSettingsDialog>
 
     <MobileOrderCreateWizard
       v-if="mobileCreateWizardOpen"
@@ -1839,6 +1858,7 @@ import { getStores } from '@/utils/storeHelper'
 import { copyTextWithExecCommand, copyToClipboard } from '@/utils/tools'
 import { toChineseMoney } from '@/utils/chineseMoney'
 import { DATA_STYLE, TITLE_STYLE, exportToExcel } from '@/utils/excelExport'
+import { exportTemplateWorkbook } from '@/utils/exportTemplateWorkbook'
 import { useAdminStickyPanel } from '@/composables/useAdminStickyPanel'
 import PrintTemplateSelector from '@/components/print/PrintTemplateSelector.vue'
 import MobileOrderEditor from '@/components/admin/MobileOrderEditor.vue'
@@ -2041,12 +2061,18 @@ const salesExportColumns = Object.freeze([
   { key: 'quantity', label: '数量' },
   { key: 'unit', label: '单位' },
   { key: 'unitPrice', label: '单价' },
+  { key: 'amount', label: '金额' },
+  { key: 'totalAmount', label: '合计金额' },
   { key: 'receivable', label: '应收金额' },
   { key: 'received', label: '已收金额' },
   { key: 'unreceived', label: '未收金额' },
   { key: 'status', label: '状态' },
   { key: 'remark', label: '备注' }
 ])
+const defaultSalesExportSettings = Object.freeze({
+  columnOrder: salesExportColumns.map(column => column.key),
+  hiddenKeys: ['amount', 'totalAmount']
+})
 onMounted(() => {
   if (setHeaderActions) {
     // 订单列表只显示导出按钮（新增订单按钮已移到顶部）
@@ -4382,7 +4408,17 @@ const exportSalesOrders = settings => {
         value: (order, item) => item?.price != null && item.price !== ''
           ? toNumber(item.price)
           : ''
-      }
+      },
+      {
+        key: 'amount',
+        title: '金额',
+        width: 14,
+        itemColumn: true,
+        value: (order, item) => item?.price != null && item?.quantity != null
+          ? Number((toNumber(item.price) * toNumber(item.quantity)).toFixed(2))
+          : ''
+      },
+      { key: 'totalAmount', title: '合计金额', width: 16, value: getReceivable }
     ]
 
     allColumns.push(
@@ -4410,6 +4446,45 @@ const exportSalesOrders = settings => {
     const endDate = filters.value.endDate || dates[dates.length - 1] || ''
     const periodText = startDate && endDate ? `${startDate}至${endDate}` : startDate || endDate
     const title = `销售单${periodText}`
+    if (settings.templateId && settings.templateLayout) {
+      const groups = records.map((order, orderIndex) => {
+        const goods = Array.isArray(order.order_goods) ? order.order_goods.filter(Boolean) : []
+        const items = goods.length > 0 ? goods : [null]
+        return {
+          rows: items.map((item, index) => Object.fromEntries(allColumns.map(column => [
+            column.key,
+            column.itemColumn || index === 0 ? column.value(order, item, orderIndex) : ''
+          ])))
+        }
+      })
+      const day = new Date().toISOString().slice(0, 10)
+      exportTemplateWorkbook({
+        filename: `销售订单-${day}`,
+        sheetName: '销售订单',
+        layout: settings.templateLayout,
+        title: /(?:19|20)\d{2}.*(?:至|到|~|-)/.test(settings.templateLayout.title || '')
+          ? `销售单${periodText}`
+          : settings.templateLayout.title,
+        fields: salesExportColumns,
+        metadataFields: [
+          { key: 'author', label: '制单人', prefix: '制单人：' },
+          { key: 'dateRange', label: '日期范围', prefix: '日期：' },
+          { key: 'count', label: '单据总数', prefix: '共 ', suffix: ' 单' }
+        ],
+        metadataValues: {
+          author: userStore.name || userStore.username,
+          dateRange: periodText,
+          count: String(records.length)
+        },
+        groups,
+        mergeGroupKeys: allColumns.filter(column => !column.itemColumn).map(column => column.key),
+        columnOrder: settings.columnOrder,
+        hiddenKeys: settings.hiddenKeys
+      })
+      showNotice(`已按发布模板导出当前筛选结果，共 ${records.length} 条订单`)
+      salesExportDialogVisible.value = false
+      return
+    }
     const data = [[title], columns.map(column => column.title)]
     const merges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: columns.length - 1 } }]
     records.forEach((order, orderIndex) => {

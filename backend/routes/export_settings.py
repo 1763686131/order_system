@@ -6,6 +6,7 @@ from flask import Blueprint, jsonify, request
 
 from utils.auth import get_current_user, permission_granted, require_admin_access
 from utils.db import get_db
+from utils.export_templates import business_template_choices
 
 
 export_settings_bp = Blueprint("export_settings", __name__, url_prefix="/api/export-settings")
@@ -14,8 +15,13 @@ EXPORT_SCOPES = {
     "sales-orders": (
         ("admin.route.sales.orders", "admin.sales.order.export"),
         ("serial", "orderNumber", "date", "customer", "receiver", "phone", "address",
-         "goods", "quantity", "unit", "unitPrice", "receivable", "received", "unreceived",
+         "goods", "quantity", "unit", "unitPrice", "amount", "totalAmount", "receivable", "received", "unreceived",
          "status", "remark"),
+    ),
+    "reconciliation": (
+        ("admin.route.finance.receivables",),
+        ("serial", "date", "orderNumber", "receiver", "address", "goods", "unit",
+         "quantity", "unitPrice", "amount", "totalAmount", "businessType", "debtChange", "currentDebt"),
     ),
     "customers": (("admin.route.sales.customers",),
                   ("code", "name", "store", "contactPerson", "phone", "address",
@@ -50,10 +56,11 @@ EXPORT_SCOPES = {
 }
 
 
-def normalize_settings(scope, value):
+def normalize_settings(scope, value, published_templates=None):
     allowed = EXPORT_SCOPES[scope][1]
     source = value if isinstance(value, dict) else {}
     requested_order = source.get("columnOrder")
+    had_requested_order = isinstance(requested_order, list) and bool(requested_order)
     requested_order = requested_order if isinstance(requested_order, list) else []
     order = []
     for key in requested_order:
@@ -66,9 +73,25 @@ def normalize_settings(scope, value):
     hidden = list(dict.fromkeys(
         key for key in requested_hidden if isinstance(key, str) and key in allowed
     ))
+    default_template_id = 0 if scope in ("sales-orders", "reconciliation") else None
+    requested_template_id = source.get("templateId", default_template_id)
+    if scope in ("sales-orders", "reconciliation") and not had_requested_order and requested_template_id == 0:
+        default_template = next((item for item in (published_templates or []) if item["id"] == 0), None)
+        if default_template:
+            order = [key for key in default_template["columnOrder"] if key in allowed]
+            hidden = [key for key in default_template["hiddenKeys"] if key in allowed]
+    elif scope == "sales-orders" and not any(key in requested_order for key in ("amount", "totalAmount")):
+        hidden.extend(key for key in ("amount", "totalAmount") if key not in hidden)
     if len(hidden) >= len(allowed):
         hidden.remove(order[-1])
-    return {"columnOrder": order, "hiddenKeys": hidden}
+    result = {"columnOrder": order, "hiddenKeys": hidden}
+    if scope in ("sales-orders", "reconciliation"):
+        template_ids = {item["id"] for item in (published_templates or [])}
+        template_id = requested_template_id
+        result["templateId"] = template_id if type(template_id) is int and template_id in template_ids else None
+        selected = next((item for item in (published_templates or []) if item["id"] == result["templateId"]), None)
+        result["templateLayout"] = selected.get("layout") if selected else None
+    return result
 
 
 def _scope_for_request(scope):
@@ -92,11 +115,15 @@ def get_export_settings(scope):
             "SELECT settings_json FROM user_export_settings WHERE user_id = ? AND scope = ?",
             (user["id"], scope),
         ).fetchone()
+        templates = business_template_choices(conn, scope) if scope in ("sales-orders", "reconciliation") else []
     try:
         stored = json.loads(row["settings_json"]) if row else {}
     except (TypeError, ValueError, json.JSONDecodeError):
         stored = {}
-    return jsonify({"settings": normalize_settings(scope, stored)})
+    return jsonify({
+        "settings": normalize_settings(scope, stored, templates),
+        "templates": templates,
+    })
 
 
 @export_settings_bp.route("/<scope>", methods=["PUT"])
@@ -108,9 +135,10 @@ def put_export_settings(scope):
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or not isinstance(data.get("settings"), dict):
         return jsonify({"success": False, "message": "导出字段设置无效"}), 400
-    settings = normalize_settings(scope, data["settings"])
     user = get_current_user()
     with get_db() as conn:
+        templates = business_template_choices(conn, scope) if scope in ("sales-orders", "reconciliation") else []
+        settings = normalize_settings(scope, data["settings"], templates)
         conn.execute(
             """
             INSERT INTO user_export_settings (user_id, scope, settings_json, updated_at)

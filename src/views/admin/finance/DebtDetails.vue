@@ -11,7 +11,7 @@
         </div>
       </div>
       <div v-if="canExport" class="statement-actions">
-        <button class="toolbar-button" type="button" :disabled="loading" @click="exportStatement">
+        <button class="toolbar-button" type="button" :disabled="loading || statementExportBusy" @click="openStatementExport">
           <Download :size="14" aria-hidden="true" />导出
         </button>
         <button class="toolbar-button" type="button" :disabled="loading" @click="printStatement">
@@ -19,6 +19,34 @@
         </button>
       </div>
     </header>
+
+    <ExportSettingsDialog
+      v-if="type === 'receivable'"
+      v-model="statementExportDialogVisible"
+      scope="reconciliation"
+      :columns="reconciliationExportColumns"
+      :exporting="statementExportBusy"
+      title="客户对账单导出字段设置"
+      @export="exportStatement"
+    >
+      <template #template-selector="{ templateId, templates, disabled, selectTemplate }">
+        <div class="statement-template-selector">
+          <label for="reconciliation-export-template">Excel 模板</label>
+          <select
+            id="reconciliation-export-template"
+            :value="templateId ?? ''"
+            :disabled="disabled"
+            @change="selectTemplate($event.target.value)"
+          >
+            <option value="">系统默认格式</option>
+            <option v-for="template in templates" :key="template.id" :value="template.id">
+              {{ template.name }} · V{{ template.version }}
+            </option>
+          </select>
+          <small v-if="templates.length">对账数据继续使用当前客户账务明细</small>
+        </div>
+      </template>
+    </ExportSettingsDialog>
 
     <section class="summary-panel" aria-label="对账单余额">
       <div class="summary-formula" aria-live="polite">
@@ -256,9 +284,11 @@ import { ArrowDownUp, ArrowLeft, ChevronLeft, ChevronRight, Download, Printer, R
 import * as XLSX from 'xlsx'
 import request from '@/api/request'
 import CustomModal from '@/components/CustomModal.vue'
+import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
 import { useUserStore } from '@/stores/user'
 import { businessLabels as supplierBusinessLabels, formatMoney as formatFinanceMoney, formatTableMoney, invoiceLabels } from '@/utils/supplierFinance'
 import { DATA_STYLE, TITLE_STYLE, exportToExcel } from '@/utils/excelExport'
+import { exportTemplateWorkbook } from '@/utils/exportTemplateWorkbook'
 import SupplierReconciliationPanel from '@/components/admin/finance/SupplierReconciliationPanel.vue'
 
 const props = defineProps({
@@ -282,6 +312,24 @@ let loadToken = 0
 const invoice = ref(null)
 const invoiceSaving = ref(false)
 const invoiceError = ref('')
+const statementExportDialogVisible = ref(false)
+const statementExportBusy = ref(false)
+const reconciliationExportColumns = Object.freeze([
+  { key: 'serial', label: '序号' },
+  { key: 'date', label: '日期' },
+  { key: 'orderNumber', label: '单据编号' },
+  { key: 'receiver', label: '收货人' },
+  { key: 'address', label: '收货地址' },
+  { key: 'goods', label: '商品信息' },
+  { key: 'unit', label: '商品单位' },
+  { key: 'quantity', label: '数量' },
+  { key: 'unitPrice', label: '销售单价' },
+  { key: 'amount', label: '销售金额' },
+  { key: 'totalAmount', label: '合计金额' },
+  { key: 'businessType', label: '业务类型' },
+  { key: 'debtChange', label: '本单变动' },
+  { key: 'currentDebt', label: '当前欠款' }
+])
 const filters = reactive({ businessType: '', startDate: '', endDate: '', invoiceStatus: '' })
 const customerTypeLabels = { ORDER: '销售订单', RETURN: '退货单', PAYMENT: '收款单', INITIAL: '期初欠款', BALANCE: '储值调整' }
 const transactionLabels = { audited: '已入账', reversed: '已冲销', reversal: '冲销流水' }
@@ -491,12 +539,18 @@ function openSource(row) {
   } else if (row.sourceType === 'supplier_balance') router.push({ name: 'admin-finance-payables', query: { balanceSupplierId: row.supplierId, storeId: row.storeId } })
   else router.push(paths[row.sourceType])
 }
-async function exportStatement() {
+function openStatementExport() {
+  if (!canExport.value || loading.value) return
+  if (props.type === 'receivable') statementExportDialogVisible.value = true
+  else exportStatement()
+}
+async function exportStatement(settings = {}) {
   if (!canExport.value || loading.value) return
   if (filters.startDate && filters.endDate && filters.startDate > filters.endDate) {
     error.value = '开始日期不能晚于结束日期'
     return
   }
+  statementExportBusy.value = true
   try {
     const data = props.type === 'payable'
       ? await request.get(`/suppliers/${props.targetId}/debt-details`, { params: { ...apiParams(), export: '1' } })
@@ -523,6 +577,49 @@ async function exportStatement() {
     const startDate = filters.startDate || dates[0] || ''
     const endDate = filters.endDate || dates[dates.length - 1] || ''
     const periodText = startDate && endDate ? `${startDate}至${endDate}` : startDate || endDate || '未设置'
+    if (settings.templateId && settings.templateLayout) {
+      const groups = exportRecords.map((row, index) => {
+        const products = displayProducts(row)
+        const items = products.length ? products : [null]
+        return {
+          rows: items.map((product, productIndex) => ({
+            serial: productIndex === 0 ? index + 1 : '',
+            date: productIndex === 0 ? date(row.businessDate) : '',
+            orderNumber: productIndex === 0 ? String(row.docNumber || '') : '',
+            receiver: productIndex === 0 ? receiverName(row) : '',
+            address: productIndex === 0 ? receiverAddress(row) : '',
+            goods: product?.name || '',
+            unit: product?.unit || '',
+            quantity: product?.quantity ?? '',
+            unitPrice: product?.price ?? '',
+            amount: product ? originalAmount(product) : row.debtAmount,
+            totalAmount: row.orderAmount ?? row.debtAmount,
+            businessType: productIndex === 0 ? customerTypeLabels[row.businessType] || row.businessType : '',
+            debtChange: product ? productDebt(row, product) : row.debtAmount,
+            currentDebt: product ? productCurrentDebt(row, product) : row.currentDebt
+          }))
+        }
+      })
+      exportTemplateWorkbook({
+        filename: `${displayName.value.replace(/[\\/:*?"<>|]/g, '_')}-对账单`,
+        sheetName: '客户对账单',
+        layout: settings.templateLayout,
+        title: (settings.templateLayout.title || '对账单').replaceAll('浙江华超新材料有限公司', displayName.value),
+        fields: reconciliationExportColumns,
+        metadataFields: [
+          { key: 'customerName', label: '客户名称', prefix: '客户：' },
+          { key: 'dateRange', label: '对账期间', prefix: '日期：' }
+        ],
+        metadataValues: { customerName: displayName.value, dateRange: periodText },
+        groups,
+        mergeGroupKeys: ['serial', 'date', 'orderNumber', 'receiver', 'address', 'totalAmount', 'businessType'],
+        columnOrder: settings.columnOrder,
+        hiddenKeys: settings.hiddenKeys
+      })
+      error.value = ''
+      statementExportDialogVisible.value = false
+      return
+    }
     const headers = ['序号', '业务日期', '单号', '业务类型', '收货人', '收货地址', '商品', '数量', '单位', '单价', '本单变动', '当前欠款']
     const rows = [
       ['对账单'],
@@ -583,7 +680,9 @@ async function exportStatement() {
       }
     })
     error.value = ''
+    statementExportDialogVisible.value = false
   } catch (err) { error.value = err.response?.data?.message || err.message }
+  finally { statementExportBusy.value = false }
 }
 async function printStatement() {
   if (!canExport.value) return
@@ -630,6 +729,35 @@ onMounted(load)
 .statement-actions {
   display: flex;
   align-items: center;
+}
+
+.statement-template-selector {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 10px;
+  padding: 12px 18px 0;
+  color: var(--ledger-secondary);
+  font-size: 12px;
+}
+
+.statement-template-selector label { font-weight: 600; }
+
+.statement-template-selector select {
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--ledger-line);
+  border-radius: 5px;
+  background: #fff;
+  color: var(--ledger-text);
+  font: inherit;
+}
+
+.statement-template-selector small {
+  grid-column: 2;
+  color: var(--ledger-muted);
+  font-size: 11px;
 }
 
 .statement-header {

@@ -133,13 +133,18 @@ const open = async () => {
 
 const selectTemplate = templateId => {
   if (isBusy.value) return
-  const template = availableTemplates.value.find(entry => entry.id === Number(templateId))
+  const selectedId = templateId === '' ? null : Number(templateId)
+  const template = availableTemplates.value.find(entry => entry.id === selectedId)
   const columns = template || props.defaultSettings
+  const fallbackOrder = Array.isArray(columns.columnOrder)
+    ? columns.columnOrder
+    : props.columns.map(column => column.key)
   draftSettings.value = normalizeSettings({
     ...draftSettings.value,
     templateId: template?.id ?? null,
-    columnOrder: columns.columnOrder,
-    hiddenKeys: columns.hiddenKeys
+    templateLayout: template?.layout ?? null,
+    columnOrder: fallbackOrder,
+    hiddenKeys: columns.hiddenKeys || []
   })
 }
 

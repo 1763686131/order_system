@@ -1,4 +1,4 @@
-import { LOGISTICS_EXPORT_COLUMNS } from './logisticsExport.js'
+import { LOGISTICS_EXPORT_COLUMNS, LOGISTICS_EXPORT_METADATA_FIELDS } from './logisticsExport.js'
 
 export const WORKSHEET_PREVIEW_ROWS = 80
 export const WORKSHEET_PREVIEW_COLUMNS = 40
@@ -7,29 +7,46 @@ const MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
 
 const aliases = {
   serial: ['编号', '序列号', '行号', 'NO'],
-  date: ['发货时间', '发货日', '发运日期', '出库日期', '送货日期', '运输日期'],
+  date: ['发货时间', '发货日', '发运日期', '出库日期', '送货日期', '运输日期', '业务日期', '销售日期'],
   orderDate: ['下单日期', '下单时间', '订单时间', '销售日期'],
-  customer: ['客户', '客户单位', '收货单位', '收货客户', '收货人', '收件人', '客户简称'],
-  goods: ['品名', '物品', '货物', '货物名称', '商品', '商品名称', '产品名称', '货品名称'],
+  orderNumber: ['单据编号', '订单号', '单号', '订单号码'],
+  customer: ['客户', '客户单位', '收货单位', '收货客户', '客户简称'],
+  receiver: ['收件人', '收货人姓名'],
+  phone: ['联系电话', '手机', '手机号码', '收货电话'],
+  goods: ['品名', '物品', '货物', '货物名称', '商品', '商品信息', '商品名称', '产品名称', '货品名称'],
   quantity: ['数量', '重量', '重量kg', '件数', '总重量', '总重量kg'],
-  address: ['地址', '送货地址', '目的地', '收件地址', '到货地址'],
+  unit: ['商品单位', '计量单位'],
+  address: ['地址', '送货地址', '目的地', '收件地址', '到货地址', '收货地址'],
   shippingMethod: ['配送方式', '运输方式', '物流方式', '发运方式', '承运方式', '物流类型'],
   vehicle: ['车牌号', '车牌', '车号', '单号', '物流单号', '运单号', '快递单号', '追踪单号', '车牌或单号'],
   price: ['价格', '运费', '运费金额', '运费元', '物流费用', '运输费用', '实付运费', '每趟运费'],
+  unitPrice: ['销售单价', '单价（元）', '商品单价'],
+  amount: ['销售金额', '金额（元）', '本单金额'],
+  totalAmount: ['合计金额', '总金额', '累计金额'],
   receipt: ['回单', '签收回单', '回执', '回单状态', '是否回单', '回单情况', '回单是否回传'],
   remark: ['备注信息', '说明', '附注']
 }
 
 const normalizeLabel = text => text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, '')
-const columnKeys = LOGISTICS_EXPORT_COLUMNS.map(column => column.key)
-const fieldByLabel = new Map(LOGISTICS_EXPORT_COLUMNS.flatMap(({ key, label }) =>
-  [label, ...aliases[key]].map(value => [normalizeLabel(value), key])))
+const fieldLabelCache = new WeakMap()
+const fieldByLabel = fields => {
+  let lookup = fieldLabelCache.get(fields)
+  if (!lookup) {
+    lookup = new Map(fields.flatMap(({ key, label }) =>
+      [label, ...(aliases[key] || [])].map(value => [normalizeLabel(value), key])))
+    fieldLabelCache.set(fields, lookup)
+  }
+  return lookup
+}
 
 const metadataPatterns = {
   author: /(?:制单(?:人|员)|填表人|编制人|经办人|制表人)/,
-  dateRange: /(?:日期范围|统计(?:日期|期间|区间)|起止日期|导出日期|日期\s*[:：]|\d{4}[年./-]\d{1,2}[月./-]\d{1,2}.*(?:至|~|～|\s-\s))/,
-  count: /(?:单据总数|单据数量|订单总数|订单数量|总单数|单据数|共\s*\d*\s*单)/
+  dateRange: /(?:日期范围|对账(?:期间|日期|时间)|统计(?:日期|期间|区间)|起止日期|导出日期|日期\s*[:：]|\d{4}[年./-]\d{1,2}[月./-]\d{1,2}.*(?:至|~|～|\s-\s))/,
+  count: /(?:单据总数|单据数量|订单总数|订单数量|总单数|单据数|共\s*\d*\s*单)/,
+  customerName: /(?:客户|对账客户|往来单位)/
 }
+
+const DEFAULT_METADATA_FIELDS = LOGISTICS_EXPORT_METADATA_FIELDS
 
 // Preflight the ZIP directory before handing the file to the workbook reader.
 function validateArchive(buffer) {
@@ -127,41 +144,44 @@ export function readLogisticsWorksheet({ book, reader }, name) {
   }
 }
 
-function recognizeHeaderField(text) {
+function recognizeHeaderField(text, fields) {
   const label = normalizeLabel(text)
   const withoutUnits = label.replace(/(?:千克|公斤|kg|元趟|元|吨)$/u, '')
-  return fieldByLabel.get(label) || fieldByLabel.get(withoutUnits)
+  const byLabel = fieldByLabel(fields)
+  return byLabel.get(label) || byLabel.get(withoutUnits)
 }
 
-export function suggestColumnBindings(sheet, headerIndex) {
+export function suggestColumnBindings(sheet, headerIndex, fields = LOGISTICS_EXPORT_COLUMNS) {
   const row = sheet.rows.find(row => row.index === headerIndex)
   const usedKeys = new Set()
   return row?.cells.map(label => {
-    const key = recognizeHeaderField(label)
+    const key = recognizeHeaderField(label, fields)
     if (!key || usedKeys.has(key)) return ''
     usedKeys.add(key)
     return key
   }) || []
 }
 
-export function suggestMetadataBindings(sheet, infoIndex) {
+export function suggestMetadataBindings(sheet, infoIndex, metadataFields = DEFAULT_METADATA_FIELDS) {
   const row = sheet.rows.find(row => row.index === infoIndex)
   const positions = {}
   if (!row) return positions
   const middle = Math.floor(sheet.columns.length / 2)
-  for (const [key, pattern] of Object.entries(metadataPatterns)) {
-    const index = row.cells.findIndex(text => pattern.test(text))
-    if (index >= 0) positions[key] = index < Math.max(1, middle) ? 'left' : 'right'
+  for (const field of metadataFields) {
+    const pattern = metadataPatterns[field.key]
+    const label = normalizeLabel(field.label)
+    const index = row.cells.findIndex(text => (pattern && pattern.test(text)) || normalizeLabel(text).includes(label))
+    if (index >= 0) positions[field.key] = index < Math.max(1, middle) ? 'left' : 'right'
   }
   return positions
 }
 
-export function recognizeLogisticsLayout(sheet) {
+export function recognizeLogisticsLayout(sheet, fields = LOGISTICS_EXPORT_COLUMNS, metadataFields = DEFAULT_METADATA_FIELDS) {
   // Prefer the row with the most distinct logistics fields. Ties keep the first row.
   let best = { index: -1, matches: 0 }
   let fallback = { index: -1, score: 0 }
   for (const row of sheet.rows) {
-    const keys = new Set(row.cells.map(recognizeHeaderField).filter(Boolean))
+    const keys = new Set(row.cells.map(text => recognizeHeaderField(text, fields)).filter(Boolean))
     if (keys.size > best.matches) best = { index: row.index, matches: keys.size }
     const occupied = row.cells.map(value => value.trim()).filter(Boolean)
     const textual = occupied.filter(value => !/^(?:[+-]?(?:\d+(?:[.,]\d+)?|\d{1,2}[/.年-]\d{1,2}日?))$/u.test(value)).length
@@ -170,13 +190,13 @@ export function recognizeLogisticsLayout(sheet) {
       : 0
     if (score > fallback.score) fallback = { index: row.index, score }
   }
-  return suggestWorksheetRegions(sheet, best.matches ? best.index : fallback.index)
+  return suggestWorksheetRegions(sheet, best.matches ? best.index : fallback.index, metadataFields)
 }
 
-export function suggestWorksheetRegions(sheet, header) {
+export function suggestWorksheetRegions(sheet, header, metadataFields = DEFAULT_METADATA_FIELDS) {
   if (header < 0) return { title: -1, info: -1, header, body: -1 }
   const above = sheet.rows.filter(row => row.index < header)
-  const info = above.find(row => Object.keys(suggestMetadataBindings(sheet, row.index)).length)?.index ?? -1
+  const info = above.find(row => Object.keys(suggestMetadataBindings(sheet, row.index, metadataFields)).length)?.index ?? -1
   const titleCandidates = above.filter(row => row.index !== info && row.cells.filter(Boolean).length === 1)
   const mergedTitle = titleCandidates.find(row => sheet.merges.some(({ s, e }) => s.r === row.index && e.c > s.c))
   const title = mergedTitle?.index ?? titleCandidates[0]?.index ?? -1
@@ -193,7 +213,8 @@ export function setImportedColumnBinding(bindings, index, key) {
   return next
 }
 
-export function createImportedLogisticsLayout(sheet, regions, bindings, metadata) {
+export function createImportedLogisticsLayout(sheet, regions, bindings, metadata, fields = LOGISTICS_EXPORT_COLUMNS, metadataFields = DEFAULT_METADATA_FIELDS) {
+  const columnKeys = fields.map(field => field.key)
   const visible = bindings.filter(key => columnKeys.includes(key))
   const hiddenKeys = columnKeys.filter(key => !visible.includes(key))
   const widths = {}
@@ -212,7 +233,7 @@ export function createImportedLogisticsLayout(sheet, regions, bindings, metadata
   const titleColumn = sheet.columns[titleRow?.cells.findIndex(Boolean)]?.index
   const mergeTitle = titleRow ? sheet.merges.some(({ s, e }) =>
     s.r === regions.title && s.c === titleColumn && e.c > s.c) : true
-  const positions = Object.fromEntries(Object.keys(metadataPatterns).map(key => [key, metadata[key] || 'hidden']))
+  const positions = Object.fromEntries(metadataFields.map(field => [field.key, metadata[field.key] || 'hidden']))
   const layout = { columnLayout, columnOrder: [...visible, ...hiddenKeys], hiddenKeys, widths, heights, metadata: positions, margins: sheet.margins, mergeTitle }
   if (title) layout.title = title
   return layout

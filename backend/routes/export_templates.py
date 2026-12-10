@@ -6,30 +6,29 @@ from flask import Blueprint, current_app, jsonify, request, send_file
 
 from utils.auth import get_current_user, require_admin_permission
 from utils.db import get_db
-from utils.logistics_export import (
-    BUILTIN_TEMPLATE_NAME,
-    EXAMPLE_DATE_RANGE,
-    EXAMPLE_RECORDS,
-    build_logistics_workbook,
-    logistics_template_example,
-    normalize_template_layout,
+from utils.export_template_catalog import (
+    builtin_layout,
+    category_choices,
+    category_spec,
+    example_for_category,
+    normalize_category_layout,
 )
+from utils.logistics_export import EXAMPLE_DATE_RANGE, EXAMPLE_RECORDS, build_logistics_workbook
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
 
 
 export_templates_bp = Blueprint("export_templates", __name__, url_prefix="/api/export-templates")
 _SETTINGS_PERMISSION = ADMIN_ROUTE_BRANCH_PERMISSIONS["system"]["settings"]
-_LOGISTICS_SCOPE = "logistics"
 
 
 def _error(message, status):
     return jsonify({"message": message}), status
 
 
-def _serialize(row):
+def _serialize(row, scope):
     return {
         "id": row["id"],
-        "layout": normalize_template_layout(json.loads(row["draft_json"])),
+        "layout": normalize_category_layout(json.loads(row["draft_json"]), scope),
         "version": row["version"],
         "revision": row["revision"],
         "hasUnpublishedChanges": row["draft_json"] != row["published_json"],
@@ -37,10 +36,10 @@ def _serialize(row):
     }
 
 
-def _find(conn, template_id):
+def _find(conn, scope, template_id):
     return conn.execute(
         "SELECT * FROM export_templates WHERE scope = ? AND id = ?",
-        (_LOGISTICS_SCOPE, template_id),
+        (scope, template_id),
     ).fetchone()
 
 
@@ -49,29 +48,47 @@ def _read_revision(data):
     return revision if type(revision) is int and 0 < revision < 2**63 else None
 
 
-@export_templates_bp.get("/logistics")
+def _known_scope(scope):
+    return category_spec(scope) is not None
+
+
+@export_templates_bp.get("/categories")
 @require_admin_permission(_SETTINGS_PERMISSION)
-def list_logistics_templates():
+def list_export_template_categories():
+    return jsonify({"categories": category_choices()})
+
+
+@export_templates_bp.get("/<scope>")
+@require_admin_permission(_SETTINGS_PERMISSION)
+def list_export_templates(scope):
+    spec = category_spec(scope)
+    if not spec:
+        return _error("找不到此模板分类", 404)
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT * FROM export_templates WHERE scope = ? ORDER BY id DESC", (_LOGISTICS_SCOPE,)
+            "SELECT * FROM export_templates WHERE scope = ? ORDER BY id DESC", (scope,)
         ).fetchall()
     return jsonify({
-        "templates": [_serialize(row) for row in rows],
-        "builtin": normalize_template_layout({"name": BUILTIN_TEMPLATE_NAME}),
-        "example": logistics_template_example(),
+        "category": {"scope": scope, "label": spec["label"]},
+        "fields": spec["fields"],
+        "metadataFields": spec["metadataFields"],
+        "templates": [_serialize(row, scope) for row in rows],
+        "builtin": builtin_layout(scope),
+        "example": example_for_category(scope),
     })
 
 
-@export_templates_bp.post("/logistics")
-@export_templates_bp.put("/logistics/<int:template_id>")
+@export_templates_bp.post("/<scope>")
+@export_templates_bp.put("/<scope>/<int:template_id>")
 @require_admin_permission(_SETTINGS_PERMISSION)
-def save_logistics_template(template_id=None):
+def save_export_template(scope, template_id=None):
+    if not _known_scope(scope):
+        return _error("找不到此模板分类", 404)
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or not isinstance(data.get("layout"), dict):
         return _error("模板设置无效", 400)
-    layout = normalize_template_layout(data["layout"])
-    if not layout["name"] or layout["name"] == BUILTIN_TEMPLATE_NAME:
+    layout = normalize_category_layout(data["layout"], scope)
+    if not layout["name"] or layout["name"] == builtin_layout(scope)["name"]:
         return _error("请填写自定义模板名称", 400)
     payload = json.dumps(layout, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     user_id = get_current_user()["id"]
@@ -79,7 +96,7 @@ def save_logistics_template(template_id=None):
         if template_id is None:
             cursor = conn.execute(
                 "INSERT INTO export_templates (scope, draft_json, updated_by) VALUES (?, ?, ?)",
-                (_LOGISTICS_SCOPE, payload, user_id),
+                (scope, payload, user_id),
             )
             template_id = cursor.lastrowid
         else:
@@ -92,17 +109,19 @@ def save_logistics_template(template_id=None):
                 SET draft_json = ?, revision = revision + 1, updated_by = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE scope = ? AND id = ? AND revision = ?
                 """,
-                (payload, user_id, _LOGISTICS_SCOPE, template_id, revision),
+                (payload, user_id, scope, template_id, revision),
             ).rowcount
             if not changed:
                 return _error("模板已有更新，请重新加载后再保存", 409)
-        result = _serialize(_find(conn, template_id))
+        result = _serialize(_find(conn, scope, template_id), scope)
     return jsonify({"template": result})
 
 
-@export_templates_bp.post("/logistics/<int:template_id>/publish")
+@export_templates_bp.post("/<scope>/<int:template_id>/publish")
 @require_admin_permission(_SETTINGS_PERMISSION)
-def publish_logistics_template(template_id):
+def publish_export_template(scope, template_id):
+    if not _known_scope(scope):
+        return _error("找不到此模板分类", 404)
     revision = _read_revision(request.get_json(silent=True))
     if revision is None:
         return _error("草稿版本无效", 400)
@@ -115,20 +134,24 @@ def publish_logistics_template(template_id):
             WHERE scope = ? AND id = ? AND revision = ?
                 AND (published_json IS NULL OR published_json != draft_json)
             """,
-            (get_current_user()["id"], _LOGISTICS_SCOPE, template_id, revision),
+            (get_current_user()["id"], scope, template_id, revision),
         ).rowcount
-        row = _find(conn, template_id)
+        row = _find(conn, scope, template_id)
         if not row:
             return _error("找不到该模板", 404)
         if not changed and row["revision"] != revision:
             return _error("模板已有更新，请重新加载后再发布", 409)
-        result = _serialize(row)
+        result = _serialize(row, scope)
     return jsonify({"template": result})
 
 
-@export_templates_bp.post("/logistics/preview")
+@export_templates_bp.post("/<scope>/preview")
 @require_admin_permission(_SETTINGS_PERMISSION)
-def preview_logistics_template():
+def preview_export_template(scope):
+    if not _known_scope(scope):
+        return _error("找不到此模板分类", 404)
+    if scope != "logistics":
+        return _error("此模板分类的预览由工作台生成", 400)
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or not isinstance(data.get("layout"), dict):
         return _error("模板设置无效", 400)

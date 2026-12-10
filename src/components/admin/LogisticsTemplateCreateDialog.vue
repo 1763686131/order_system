@@ -105,7 +105,7 @@
             <div class="import-section-heading"><h3>明细字段</h3><span aria-live="polite">已绑定 {{ boundColumns.length }} 列</span></div>
             <p>拖到样表的表头，或先选择字段再点击对应列。</p>
             <LogisticsTemplateFieldPalette
-              :fields="LOGISTICS_EXPORT_COLUMNS" label="可绑定的明细字段" :bound-keys="boundColumns" :selected="selectedColumn"
+              :fields="props.fields" label="可绑定的明细字段" :bound-keys="boundColumns" :selected="selectedColumn"
               @select="binding.select('column', $event)" @drag-field="startColumnDrag" @end-drag="binding.clear"
             />
             <div class="column-mappings">
@@ -113,7 +113,7 @@
                 <span :title="column.text"><b>{{ column.label }}</b> {{ column.text || '空表头' }}</span>
                 <select :aria-label="`${column.label} 列字段`" :value="columnBindings[column.index]" @change="applyBinding('column', $event.target.value, column.index)">
                   <option value="">不导出</option>
-                  <option v-for="field in LOGISTICS_EXPORT_COLUMNS" :key="field.key" :value="field.key">{{ field.label }}</option>
+                  <option v-for="field in props.fields" :key="field.key" :value="field.key">{{ field.label }}</option>
                 </select>
               </label>
             </div>
@@ -123,7 +123,7 @@
           <section class="import-section">
             <h3>信息行字段</h3>
             <LogisticsTemplateFieldPalette
-              :fields="LOGISTICS_EXPORT_METADATA_FIELDS" label="可绑定的信息字段" :bound-keys="boundMetadata" :selected="selectedMetadata"
+              :fields="props.metadataFields" label="可绑定的信息字段" :bound-keys="boundMetadata" :selected="selectedMetadata"
               @select="binding.select('metadata', $event)" @drag-field="startMetadataDrag" @end-drag="binding.clear"
             />
             <div class="info-targets" role="group" aria-label="信息行放置位置">
@@ -133,7 +133,7 @@
                 v-on="binding.target('metadata', position.key)"
               >{{ position.label }}</button>
             </div>
-            <label v-for="field in LOGISTICS_EXPORT_METADATA_FIELDS" :key="field.key" class="metadata-mapping">
+            <label v-for="field in props.metadataFields" :key="field.key" class="metadata-mapping">
               {{ field.label }}
               <select :value="metadata[field.key] || 'hidden'" @change="applyBinding('metadata', field.key, $event.target.value)">
                 <option v-for="position in metadataPositions" :key="position.key" :value="position.key">{{ position.label }}</option>
@@ -164,11 +164,15 @@ import {
 } from '@/utils/logisticsTemplateImport'
 
 const emit = defineEmits(['direct', 'import-layout'])
+const props = defineProps({
+  fields: { type: Array, default: () => LOGISTICS_EXPORT_COLUMNS },
+  metadataFields: { type: Array, default: () => LOGISTICS_EXPORT_METADATA_FIELDS }
+})
 const regionLabels = { title: '标题', info: '信息行', header: '表头', body: '明细起始行' }
 const metadataPositions = [
   { key: 'left', label: '信息行左侧' }, { key: 'right', label: '信息行右侧' }, { key: 'hidden', label: '隐藏' }
 ]
-const fieldLabels = Object.fromEntries(LOGISTICS_EXPORT_COLUMNS.map(({ key, label }) => [key, label]))
+const fieldLabels = computed(() => Object.fromEntries(props.fields.map(({ key, label }) => [key, label])))
 
 const dialog = ref(null)
 const fileInput = ref(null)
@@ -297,7 +301,7 @@ function selectSheet(name) {
   binding.clear()
   sheetName.value = name
   sheet.value = readLogisticsWorksheet(workbook.value, name)
-  applyRegions(recognizeLogisticsLayout(sheet.value))
+  applyRegions(recognizeLogisticsLayout(sheet.value, props.fields, props.metadataFields))
   nextTick(() => dialog.value?.querySelector('.source-scroll')?.scrollTo(0, 0))
 }
 
@@ -312,18 +316,18 @@ function eligibleRows(key) {
 
 function applyRegions(next) {
   regions.value = next
-  columnBindings.value = suggestColumnBindings(sheet.value, next.header)
-  metadata.value = suggestMetadataBindings(sheet.value, next.info)
+  columnBindings.value = suggestColumnBindings(sheet.value, next.header, props.fields)
+  metadata.value = suggestMetadataBindings(sheet.value, next.info, props.metadataFields)
 }
 
 function setRegion(key, row) {
   binding.clear()
   if (key === 'header') {
-    applyRegions(suggestWorksheetRegions(sheet.value, row))
+    applyRegions(suggestWorksheetRegions(sheet.value, row, props.metadataFields))
     nextTick(() => dialog.value?.querySelector(`tr[data-source-row="${row + 1}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
   } else {
     regions.value[key] = row
-    if (key === 'info') metadata.value = suggestMetadataBindings(sheet.value, row)
+    if (key === 'info') metadata.value = suggestMetadataBindings(sheet.value, row, props.metadataFields)
   }
 }
 
@@ -338,7 +342,7 @@ const startMetadataDrag = (key, event) => binding.startDrag('metadata', key, eve
 
 function applyImport() {
   if (reading.value || !boundColumns.value.length) return
-  const layout = createImportedLogisticsLayout(sheet.value, regions.value, columnBindings.value, metadata.value)
+  const layout = createImportedLogisticsLayout(sheet.value, regions.value, columnBindings.value, metadata.value, props.fields, props.metadataFields)
   const importedName = file.value.name.replace(/\.xlsx$/i, '').trim().slice(0, 60)
   layout.name = importedName === '系统默认模板' ? '系统默认模板导入' : importedName || '导入模板'
   dialog.value.close()
