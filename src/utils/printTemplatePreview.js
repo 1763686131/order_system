@@ -67,8 +67,8 @@ export const wrapPrintTemplateThumbnailHtml = html => `<!doctype html>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <style>
       html, body { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: transparent; }
-      body { display: flex; align-items: center; justify-content: center; }
-      #preview-paper-viewport { flex: 0 0 auto; overflow: hidden; }
+      body { display: flex; align-items: flex-start; justify-content: center; }
+      #preview-paper-viewport { flex: 0 0 auto; align-self: flex-start; overflow: hidden; }
       #preview-paper-content { width: max-content; transform-origin: top left; }
       * { box-sizing: border-box; }
     </style>

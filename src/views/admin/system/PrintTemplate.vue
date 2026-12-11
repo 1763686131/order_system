@@ -58,7 +58,7 @@
             aria-label="刷新列表"
             title="刷新列表"
             :disabled="loading || Boolean(pendingAction)"
-            @click="loadTemplates"
+            @click="handleRefresh"
           ><RefreshCw :size="15" :class="{ spinning: loading }" aria-hidden="true" /></button>
           <button type="button" class="button primary-button" :disabled="loading || Boolean(pendingAction)" @click="openCreateDialog">
             <Plus :size="15" aria-hidden="true" />新增模板
@@ -95,7 +95,12 @@
             <tr v-for="template in visibleTemplates" :key="template.id" :class="{ 'disabled-template': !template.enabled }">
               <td class="name-column">
                 <div class="template-name">
-                  <button type="button" class="name-button" @click="openPreview(template, $event)">{{ template.name }}</button>
+                  <button
+                    type="button"
+                    class="name-button"
+                    :class="{ 'fresh-template-name': isFreshTemplate(template) }"
+                    @click="openPreview(template, $event)"
+                  >{{ template.name }}</button>
                   <span v-if="template.isDefault" class="default-badge">默认</span>
                   <span v-if="!template.enabled" class="paper-badge">已停用</span>
                 </div>
@@ -168,7 +173,12 @@
           </button>
           <div class="card-content">
             <div class="card-heading">
-              <button type="button" class="name-button" @click="openPreview(template, $event)">{{ template.name }}</button>
+              <button
+                type="button"
+                class="name-button"
+                :class="{ 'fresh-template-name': isFreshTemplate(template) }"
+                @click="openPreview(template, $event)"
+              >{{ template.name }}</button>
               <label class="template-switch" :title="template.enabled ? '停用模板' : '启用模板'">
                 <input type="checkbox" role="switch" :aria-label="`${template.name}启用状态`" :checked="template.enabled" :disabled="actionBusy" @change="handleToggleEnabled(template, $event)" />
                 <span aria-hidden="true"></span>
@@ -371,6 +381,7 @@ const actionsMenu = ref(null)
 const thumbnailDesigner = ref(null)
 const thumbnailDesignerReady = ref(false)
 const thumbnailPreviews = ref({})
+const freshTemplateIds = ref(new Set())
 const menuPosition = ref({})
 const notice = ref(null)
 let menuTrigger = null
@@ -378,6 +389,8 @@ let workspaceTrigger = null
 let noticeTimer
 let unmounted = false
 let thumbnailRenderVersion = 0
+const freshTemplateTimers = new Map()
+const FRESH_TEMPLATE_DURATION = 5 * 60 * 1000
 
 const matchesCategory = template => !businessType.value || template.businessType === businessType.value
 const matchesSearch = computed(() => {
@@ -414,6 +427,24 @@ const thumbnailTemplateSignature = computed(() => (
 
 const businessTypeLabel = type => printBusinessTypes.find(category => category.value === type)?.label || type || '未分类'
 const paperSizeLabel = template => `${template.pageWidth} × ${template.pageHeight} mm`
+const isFreshTemplate = template => freshTemplateIds.value.has(String(template.id))
+const clearFreshTemplateMarkers = () => {
+  for (const timer of freshTemplateTimers.values()) window.clearTimeout(timer)
+  freshTemplateTimers.clear()
+  freshTemplateIds.value = new Set()
+}
+const markFreshTemplate = id => {
+  if (id === undefined || id === null) return
+  const key = String(id)
+  const previousTimer = freshTemplateTimers.get(key)
+  if (previousTimer) window.clearTimeout(previousTimer)
+  freshTemplateIds.value.add(key)
+  const timer = window.setTimeout(() => {
+    freshTemplateIds.value.delete(key)
+    freshTemplateTimers.delete(key)
+  }, FRESH_TEMPLATE_DURATION)
+  freshTemplateTimers.set(key, timer)
+}
 const thumbnailStateLabel = template => {
   const state = thumbnailPreviews.value[template.id]?.state
   if (state === 'loading') return '正在生成版式…'
@@ -431,14 +462,12 @@ const fitThumbnailFrame = event => {
   const paperWidth = Math.max(0, ...pages.map(page => page.offsetWidth)) || content.scrollWidth
   const paperHeight = Math.max(content.scrollHeight, ...pages.map(page => page.offsetHeight))
   if (!paperWidth || !paperHeight) return
-  const scale = Math.min(
-    1,
-    Math.max(1, frame.clientWidth - 10) / paperWidth,
-    Math.max(1, frame.clientHeight - 10) / paperHeight
-  )
+  const availableWidth = Math.max(1, frame.clientWidth - 8)
+  const availableHeight = Math.max(1, frame.clientHeight)
+  const scale = availableWidth / paperWidth
   content.style.transform = `scale(${scale})`
   viewport.style.width = `${paperWidth * scale}px`
-  viewport.style.height = `${paperHeight * scale}px`
+  viewport.style.height = `${Math.min(paperHeight * scale, availableHeight)}px`
 }
 
 const renderThumbnail = async (template, renderVersion) => {
@@ -524,6 +553,10 @@ const showNotice = (message, error = false) => {
   window.clearTimeout(noticeTimer)
   notice.value = { message, error }
   noticeTimer = window.setTimeout(() => { notice.value = null }, error ? 5000 : 3000)
+}
+const handleRefresh = () => {
+  clearFreshTemplateMarkers()
+  return loadTemplates()
 }
 const notifyUpdate = id => {
   window.dispatchEvent(new CustomEvent('order-system-print-templates-updated', {
@@ -622,8 +655,10 @@ const handleDesignerSave = async template => {
     const response = id == null ? await createTemplate(payload) : await updateTemplate(id, payload)
     if (!response?.success) throw new Error(response?.message || '保存模板失败')
     designerTemplate.value = null
-    notifyUpdate(id ?? response.data?.id)
+    const savedId = id ?? response.data?.id
+    notifyUpdate(savedId)
     await loadTemplates()
+    if (id == null) markFreshTemplate(savedId)
     showNotice(`模板「${template.name}」保存成功`)
   } catch (error) {
     showNotice(error?.message || '保存模板失败，请稍后重试', true)
@@ -648,8 +683,10 @@ const handleCopy = async template => {
       content: template.content
     })
     if (!response?.success) throw new Error(response?.message || '复制模板失败')
-    notifyUpdate(response.data?.id)
+    const copiedId = response.data?.id
+    notifyUpdate(copiedId)
     await loadTemplates()
+    markFreshTemplate(copiedId)
     showNotice(`已复制模板「${template.name}」`)
   } catch (error) {
     showNotice(error?.message || '复制模板失败，请稍后重试', true)
@@ -767,6 +804,7 @@ onBeforeUnmount(() => {
   unmounted = true
   thumbnailRenderVersion += 1
   window.clearTimeout(noticeTimer)
+  clearFreshTemplateMarkers()
   document.removeEventListener('pointerdown', handleOutsidePointer)
   document.removeEventListener('scroll', handleViewportChange, true)
   window.removeEventListener('resize', handleViewportChange)
@@ -1250,6 +1288,12 @@ input::placeholder {
   color: var(--template-accent);
 }
 
+.name-button.fresh-template-name,
+.name-button.fresh-template-name:hover {
+  color: #dc2626;
+  font-weight: 700;
+}
+
 .paper-badge,
 .default-badge {
   display: inline-flex;
@@ -1430,9 +1474,9 @@ input::placeholder {
 
 .thumbnail-preview-frame {
   position: absolute;
-  inset: 32px 10px 8px;
-  width: calc(100% - 20px);
-  height: calc(100% - 40px);
+  inset: 26px 4px 0;
+  width: calc(100% - 8px);
+  height: calc(100% - 26px);
   border: 0;
   background: transparent;
   pointer-events: none;
