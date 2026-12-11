@@ -1496,57 +1496,36 @@ def list_stock_movements():
         return jsonify({'success': False, 'message': '请提供原材料ID'}), 400
 
     with get_db() as conn:
+        # Use the current ledger for both receipts and issues. Reversing a
+        # posting removes its movements, so audit snapshots can be out of sync.
+        # Calculate later changes per location before limiting the results.
         sql = '''
-            SELECT
-                movement.movement_type,
-                movement.receipt_type,
-                movement.source_document_id,
-                movement.source_document_no,
-                movement.product_type,
-                movement.product_id,
-                movement.warehouse_id,
-                movement.store_id,
-                SUM(movement.quantity) AS quantity,
-                CASE
-                    WHEN movement.movement_type = 'in'
-                    THEN SUM(
-                        movement.quantity * COALESCE(movement.unit_price, 0)
-                    ) / NULLIF(SUM(movement.quantity), 0)
-                    ELSE NULL
-                END AS unit_price,
-                CASE
-                    WHEN movement.movement_type = 'in'
-                    THEN SUM(COALESCE(movement.total_amount, 0))
-                    ELSE NULL
-                END AS total_amount,
-                MAX(movement.created_at) AS created_at,
-                COALESCE(
-                    MAX(inbound.document_date),
-                    MAX(outbound.document_date),
-                    MAX(movement.created_at)
-                ) AS document_date,
-                MAX(store.name) AS store_name,
-                MAX(warehouse.name) AS warehouse_name,
-                COALESCE(MAX(outbound.remark), MAX(inbound.remark), '') AS remark,
-                MAX(outbound.produced_quantity) AS produced_quantity,
-                GROUP_CONCAT(
-                    DISTINCT CASE
-                        WHEN trim(COALESCE(movement.batch_no, '')) <> ''
-                        THEN movement.batch_no
-                    END
-                ) AS batch_nos
-            FROM stock_movements AS movement
-            LEFT JOIN stores AS store ON store.id = movement.store_id
-            LEFT JOIN warehouses AS warehouse ON warehouse.id = movement.warehouse_id
-            LEFT JOIN stock_inbounds AS inbound
-              ON movement.movement_type = 'in'
-             AND inbound.id = movement.source_document_id
-            LEFT JOIN material_outbounds AS outbound
-              ON movement.movement_type = 'out'
-             AND outbound.id = movement.source_document_id
-            WHERE movement.product_type = ?
-              AND movement.product_id = ?
-              AND movement.movement_type IN ('in', 'out')
+            WITH movement_history AS (
+                SELECT movement.*,
+                       COALESCE(inbound.document_date, outbound.document_date, movement.created_at) AS document_date,
+                       store.name AS store_name,
+                       warehouse.name AS warehouse_name,
+                       COALESCE(outbound.remark, inbound.remark, '') AS remark,
+                       outbound.produced_quantity,
+                       SUM(CASE movement.movement_type WHEN 'in' THEN movement.quantity ELSE -movement.quantity END)
+                           OVER (
+                               PARTITION BY movement.warehouse_id, movement.store_id ORDER BY movement.id DESC
+                               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                           ) AS later_change
+                FROM stock_movements AS movement
+                LEFT JOIN stores AS store ON store.id = movement.store_id
+                LEFT JOIN warehouses AS warehouse ON warehouse.id = movement.warehouse_id
+                LEFT JOIN stock_inbounds AS inbound
+                  ON movement.movement_type = 'in'
+                 AND inbound.id = movement.source_document_id
+                 AND inbound.document_no = movement.source_document_no
+                LEFT JOIN material_outbounds AS outbound
+                  ON movement.movement_type = 'out' AND movement.receipt_type = 'raw-material'
+                 AND outbound.id = movement.source_document_id
+                 AND outbound.document_no = movement.source_document_no
+                WHERE movement.product_type = ?
+                  AND movement.product_id = ?
+                  AND movement.movement_type IN ('in', 'out')
         '''
         params = [product_type, product_id]
         sql += store_visibility_sql(
@@ -1559,17 +1538,66 @@ def list_stock_movements():
             sql += ' AND movement.store_id = ?'
             params.append(store_id)
         sql += '''
-            GROUP BY
-                movement.movement_type,
-                movement.receipt_type,
-                movement.source_document_id,
-                movement.source_document_no,
-                movement.product_type,
-                movement.product_id,
-                movement.warehouse_id,
-                movement.store_id
-            ORDER BY MAX(movement.created_at) DESC, MAX(movement.id) DESC
-            LIMIT ?
+            ), documents AS (
+                SELECT
+                    movement.movement_type,
+                    movement.receipt_type,
+                    movement.source_document_id,
+                    movement.source_document_no,
+                    movement.product_type,
+                    movement.product_id,
+                    movement.warehouse_id,
+                    movement.store_id,
+                    SUM(movement.quantity) AS quantity,
+                    CASE
+                        WHEN movement.movement_type = 'in'
+                        THEN SUM(
+                            movement.quantity * COALESCE(movement.unit_price, 0)
+                        ) / NULLIF(SUM(movement.quantity), 0)
+                        ELSE NULL
+                    END AS unit_price,
+                    CASE
+                        WHEN movement.movement_type = 'in'
+                        THEN SUM(COALESCE(movement.total_amount, 0))
+                        ELSE NULL
+                    END AS total_amount,
+                    MAX(movement.created_at) AS created_at,
+                    MAX(movement.document_date) AS document_date,
+                    MAX(movement.store_name) AS store_name,
+                    MAX(movement.warehouse_name) AS warehouse_name,
+                    MAX(movement.remark) AS remark,
+                    MAX(movement.produced_quantity) AS produced_quantity,
+                    MAX(movement.id) AS last_movement_id,
+                    GROUP_CONCAT(
+                        DISTINCT CASE
+                            WHEN trim(COALESCE(movement.batch_no, '')) <> ''
+                            THEN movement.batch_no
+                        END
+                    ) AS batch_nos
+                FROM movement_history AS movement
+                GROUP BY
+                    movement.movement_type,
+                    movement.receipt_type,
+                    movement.source_document_id,
+                    movement.source_document_no,
+                    movement.product_type,
+                    movement.product_id,
+                    movement.warehouse_id,
+                    movement.store_id
+                ORDER BY created_at DESC, last_movement_id DESC
+                LIMIT ?
+            )
+            SELECT documents.*,
+                   COALESCE((
+                       SELECT SUM(balance.quantity) FROM stock_balances AS balance
+                       WHERE balance.product_type = documents.product_type
+                         AND balance.product_id = documents.product_id
+                         AND balance.warehouse_id = documents.warehouse_id
+                         AND balance.store_id = documents.store_id
+                   ), 0) - COALESCE(last_movement.later_change, 0) AS balance_after
+            FROM documents
+            JOIN movement_history AS last_movement ON last_movement.id = documents.last_movement_id
+            ORDER BY documents.created_at DESC, documents.last_movement_id DESC
         '''
         params.append(limit)
         rows = conn.execute(sql, params).fetchall()
@@ -1584,6 +1612,7 @@ def list_stock_movements():
                 'warehouseId': row['warehouse_id'],
                 'storeId': row['store_id'],
                 'quantity': float(row['quantity'] or 0),
+                'balanceAfter': round(float(row['balance_after']), 6),
                 'unitPrice': (
                     round(float(row['unit_price']), 6)
                     if row['unit_price'] is not None else None

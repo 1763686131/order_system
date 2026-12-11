@@ -10,6 +10,7 @@ from flask import Flask, g
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from routes.material_outbounds import material_outbounds_bp
+from routes.stock_inbounds import _post_items, stock_inbounds_bp
 import utils.db as db_module
 
 
@@ -39,6 +40,14 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
                 quantity REAL NOT NULL, unit_price REAL, tax_rate REAL,
                 total_amount REAL, created_at TEXT
             );
+            CREATE TABLE stores (id INTEGER PRIMARY KEY, name TEXT, status TEXT);
+            CREATE TABLE warehouses (id INTEGER PRIMARY KEY, name TEXT, store_id INTEGER);
+            CREATE TABLE stock_inbounds (
+                id INTEGER PRIMARY KEY, document_no TEXT, document_date TEXT,
+                store_id INTEGER, remark TEXT
+            );
+            INSERT INTO stores VALUES (1, 'Store A', 'active'), (2, 'Store B', 'inactive');
+            INSERT INTO warehouses VALUES (1, 'Warehouse A', 1), (2, 'Warehouse B', 1);
         """)
         for name in ("create_audit_notifications", "complete_audit_notifications",
                      "broadcast_material_outbound_event"):
@@ -46,6 +55,9 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         patcher = patch("routes.material_outbounds.get_db", self.get_db)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch("routes.stock_inbounds.get_db", self.get_db)
         patcher.start()
         self.addCleanup(patcher.stop)
         app = Flask(__name__)
@@ -59,6 +71,7 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
             }
 
         app.register_blueprint(material_outbounds_bp)
+        app.register_blueprint(stock_inbounds_bp)
         self.client = app.test_client()
 
     def ensure_schema(self, conn):
@@ -125,6 +138,134 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
             WHERE product_type = 'raw-material' AND product_id = ?
               AND warehouse_id = 1 AND store_id = 1
         """, (product,)).fetchone()[0]
+
+    def movements(self, **params):
+        response = self.client.get(
+            "/api/stock-movements",
+            query_string={"type": "raw-material", "productId": 1, **params},
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        return response.get_json()
+
+    def post_receipt(self, document_no, quantity, batch):
+        cursor = self.conn.execute(
+            "INSERT INTO stock_inbounds VALUES (NULL, ?, '2026-11-26', 1, '')",
+            (document_no,),
+        )
+        _post_items(
+            self.conn,
+            {"id": cursor.lastrowid, "document_no": document_no, "receipt_type": "raw-material",
+             "store_id": 1, "warehouse_id": 1},
+            [{"id": cursor.lastrowid, "product_id": 1, "received_qty": quantity,
+              "bin_code": "", "batch_no": batch, "unit_price": 0, "tax_rate": 0, "total_amount": 0}],
+        )
+        self.conn.commit()
+
+    def test_movement_detail_groups_fifo_and_reconciles_next_receipt(self):
+        self.add_stock(10, batch="first")
+        self.add_stock(90, batch="second")
+        self.add_stock(500, warehouse=2)
+        self.add_stock(700, store=2)
+        first = self.draft([(1, 20), (1, 30)])
+        self.audit(first)
+        self.post_receipt("LATER-RECEIPT", 50, batch="later receipt")
+        second = self.draft([(1, 10)])
+        self.audit(second)
+        rows = self.movements(warehouseId=1, storeId=1)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["sourceDocumentId"], second)
+        self.assertEqual(rows[0]["balanceAfter"], 90)
+        self.assertEqual(rows[1]["documentNo"], "LATER-RECEIPT")
+        self.assertEqual(rows[1]["balanceAfter"], 100)
+        self.assertEqual(rows[2]["sourceDocumentId"], first)
+        self.assertEqual(rows[2]["quantity"], 50)
+        self.assertEqual(rows[2]["balanceAfter"], 50)
+        self.assertEqual(self.movements(limit=1)[0]["balanceAfter"], 90)
+        self.assertEqual(self.movements(warehouseId=2), [])
+
+    def test_movement_detail_reconciles_old_batch_restored_by_reversal(self):
+        self.post_receipt("OLD-BATCH", 1817.5, batch="older")
+        reversed_outbound = self.draft([(1, 1817.5)])
+        self.audit(reversed_outbound)
+        self.post_receipt("RK20261126065", 3870, batch="newer")
+        for quantity in (500, 400, 500, 762):
+            latest = self.draft([(1, quantity)])
+            self.audit(latest)
+        self.assertEqual(self.snapshots(latest), [(2470, 1708)])
+
+        response = self.client.delete(f"/api/material-outbounds/{reversed_outbound}/audit")
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertEqual(self.balance(), 3525.5)
+        # The document still records its original audit result, but the detail
+        # ledger must reconcile to today's stock after the rollback.
+        self.assertEqual(self.snapshots(latest), [(2470, 1708)])
+        rows = self.movements(warehouseId=1, storeId=1)
+        self.assertEqual([row["balanceAfter"] for row in rows], [
+            3525.5, 4287.5, 4787.5, 5187.5, 5687.5, 1817.5,
+        ])
+        self.assertEqual(rows[4]["documentNo"], "RK20261126065")
+        self.assertEqual(rows[4]["balanceAfter"] - rows[4]["quantity"], 1817.5)
+        self.assertEqual(self.movements(limit=1)[0]["balanceAfter"], 3525.5)
+
+    def test_movement_detail_reconstructs_legacy_balances_by_location(self):
+        self.add_stock(80)
+        self.add_stock(40, warehouse=2)
+        self.add_stock(999, store=2)
+        self.add_stock(1000, product=2)
+        self.conn.executescript("""
+            INSERT INTO stock_inbounds VALUES
+                (1, 'RECEIPT', '2026-11-01', 1, 'Receipt note');
+            INSERT INTO stock_movements (
+                movement_type, receipt_type, source_document_id, source_document_no,
+                product_type, product_id, warehouse_id, store_id, quantity, created_at
+            ) VALUES
+                ('in', 'raw-material', 1, 'RECEIPT', 'raw-material', 1, 1, 1, 100, '2026-11-01 08:00:00'),
+                ('in', 'raw-material', 2, 'OTHER-WAREHOUSE', 'raw-material', 1, 2, 1, 40, '2026-11-02 08:00:00'),
+                ('out', 'raw-material', 3, 'LEGACY', 'raw-material', 1, 1, 1, 20, '2026-11-03 08:00:00'),
+                ('in', 'raw-material', 4, 'INACTIVE-STORE', 'raw-material', 1, 1, 2, 999, '2026-11-04 08:00:00'),
+                ('in', 'raw-material', 5, 'OTHER-MATERIAL', 'raw-material', 2, 1, 1, 1000, '2026-11-05 08:00:00');
+        """)
+        rows = {row["documentNo"]: row for row in self.movements()}
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows["RECEIPT"]["balanceAfter"], 100)
+        self.assertEqual(rows["RECEIPT"]["documentDate"], "2026-11-01")
+        self.assertEqual(rows["RECEIPT"]["remark"], "Receipt note")
+        self.assertEqual(rows["LEGACY"]["balanceAfter"], 80)
+        self.assertEqual(rows["OTHER-WAREHOUSE"]["balanceAfter"], 40)
+        self.assertEqual(rows["INACTIVE-STORE"]["balanceAfter"], 999)
+        visible = self.movements(activeStoresOnly=1)
+        self.assertEqual(len(visible), 3)
+        self.assertNotIn("INACTIVE-STORE", [row["documentNo"] for row in visible])
+        self.assertEqual(
+            [(row["documentNo"], row["balanceAfter"]) for row in self.movements(storeId=1, warehouseId=1, limit=1)],
+            [("LEGACY", 80)],
+        )
+
+    def test_movement_detail_keeps_zero_balance_and_separates_return_ids(self):
+        self.add_stock(100)
+        document_id = self.draft([(1, 100)])
+        self.audit(document_id)
+        self.post_receipt("LATER-RECEIPT", 25, batch="later receipt")
+        self.conn.execute(
+            "UPDATE material_outbounds SET remark = 'Production', produced_quantity = 75 WHERE id = ?",
+            (document_id,),
+        )
+        self.conn.execute("""
+            INSERT INTO stock_movements (
+                movement_type, receipt_type, source_document_id, source_document_no,
+                source_item_id, product_type, product_id, warehouse_id, store_id, quantity, created_at
+            ) VALUES ('out', 'purchase-return', ?, 'RETURN', 1, 'raw-material', 1, 1, 1, 5, '2099-11-01')
+        """, (document_id,))
+        self.add_stock(-5, batch="later receipt")
+        rows = self.movements()
+        outbound = next(row for row in rows if row["movementType"] == "out" and row["receiptType"] == "raw-material")
+        returned = next(row for row in rows if row["receiptType"] == "purchase-return")
+        self.assertEqual(outbound["balanceAfter"], 0)
+        self.assertEqual(outbound["producedQuantity"], 75)
+        self.assertEqual(outbound["remark"], "Production")
+        self.assertEqual(returned["balanceAfter"], 20)
+        self.assertIsNone(returned["producedQuantity"])
+        self.assertEqual(returned["remark"], "")
 
     def test_history_survives_receipts_later_audits_and_reversal(self):
         self.add_stock(100)

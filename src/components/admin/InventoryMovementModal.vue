@@ -1,169 +1,822 @@
 <template>
   <Teleport to="body">
-    <div v-if="item" class="inventory-detail-layer" @click.self="$emit('close')" @keydown.esc="$emit('close')">
-      <section class="inventory-detail-modal" role="dialog" aria-modal="true" aria-labelledby="inventoryMovementTitle">
+    <div v-if="item" class="inventory-detail-layer" @click.self="close" @keydown.esc.stop.prevent="close" @keydown.tab="trapFocus">
+      <section ref="dialog" class="inventory-detail-modal" role="dialog" aria-modal="true" aria-labelledby="inventoryMovementTitle">
         <header class="inventory-detail-header">
           <div class="inventory-detail-title">
-            <span class="inventory-detail-icon"><Package :size="22" aria-hidden="true" /></span>
+            <span class="inventory-detail-icon"><Package :size="18" aria-hidden="true" /></span>
             <div>
-              <span>库存流水</span>
-              <h2 id="inventoryMovementTitle">{{ item.productName }}库存明细</h2>
-              <p>{{ item.storeName || '全部门店' }} · {{ item.warehouseName || '全部仓库' }}</p>
+              <h2 id="inventoryMovementTitle" :title="`${item.productName}库存明细`">{{ item.productName }}库存明细</h2>
+              <p>库存流水 · {{ item.storeName || '全部门店' }} · {{ item.warehouseName || '全部仓库' }}</p>
             </div>
           </div>
-          <button class="inventory-detail-close" type="button" title="关闭" aria-label="关闭库存流水" @click="$emit('close')">
-            <X :size="20" aria-hidden="true" />
+          <button ref="closeButton" class="movement-icon-button inventory-detail-close" type="button" title="关闭" aria-label="关闭库存流水" @click="close">
+            <X :size="16" aria-hidden="true" />
           </button>
         </header>
-        <div class="inventory-detail-body">
-          <div class="movement-summary">
-            <span>当前库存</span><strong>{{ formatNumber(item.stock) }}</strong><small>{{ item.unit }}</small>
+
+        <div class="inventory-detail-body" :aria-busy="loading">
+          <div class="movement-summary" role="group" aria-label="按库存指标筛选">
+            <button
+              v-for="metric in metrics"
+              :key="metric.key"
+              type="button"
+              class="movement-metric"
+              :class="[`metric-${metric.key}`, { 'is-active': filterType === metric.key }]"
+              :aria-pressed="filterType === metric.key"
+              @click="filterType = metric.key"
+            >
+              <span class="metric-label">
+                {{ metric.label }}
+                <small>{{ metric.count }}</small>
+              </span>
+              <span class="metric-value">
+                <strong>{{ metric.signed ? formatSigned(metric.value) : formatNumber(metric.value) }}</strong>
+                <small v-if="metric.unit">{{ metric.unit }}</small>
+              </span>
+            </button>
           </div>
-          <div v-if="loading" class="movement-state">正在加载入库与出库记录...</div>
-          <div v-else-if="error" class="movement-state error" role="alert">{{ error }}</div>
-          <div v-else-if="records.length === 0" class="movement-state">暂无已审核的入库或出库记录</div>
-          <div v-else class="movement-table-wrap">
+
+          <p v-if="records.length >= 200" class="movement-limit-note">
+            当前显示最近 {{ records.length }} 笔流水，累计及合计按已加载流水计算。
+          </p>
+
+          <div class="movement-toolbar">
+            <div class="movement-toolbar-group movement-search-group">
+              <div class="movement-search">
+                <Search :size="14" class="movement-search-icon" aria-hidden="true" />
+                <input
+                  ref="searchInput"
+                  v-model="keyword"
+                  type="search"
+                  aria-label="搜索库存流水"
+                  placeholder="搜索单据编号或用途..."
+                />
+                <button v-if="keyword" class="movement-icon-button movement-clear" type="button" aria-label="清空搜索" @click="clearSearch">
+                  <X :size="14" aria-hidden="true" />
+                </button>
+              </div>
+              <button v-if="filterType !== 'all' || keyword" class="movement-reset" type="button" @click="resetFilters">
+                重置筛选
+              </button>
+            </div>
+            <div class="movement-toolbar-group">
+              <label class="movement-switch">
+                显示仓库列
+                <input v-model="showWarehouse" type="checkbox" role="switch" />
+                <span class="movement-switch-track" aria-hidden="true"></span>
+              </label>
+              <button class="movement-export" type="button" :disabled="loading || !!error || !filteredRecords.length" @click="exportCsv">
+                <Download :size="14" aria-hidden="true" />
+                导出 CSV
+              </button>
+            </div>
+          </div>
+
+          <div v-if="loading" class="movement-state" role="status">正在加载库存流水…</div>
+          <div v-else-if="error" class="movement-state movement-out" role="alert">{{ error }}</div>
+          <div
+            v-else
+            class="movement-table-wrap"
+            role="region"
+            aria-label="库存流水表格"
+            :tabindex="filteredRecords.length ? 0 : -1"
+          >
             <table
               class="movement-table"
+              :class="{ 'has-warehouse': showWarehouse }"
               v-table-layout="{ storageKey: 'inventory-movement-detail-v2', resizeMode: 'fit', minWidth: 64 }"
             >
               <colgroup>
-                <col style="width: 22%" />
-                <col style="width: 18%" />
-                <col style="width: 9%" />
-                <col style="width: 18%" />
-                <col style="width: 13%" />
-                <col style="width: 10%" />
-                <col style="width: 10%" />
+                <col class="movement-col-document" />
+                <col class="movement-col-date" />
+                <col class="movement-col-type" />
+                <col class="movement-col-quantity" />
+                <col class="movement-col-balance" />
+                <col v-if="showWarehouse" class="movement-col-warehouse" />
+                <col />
+                <col class="movement-col-produced" />
               </colgroup>
               <thead>
                 <tr>
-                  <th data-column-key="documentNo" data-min-width="120">单据编号</th>
-                  <th data-column-key="date" data-min-width="100">日期</th>
-                  <th data-column-key="type" data-min-width="64">类型</th>
-                  <th class="movement-number" data-column-key="quantity" data-min-width="90">数量</th>
-                  <th data-column-key="warehouse" data-min-width="90">仓库</th>
-                  <th data-column-key="purpose" data-min-width="90">用途</th>
-                  <th class="movement-produced-quantity" data-column-key="producedQuantity" data-min-width="80">成品数量</th>
+                  <th scope="col" data-column-key="documentNo" data-min-width="155">单据编号</th>
+                  <th
+                    scope="col"
+                    data-column-key="date"
+                    data-min-width="92"
+                    :aria-sort="dateSortDirection === 'asc' ? 'ascending' : dateSortDirection === 'desc' ? 'descending' : 'none'"
+                  >
+                    <button
+                      class="movement-date-sort"
+                      type="button"
+                      :aria-label="dateSortDirection === 'asc' ? '实际过账日期正序，点击切换为倒序' : dateSortDirection === 'desc' ? '实际过账日期倒序，点击切换为正序' : '按实际过账日期倒序'"
+                      :title="dateSortDirection === 'asc' ? '当前按实际过账日期正序，点击切换倒序' : dateSortDirection === 'desc' ? '当前按实际过账日期倒序，点击切换正序' : '按实际过账日期倒序'"
+                      @click="toggleDateSort"
+                    >
+                      日期
+                      <ArrowUpDown v-if="!dateSortDirection" :size="13" aria-hidden="true" />
+                      <ArrowDown v-else-if="dateSortDirection === 'desc'" :size="13" aria-hidden="true" />
+                      <ArrowUp v-else :size="13" aria-hidden="true" />
+                    </button>
+                  </th>
+                  <th scope="col" data-column-key="type" data-min-width="60">类型</th>
+                  <th scope="col" class="movement-number" data-column-key="quantity" data-min-width="105">变动数量</th>
+                  <th scope="col" class="movement-number" data-column-key="balanceAfter" data-min-width="110">变动后结存</th>
+                  <th v-if="showWarehouse" scope="col" data-column-key="warehouse" data-column-hideable="false" data-min-width="86">仓库</th>
+                  <th scope="col" data-column-key="purpose" data-min-width="94">用途</th>
+                  <th scope="col" class="movement-number" data-column-key="producedQuantity" data-min-width="104">成品数量</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="movement in records" :key="movementKey(movement)">
-                  <td class="movement-document">{{ movement.documentNo || '-' }}</td>
-                  <td>{{ formatMovementDate(movement.documentDate || movement.createdAt) }}</td>
-                  <td><span :class="['movement-type', `movement-${movement.movementType}`]">{{ movement.movementType === 'in' ? '入库' : '出库' }}</span></td>
-                  <td :class="['movement-number', `movement-${movement.movementType}`]">
-                    {{ movement.movementType === 'in' ? '+' : '-' }}{{ formatNumber(movement.quantity) }}<small>{{ item.unit }}</small>
-                  </td>
-                  <td>{{ movement.warehouseName || '-' }}</td>
-                  <td class="movement-note">{{ String(movement.remark || '').trim() || '-' }}</td>
-                  <td class="movement-produced-quantity">
-                    <template v-if="hasProducedQuantity(movement)">
-                      {{ formatNumber(movement.producedQuantity) }}<small>公斤</small>
-                    </template>
-                    <template v-else-if="movement.producedQuantity === null || movement.producedQuantity === undefined">-</template>
-                  </td>
-                </tr>
+                <template v-for="movement in filteredRecords" :key="movement.key">
+                  <tr class="movement-row" :class="{ 'is-expanded': expandedKey === movement.key }" @click="toggleDetails(movement.key)">
+                    <td>
+                      <div class="movement-document">
+                        <button
+                          class="movement-document-number"
+                          type="button"
+                          :aria-expanded="expandedKey === movement.key"
+                          :title="movement.documentNo || '展开流水详情'"
+                          @click.stop="toggleDetails(movement.key)"
+                        >
+                          {{ movement.documentNo || '—' }}
+                        </button>
+                        <button
+                          v-if="movement.documentNo"
+                          class="movement-icon-button movement-copy"
+                          type="button"
+                          :aria-label="`复制单据编号 ${movement.documentNo}`"
+                          :title="copyFeedback.key === movement.key ? copyFeedback.message : '复制单据编号'"
+                          @click.stop="copyDocument(movement)"
+                        >
+                          <Check v-if="copyFeedback.key === movement.key && copyFeedback.copied" :size="13" aria-hidden="true" />
+                          <Copy v-else :size="13" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </td>
+                    <td class="movement-date" :title="movement.createdAt || undefined">{{ movement.date || '—' }}</td>
+                    <td><span :class="['movement-type', movement.tone]">{{ movement.typeLabel }}</span></td>
+                    <td :class="['movement-number', movement.tone]">
+                      <span>{{ formatSigned(movement.delta) }}</span><small v-if="materialUnit">{{ materialUnit }}</small>
+                    </td>
+                    <td class="movement-number" :title="movement.warehouseName || undefined">
+                      <template v-if="movement.balanceAfter !== null">
+                        <span>{{ formatNumber(movement.balanceAfter) }}</span><small v-if="materialUnit">{{ materialUnit }}</small>
+                      </template>
+                      <span v-else class="movement-muted">—</span>
+                    </td>
+                    <td v-if="showWarehouse" class="movement-warehouse">{{ movement.warehouseName || '—' }}</td>
+                    <td class="movement-purpose" :class="{ 'movement-muted': !movement.purpose }">{{ movement.purpose || '—' }}</td>
+                    <td class="movement-number">
+                      <template v-if="movement.produced !== null">
+                        <span>{{ formatNumber(movement.produced) }}</span><small>公斤</small>
+                      </template>
+                      <span v-else class="movement-muted">—</span>
+                    </td>
+                  </tr>
+                  <tr v-if="expandedKey === movement.key" class="movement-detail-row">
+                    <td :colspan="showWarehouse ? 8 : 7">
+                      <div class="movement-line-detail">
+                        <div class="movement-balance-change">
+                          <span>结存变动</span>
+                          <strong>{{ formatNumber(movement.balanceBefore) }}</strong>
+                          <ArrowRight :size="13" aria-hidden="true" />
+                          <strong :class="movement.tone">{{ formatSigned(movement.delta) }}</strong>
+                          <ArrowRight :size="13" aria-hidden="true" />
+                          <strong>{{ formatNumber(movement.balanceAfter) }}<small v-if="movement.balanceAfter !== null && materialUnit">{{ materialUnit }}</small></strong>
+                        </div>
+                        <div><span>所属仓库</span> {{ movement.warehouseName || '—' }}</div>
+                        <div><span>单据日期</span> {{ movement.documentDate || '—' }}</div>
+                        <div><span>记账时间</span> {{ movement.createdAt || '—' }}</div>
+                        <div><span>用途</span> {{ movement.purpose || '—' }}</div>
+                      </div>
+                    </td>
+                  </tr>
+                </template>
               </tbody>
+              <tfoot v-if="filteredRecords.length">
+                <tr>
+                  <td colspan="3">合计 · 共 <strong>{{ filteredRecords.length }}</strong> 笔流水</td>
+                  <td class="movement-number">
+                    <strong :class="quantityTone(filteredTotals.delta)">{{ formatSigned(filteredTotals.delta) }}</strong><small v-if="materialUnit">{{ materialUnit }}</small>
+                  </td>
+                  <td class="movement-number movement-muted">—</td>
+                  <td v-if="showWarehouse"></td>
+                  <td></td>
+                  <td class="movement-number"><strong>{{ formatNumber(filteredTotals.produced) }}</strong><small>公斤</small></td>
+                </tr>
+              </tfoot>
             </table>
+            <div v-if="!filteredRecords.length" class="movement-state movement-table-empty" role="status">
+              {{ movements.length ? '暂无匹配的库存流水' : '暂无已审核的入库或出库记录' }}
+            </div>
           </div>
         </div>
+        <div v-if="copyFeedback.message" class="movement-copy-notice" role="status">{{ copyFeedback.message }}</div>
       </section>
     </div>
   </Teleport>
 </template>
 
 <script setup>
-import { Package, X } from '@lucide/vue'
+import { computed, ref, watch } from 'vue'
+import { ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, Check, Copy, Download, Package, Search, X } from '@lucide/vue'
+import { copyToClipboard } from '@/utils/tools'
 
-defineProps({
+const props = defineProps({
   item: { type: Object, default: null },
   records: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
   error: { type: String, default: '' }
 })
-defineEmits(['close'])
-const formatNumber = value => Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 3 })
-const formatMovementDate = value => String(value || '').slice(0, 16) || '-'
-const movementKey = movement => [movement.movementType, movement.sourceDocumentId, movement.documentNo, movement.warehouseId, movement.storeId].join('-')
-const hasProducedQuantity = movement => (
-  movement.movementType === 'out'
-  && Number.isFinite(Number(movement.producedQuantity))
-  && Number(movement.producedQuantity) > 0
-)
+const emit = defineEmits(['close'])
+const dialog = ref(null)
+const closeButton = ref(null)
+const searchInput = ref(null)
+const filterType = ref('all')
+const keyword = ref('')
+const showWarehouse = ref(false)
+const dateSortDirection = ref(null)
+const expandedKey = ref(null)
+const copyFeedback = ref({})
+let copyTimer
+
+const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 })
+const formatNumber = value => value === null ? '—' : numberFormat.format(value)
+const formatSigned = value => `${value > 0 ? '+' : ''}${formatNumber(value)}`
+const nullableNumber = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value)
+const quantityTone = quantity => quantity > 0 ? 'movement-in' : quantity < 0 ? 'movement-out' : ''
+const materialUnit = computed(() => props.item?.unit === '未设置' ? '' : props.item?.unit || '')
+
+const movements = computed(() => props.records.map((record, movementIndex) => {
+  const incoming = record.movementType === 'in'
+  const quantity = Math.abs(nullableNumber(record.quantity) ?? 0)
+  const delta = incoming ? quantity : -quantity
+  const balanceAfter = nullableNumber(record.balanceAfter)
+  const produced = nullableNumber(record.producedQuantity)
+  const postedAt = String(record.createdAt || record.documentDate || '')
+  return {
+    ...record,
+    movementIndex,
+    key: [record.movementType, record.receiptType, record.sourceDocumentId, record.documentNo, record.warehouseId, record.storeId].join('-'),
+    date: postedAt.slice(0, 10),
+    documentDate: String(record.documentDate || '').slice(0, 10),
+    sortAt: postedAt,
+    typeLabel: incoming ? '入库' : '出库',
+    tone: incoming ? 'movement-in' : 'movement-out',
+    delta,
+    balanceAfter,
+    balanceBefore: balanceAfter === null ? null : balanceAfter - delta,
+    purpose: String(record.remark || '').trim(),
+    produced: !incoming && produced > 0 ? produced : null
+  }
+}))
+
+const metrics = computed(() => {
+  const incoming = movements.value.filter(row => row.movementType === 'in')
+  const outgoing = movements.value.filter(row => row.movementType === 'out')
+  const produced = outgoing.filter(row => row.produced !== null)
+  const count = rows => props.loading || props.error ? '—' : `${rows.length} 笔`
+  return [
+    { key: 'all', label: '当前库存', value: nullableNumber(props.item?.stock), count: `全部 ${count(movements.value)}`, unit: materialUnit.value },
+    { key: 'in', label: '累计入库', value: incoming.reduce((sum, row) => sum + row.delta, 0), count: count(incoming), unit: materialUnit.value, signed: true },
+    { key: 'out', label: '累计出库', value: outgoing.reduce((sum, row) => sum + row.delta, 0), count: count(outgoing), unit: materialUnit.value, signed: true },
+    { key: 'produced', label: '关联成品产出', value: produced.reduce((sum, row) => sum + row.produced, 0), count: count(produced), unit: '公斤' }
+  ].map(metric => ({
+    ...metric,
+    value: metric.key !== 'all' && (props.loading || props.error) ? null : metric.value
+  }))
+})
+
+const filteredRecords = computed(() => {
+  const query = keyword.value.trim().toLowerCase()
+  const filtered = movements.value.filter(row => {
+    if (filterType.value === 'produced' && row.produced === null) return false
+    if (['in', 'out'].includes(filterType.value) && row.movementType !== filterType.value) return false
+    return !query || [row.documentNo, row.purpose, row.date, row.documentDate, row.typeLabel, row.warehouseName]
+      .some(value => String(value || '').toLowerCase().includes(query))
+  })
+  if (!dateSortDirection.value) return filtered
+
+  const direction = dateSortDirection.value === 'asc' ? 1 : -1
+  return filtered.sort((left, right) => {
+    const dateOrder = left.sortAt.localeCompare(right.sortAt)
+    if (dateOrder) return dateOrder * direction
+    return (left.movementIndex - right.movementIndex) * -direction
+  })
+})
+
+const filteredTotals = computed(() => filteredRecords.value.reduce((total, row) => ({
+  delta: total.delta + row.delta,
+  produced: total.produced + (row.produced ?? 0)
+}), { delta: 0, produced: 0 }))
+
+function close() {
+  emit('close')
+}
+
+watch(() => props.item, (item, _, onCleanup) => {
+  if (!item) return
+  filterType.value = 'all'
+  keyword.value = ''
+  showWarehouse.value = false
+  dateSortDirection.value = null
+  expandedKey.value = null
+  copyFeedback.value = {}
+  const previousFocus = document.activeElement
+  const previousOverflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+  closeButton.value?.focus({ preventScroll: true })
+  onCleanup(() => {
+    clearTimeout(copyTimer)
+    document.body.style.overflow = previousOverflow
+    if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true })
+  })
+}, { flush: 'post' })
+
+function trapFocus(event) {
+  const focusable = [...dialog.value.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex]')]
+    .filter(element => element.tabIndex >= 0 && element.getClientRects().length)
+  const first = focusable[0]
+  const last = focusable.at(-1)
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last?.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first?.focus()
+  }
+}
+
+function clearSearch() {
+  keyword.value = ''
+  searchInput.value?.focus()
+}
+
+function resetFilters() {
+  filterType.value = 'all'
+  expandedKey.value = null
+  clearSearch()
+}
+
+function toggleDateSort() {
+  dateSortDirection.value = dateSortDirection.value === 'desc' ? 'asc' : 'desc'
+}
+
+function toggleDetails(key) {
+  expandedKey.value = expandedKey.value === key ? null : key
+}
+
+async function copyDocument(movement) {
+  const item = props.item
+  const copied = await copyToClipboard(movement.documentNo)
+  if (item !== props.item) return
+  clearTimeout(copyTimer)
+  copyFeedback.value = {
+    key: movement.key,
+    copied,
+    message: copied ? `已复制单据编号 ${movement.documentNo}` : '复制失败，请手动复制单据编号'
+  }
+  copyTimer = setTimeout(() => { copyFeedback.value = {} }, 2200)
+}
+
+function exportCsv() {
+  if (!filteredRecords.value.length) return
+  const unit = materialUnit.value ? `（${materialUnit.value}）` : ''
+  const header = ['单据编号', '日期', '类型', `变动数量${unit}`, `变动后结存${unit}`, '仓库', '用途', '成品数量（公斤）']
+  const rows = filteredRecords.value.map(row => [
+    row.documentNo, row.date, row.typeLabel, row.delta, row.balanceAfter, row.warehouseName, row.purpose, row.produced
+  ])
+  const csv = [header, ...rows].map(row => row.map(value => {
+    const safeValue = typeof value === 'string' && /^[\s]*[=+@-]/.test(value) ? `'${value}` : value
+    return `"${String(safeValue ?? '').replaceAll('"', '""')}"`
+  }).join(',')).join('\r\n')
+  const url = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8;' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${props.item.productName}库存明细_${rows.length}笔.csv`
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 </script>
 
 <style scoped>
 .inventory-detail-layer {
-  --accent: #0f9f78;
-  --accent-dark: #08745a;
-  --accent-soft: #e9f8f3;
-  --border: #dfe5ec;
+  --accent: #00895f;
+  --accent-soft: #e7f5ee;
+  --out: #cb3030;
+  --out-soft: #fceeee;
+  --surface: #fff;
+  --subtle: #f5f6f8;
+  --border: #e1e6ef;
+  --border-strong: #d8dee8;
+  --text: #141b24;
+  --secondary: #506078;
+  --muted: #667891;
+  --number-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   position: fixed;
   inset: 0;
-  z-index: 2147483000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  color: #172033;
-  background: rgba(15, 23, 42, 0.42);
+  z-index: 2147482000;
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  color: var(--text);
+  background: rgba(20, 27, 36, 0.36);
+  backdrop-filter: blur(2px);
 }
+
 .inventory-detail-modal {
+  position: relative;
   display: flex;
-  width: min(1180px, calc(100vw - 48px));
-  max-height: min(680px, calc(100vh - 48px));
   flex-direction: column;
+  width: min(100%, 1040px);
+  max-height: min(88dvh, calc(100dvh - 16px));
   overflow: hidden;
-  background: #f4f7f9;
+  background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 7px;
-  box-shadow: 0 20px 60px rgba(15, 23, 42, 0.22);
+  border-radius: 14px;
+  box-shadow: 0 24px 60px -16px #141b243d, 0 0 0 1px #141b240a;
 }
+
 .inventory-detail-header {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  padding: 14px 20px;
-  background: #fff;
+  gap: 16px;
+  padding: 16px 24px;
   border-bottom: 1px solid var(--border);
 }
-.inventory-detail-title { display: flex; min-width: 0; align-items: center; gap: 12px; }
-.inventory-detail-icon { display: inline-flex; width: 40px; height: 40px; flex: 0 0 auto; align-items: center; justify-content: center; color: var(--accent-dark); background: var(--accent-soft); border-radius: 7px; }
+
+.inventory-detail-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+}
+
+.inventory-detail-icon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  place-items: center;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 8px;
+}
+
 .inventory-detail-title > div { min-width: 0; }
-.inventory-detail-title span:not(.inventory-detail-icon) { color: var(--accent-dark); font-size: 12px; font-weight: 700; }
-.inventory-detail-title h2 { margin: 3px 0 2px; overflow: hidden; font-size: 18px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
-.inventory-detail-title p { margin: 0; color: #475569; font-size: 14px; overflow-wrap: anywhere; }
-.inventory-detail-close { display: inline-flex; width: 34px; height: 34px; flex: 0 0 auto; align-items: center; justify-content: center; padding: 0; color: #68758a; background: transparent; border: 0; border-radius: 5px; cursor: pointer; }
-.inventory-detail-close:hover { color: #273245; background: #f0f3f6; }
-.inventory-detail-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.inventory-detail-body { min-height: 0; flex: 1; overflow-y: auto; padding: 16px; }
-.movement-summary { display: flex; align-items: baseline; gap: 7px; padding: 13px 15px; background: #fff; border: 1px solid var(--border); border-radius: 7px; }
-.movement-summary span { color: #334155; font-size: 15px; font-weight: 700; }
-.movement-summary strong { margin-left: 4px; color: var(--accent-dark); font-size: 25px; font-weight: 800; font-variant-numeric: tabular-nums; }
-.movement-summary small { color: #475569; font-size: 14px; font-weight: 700; }
-.movement-state { display: flex; min-height: 180px; align-items: center; justify-content: center; margin-top: 13px; color: #475569; background: #fff; border: 1px solid var(--border); border-radius: 7px; font-size: 15px; font-weight: 600; padding: 16px; }
-.movement-state.error { color: #b42318; }
-.movement-table-wrap { margin-top: 13px; overflow-x: auto; background: #fff; border: 1px solid var(--border); border-radius: 7px; }
-.movement-table { width: 100%; min-width: 835px; border-collapse: collapse; table-layout: fixed; font-size: 15px; }
-.movement-table th { height: 46px; padding: 0 12px; color: #334155; background: #f8fafc; border-bottom: 1px solid var(--border); font-size: 14px; font-weight: 700; text-align: left; white-space: nowrap; }
-.movement-table td { height: 56px; padding: 8px 12px; overflow: hidden; color: #1f2937; border-bottom: 1px solid #edf1f5; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.movement-table tbody tr:last-child td { border-bottom: 0; }
-.movement-document { color: var(--accent-dark) !important; font-weight: 800; }
-.movement-number { font-variant-numeric: tabular-nums; text-align: right !important; }
-.movement-table td.movement-number { font-size: 16px; font-weight: 800; }
-.movement-number small, .movement-produced-quantity small { margin-left: 3px; font-size: 13px; }
-.movement-type { display: inline-flex; min-height: 29px; align-items: center; padding: 0 10px; border-radius: 5px; font-size: 14px; font-weight: 700; }
-.movement-in { color: #13734f !important; }
-.movement-type.movement-in { background: #eaf8f1; }
-.movement-out { color: #dc2626 !important; }
-.movement-type.movement-out { background: #fef2f2; }
-.movement-note { color: #334155 !important; line-height: 1.55; overflow-wrap: anywhere; white-space: normal !important; }
-.movement-produced-quantity { color: #334155 !important; font-variant-numeric: tabular-nums; text-align: left; }
-.movement-table td.movement-produced-quantity { font-size: 16px; font-weight: 800; }
-@media (max-width: 640px) {
-  .inventory-detail-layer { padding: 0; }
-  .inventory-detail-modal { width: 100vw; max-height: 100vh; height: 100vh; border-radius: 0; }
+.inventory-detail-title h2,
+.inventory-detail-title p {
+  overflow: hidden;
+  margin: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inventory-detail-title h2 { font-size: 16px; font-weight: 650; line-height: 22px; }
+.inventory-detail-title p { margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 18px; }
+.movement-icon-button {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.inventory-detail-close { width: 32px; height: 32px; }
+.movement-icon-button:hover { color: var(--accent); background: var(--accent-soft); }
+.inventory-detail-modal :is(button, input, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.inventory-detail-body {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  padding: 20px 24px 24px;
+}
+
+.movement-summary {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow: hidden;
+  background: var(--subtle);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.movement-metric {
+  --metric-color: var(--text);
+  position: relative;
+  min-width: 0;
+  padding: 14px 16px;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.movement-metric + .movement-metric { border-left: 1px solid var(--border); }
+.movement-metric:hover, .movement-metric.is-active { background: var(--surface); }
+.movement-metric.is-active { box-shadow: inset 0 -2px var(--metric-color); }
+.movement-metric:focus-visible { z-index: 1; outline-offset: -2px !important; }
+.metric-in { --metric-color: var(--accent); }
+.metric-out { --metric-color: var(--out); }
+.metric-all.is-active { box-shadow: inset 0 -2px var(--accent); }
+
+.metric-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 8px;
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.metric-label small,
+.metric-value small { color: var(--muted); font-size: 11.5px; font-weight: 400; white-space: nowrap; }
+.metric-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  margin-top: 7px;
+}
+
+.metric-value strong {
+  color: var(--metric-color);
+  font: 650 20px / 1.15 var(--number-font);
+  letter-spacing: -0.04em;
+  overflow-wrap: anywhere;
+}
+
+.movement-limit-note { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+.movement-toolbar,
+.movement-toolbar-group { display: flex; align-items: center; gap: 12px; }
+.movement-toolbar { flex: 0 0 auto; justify-content: space-between; flex-wrap: wrap; margin: 16px 0 14px; }
+.movement-search-group { flex: 0 1 auto; min-width: 0; }
+.movement-search { position: relative; width: 256px; min-width: 0; }
+.movement-search input {
+  width: 100%;
+  height: 32px;
+  padding: 0 30px 0 31px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.movement-search input::placeholder { color: var(--muted); }
+.movement-search input::-webkit-search-cancel-button { appearance: none; }
+.movement-search-icon,
+.movement-clear { position: absolute; top: 50%; transform: translateY(-50%); color: var(--muted); }
+.movement-search-icon { left: 11px; pointer-events: none; }
+.movement-clear { right: 5px; width: 22px; height: 22px; }
+
+.movement-reset { padding: 2px; color: var(--accent); background: none; border: 0; font-size: 12px; white-space: nowrap; cursor: pointer; }
+.movement-reset:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+.movement-switch,
+.movement-export {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--secondary);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.movement-switch { position: relative; }
+.movement-switch input {
+  position: absolute;
+  right: 0;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.movement-switch-track { position: relative; width: 30px; height: 17px; border-radius: 999px; background: var(--border-strong); pointer-events: none; }
+.movement-switch-track::before {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  background: var(--surface);
+  border-radius: 50%;
+  content: '';
+}
+
+.movement-switch input:checked + .movement-switch-track { background: var(--accent); }
+.movement-switch input:checked + .movement-switch-track::before { transform: translateX(13px); }
+.movement-switch input:focus-visible + .movement-switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.movement-export { height: 32px; padding: 0 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.movement-export:hover:not(:disabled) { color: var(--text); background: var(--subtle); border-color: var(--border-strong); }
+.movement-export:disabled { opacity: 0.55; cursor: default; }
+
+.movement-table-wrap {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.movement-table {
+  width: 100%;
+  min-width: 790px;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  font-size: 13px;
+}
+
+.movement-table.has-warehouse { min-width: 870px; }
+.movement-col-document { width: 21%; }
+.movement-col-date { width: 11.5%; }
+.movement-col-type { width: 8%; }
+.movement-col-quantity { width: 15%; }
+.movement-col-balance { width: 15%; }
+.movement-col-warehouse { width: 10%; }
+.movement-col-produced { width: 14%; }
+.has-warehouse .movement-col-document { width: 18%; }
+.has-warehouse .movement-col-date { width: 10%; }
+.has-warehouse .movement-col-type { width: 7%; }
+.has-warehouse .movement-col-quantity,
+.has-warehouse .movement-col-balance,
+.has-warehouse .movement-col-produced { width: 13%; }
+
+.movement-table th,
+.movement-table td { padding: 0 14px; vertical-align: middle; }
+.movement-table th {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  height: 39px;
+  color: var(--muted);
+  background: var(--subtle);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.movement-date-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: -4px -2px;
+  padding: 4px 2px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.movement-date-sort:hover,
+.movement-table th[aria-sort="ascending"] .movement-date-sort,
+.movement-table th[aria-sort="descending"] .movement-date-sort { color: var(--accent); }
+
+.movement-row td { height: 50px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.movement-row:hover td,
+.movement-row.is-expanded td { background: #f8fafb; }
+.movement-row.is-expanded td { border-bottom-color: transparent; }
+.movement-row:last-child td { border-bottom: 0; }
+.movement-document { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.movement-document-number {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  font: 500 12px var(--number-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.movement-document-number:hover { text-decoration: underline; text-underline-offset: 3px; }
+.movement-copy { width: 24px; height: 24px; opacity: 0; }
+.movement-row:hover .movement-copy, .movement-row:focus-within .movement-copy { opacity: 1; }
+.movement-date { color: var(--secondary); font: 12px var(--number-font); white-space: nowrap; }
+.movement-type { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11.5px; line-height: 17px; white-space: nowrap; }
+.movement-in { color: var(--accent); }
+.movement-out { color: var(--out); }
+.movement-type.movement-in { background: var(--accent-soft); }
+.movement-type.movement-out { background: var(--out-soft); }
+.movement-number { text-align: right !important; white-space: nowrap; }
+td.movement-number { font: 500 12px var(--number-font); }
+.movement-number small,
+.movement-line-detail small { margin-left: 5px; color: var(--muted); font: 400 11.5px / 1.4 system-ui, sans-serif; }
+.movement-muted { color: var(--muted); }
+.movement-warehouse { color: var(--secondary); }
+.movement-warehouse,
+.movement-purpose { padding-block: 8px !important; overflow-wrap: anywhere; }
+
+.movement-detail-row td { padding: 0 14px 12px; background: #f8fafb; border-bottom: 1px solid var(--border); }
+.movement-line-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  align-items: center;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
+  border-radius: 0 7px 7px 0;
+  font-size: 12px;
+}
+
+.movement-line-detail span { color: var(--muted); }
+.movement-line-detail strong { font-family: var(--number-font); }
+.movement-balance-change { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.movement-balance-change svg { align-self: center; color: var(--muted); }
+
+.movement-table tfoot td {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  height: 43px;
+  background: var(--subtle);
+  border-top: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+
+.movement-table tfoot td:first-child { color: var(--secondary); }
+.movement-table tfoot td:first-child strong { color: var(--text); }
+.movement-state {
+  display: grid;
+  min-height: 108px;
+  place-items: center;
+  padding: 16px;
+  color: var(--secondary);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 13px;
+  text-align: center;
+}
+
+.movement-state.movement-out { color: var(--out); }
+.movement-table-empty { border: 0; }
+.movement-copy-notice {
+  position: absolute;
+  z-index: 3;
+  right: 24px;
+  bottom: 24px;
+  padding: 8px 12px;
+  color: white;
+  background: var(--text);
+  border-radius: 8px;
+  box-shadow: 0 8px 18px #141b2429;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+@media (max-width: 720px) {
+  .inventory-detail-modal { max-height: calc(100dvh - 16px); }
+  .inventory-detail-header { padding: 12px 16px; }
+  .inventory-detail-body { padding: 14px 16px 16px; }
+  .movement-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .movement-metric { padding: 10px 12px; }
+  .movement-metric:nth-child(odd) { border-left: 0; }
+  .movement-metric:nth-child(n + 3) { border-top: 1px solid var(--border); }
+  .metric-value strong { font-size: 18px; }
+  .movement-toolbar { gap: 8px; margin: 12px 0 10px; }
+  .movement-search-group { flex: 1 1 230px; }
+  .movement-search { width: 100%; max-width: 256px; }
+  .movement-copy-notice { right: 16px; bottom: 16px; }
+}
+
+@media (max-height: 530px) {
+  .inventory-detail-body { overflow-y: auto; }
+  .movement-table-wrap { flex-shrink: 0; }
+}
+
+@media (hover: none) {
+  .movement-copy { opacity: 1; }
 }
 </style>
