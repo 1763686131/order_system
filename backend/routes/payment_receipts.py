@@ -8,6 +8,7 @@ import uuid
 from flask import Blueprint, jsonify, request, send_from_directory
 
 from utils.db import get_db
+from utils.store_visibility import store_is_visible, store_visibility_sql
 from utils.auth import current_identity, require_admin_permission
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.permission_catalog import ADMIN_AUDIT_NOTIFICATION_PERMISSIONS
@@ -333,6 +334,7 @@ def list_payment_receipts():
             WHERE 1 = 1
         '''
         params = []
+        sql += store_visibility_sql('p.store_id')
         if store_id is not None:
             sql += ' AND p.store_id = ?'
             params.append(store_id)
@@ -499,6 +501,8 @@ def create_payment_receipt():
 def get_payment_receipt(receipt_id):
     with get_db() as conn:
         receipt = _receipt_response(conn, receipt_id)
+        if receipt and not store_is_visible(conn, receipt['storeId']):
+            return jsonify({'error': '所属门店已停用'}), 404
     if not receipt:
         return jsonify({'error': '收款单不存在'}), 404
     return jsonify(receipt)

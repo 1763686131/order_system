@@ -9,6 +9,7 @@ from flask import Blueprint, jsonify, request
 
 from utils.auth import admin_permission_granted, current_identity, require_admin_permission
 from utils.db import get_db
+from utils.store_visibility import store_is_visible
 from utils.purchase_pricing import purchase_line_amounts
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.permission_catalog import ADMIN_PURCHASE_ORDER_PERMISSIONS, ADMIN_ROUTE_BRANCH_PERMISSIONS
@@ -933,6 +934,8 @@ def get_purchase_order(order_id):
         row = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (order_id,)).fetchone()
         if not row:
             return jsonify({"success": False, "message": "采购订单不存在"}), 404
+        if not store_is_visible(conn, row["store_id"]):
+            return jsonify({"success": False, "message": "所属门店已停用"}), 404
         try:
             check_scope(row["store_id"])
         except FinanceError as exc:
@@ -946,6 +949,8 @@ def get_available_inbound(order_id):
         row = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (order_id,)).fetchone()
         if not row:
             return jsonify({"success": False, "message": "采购订单不存在"}), 404
+        if not store_is_visible(conn, row["store_id"]):
+            return jsonify({"success": False, "message": "所属门店已停用"}), 404
         if row["status"] not in ("approved", "partial"):
             return jsonify({"success": False, "message": "采购订单未审核或已完成入库，不能创建补充入库"}), 409
         try:

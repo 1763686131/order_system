@@ -186,7 +186,7 @@
         </div>
         <div v-if="rulesExpanded" class="rules-grid">
           <div class="rule-item"><span class="rule-icon"><Check :size="14" aria-hidden="true" /></span><p><strong>编码创建后锁定</strong>门店编码用于系统关联，创建后不可修改。</p></div>
-          <div class="rule-item"><span class="rule-icon"><Check :size="14" aria-hidden="true" /></span><p><strong>停用保留历史数据</strong>停用后不能新建关联数据，历史记录仍会保留。</p></div>
+          <div class="rule-item"><span class="rule-icon"><Check :size="14" aria-hidden="true" /></span><p><strong>停用保留历史数据</strong>停用后，该门店的记录会从业务列表中隐藏，重新启用后恢复显示。</p></div>
           <div class="rule-item"><span class="rule-icon"><Info :size="14" aria-hidden="true" /></span><p><strong>关联数据防误删</strong>关联了订单、客户或仓库的门店不能删除，不再使用时请停用。</p></div>
         </div>
       </section>
@@ -202,7 +202,7 @@
         </div>
         <div class="dialog-copy">
           <h2 id="action-dialog-title">{{ pendingAction.type === 'delete' ? `删除门店「${pendingAction.store.name}」？` : `${pendingAction.status === 'active' ? '启用' : '停用'}门店「${pendingAction.store.name}」？` }}</h2>
-          <p>{{ pendingAction.type === 'delete' ? '如果门店仍关联订单、客户或仓库，系统会阻止删除。' : pendingAction.status === 'active' ? '启用后，该门店可以用于新建业务单据。' : '停用后，该门店不再用于新建业务单据，历史数据会保留。' }}</p>
+          <p>{{ pendingAction.type === 'delete' ? '如果门店仍关联订单、客户或仓库，系统会阻止删除。' : pendingAction.status === 'active' ? '启用后，该门店的业务数据将重新显示，也可以新建业务单据。' : '停用后，该门店的业务数据将从列表和统计中隐藏，历史记录会保留。' }}</p>
         </div>
         <div class="dialog-actions">
           <button class="secondary-button" type="button" :disabled="actionBusy" @click="pendingAction = null">取消</button>
@@ -227,6 +227,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Check, ChevronDown, Info, LayoutGrid, List, LoaderCircle, Pencil, Plus, RefreshCw, Search, Store, Trash2, X } from '@lucide/vue'
 import StoreFormModal from '@/components/admin/StoreFormModal.vue'
 import request from '@/api/request'
+import { clearStoreCache } from '@/utils/storeHelper'
 
 const stores = ref([])
 const storeFormModal = ref(null)
@@ -314,6 +315,7 @@ const handleSave = async storeData => {
       data: storeData
     })
     if (!response?.success) throw new Error(response?.error || '保存门店失败')
+    clearStoreCache()
     await loadStores()
     storeFormModal.value?.close()
     showToast(isEdit ? '门店信息已更新' : '门店已创建')
@@ -350,6 +352,7 @@ const confirmPendingAction = async () => {
       })
     }
     if (!response?.success) throw new Error(response?.error || '操作失败')
+    clearStoreCache()
     pendingAction.value = null
     await loadStores()
     showToast(action.type === 'delete' ? '门店已删除' : action.status === 'active' ? '门店已启用' : '门店已停用')

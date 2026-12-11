@@ -26,6 +26,7 @@ from utils.document_numbers import (
 from utils.permission_catalog import ADMIN_SALES_ORDER_PERMISSIONS
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.receipt_images import remove_receipt_image, replace_receipt_image
+from utils.store_visibility import ORDER_STORE_ID_SQL, active_stores_only, store_is_visible, store_visibility_sql
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
@@ -119,7 +120,7 @@ def money(value):
 @require_permission('touch.order.read')
 def get_orders():
     """获取所有订单"""
-    orders_data = read_orders()
+    orders_data = read_orders(active_only=active_stores_only())
     orders = filter_orders_by_store_scope(
         orders_data.get('orders', []),
         get_current_user(),
@@ -157,6 +158,8 @@ def get_customer_order_history():
         return str(value or '').strip()
 
     with get_db() as conn:
+        if not store_is_visible(conn, store_id):
+            return jsonify({'message': '所属门店已停用'}), 404
         customer = conn.execute(
             'SELECT customer_name FROM customers WHERE id = ? AND store_id = ?', (customer_id, store_id)
         ).fetchone()
@@ -224,13 +227,15 @@ def get_history_price():
         }), 400
 
     with get_db() as conn:
+        visible = store_visibility_sql(ORDER_STORE_ID_SQL)
         rows = conn.execute(
-            """
+            f"""
             SELECT id, order_number, date, order_goods
             FROM orders
             WHERE customer_id = ?
               AND type = 1
               AND COALESCE(audit_state, 0) <> 2
+              {visible}
             ORDER BY date DESC, id DESC
             """,
             (customer_id,),
@@ -315,7 +320,7 @@ def order_events():
 @require_permission('touch.order.read')
 def get_order(order_id):
     """获取单个订单详情"""
-    orders_data = read_orders()
+    orders_data = read_orders(active_only=active_stores_only(), order_id=order_id)
     orders = filter_orders_by_store_scope(
         orders_data.get('orders', []),
         get_current_user(),

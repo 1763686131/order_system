@@ -7,6 +7,7 @@ from collections import Counter
 from contextlib import contextmanager
 from threading import Lock
 from utils.db import get_db
+from utils.store_visibility import ORDER_STORE_ID_SQL, active_store_sql
 
 # 线程锁
 users_lock = Lock()
@@ -581,7 +582,7 @@ def serialize_order(row):
         'audit_state': order['audit_state'],
         'audit_by': order.get('audit_by') or '',
         'audit_date': order.get('audit_date') or '',
-        'store_id': order['store_id'],
+        'store_id': order.get('resolved_store_id', order['store_id']),
         'order_client': order['order_client'],
         'receiver_name': order['receiver_name'],
         'receiver_phone': order['receiver_phone'],
@@ -619,10 +620,18 @@ def serialize_order(row):
     }
 
 
-def read_orders():
+def read_orders(*, active_only=False, order_id=None):
     """读取订单数据（兼容 JSON 格式）"""
+    fields = f'*, {ORDER_STORE_ID_SQL} AS resolved_store_id' if active_only else '*'
+    sql = f'SELECT {fields} FROM orders WHERE 1 = 1'
+    params = []
+    if order_id is not None:
+        sql += ' AND id = ?'
+        params.append(order_id)
+    if active_only:
+        sql += active_store_sql(ORDER_STORE_ID_SQL)
     with get_db() as conn:
-        rows = conn.execute('SELECT * FROM orders ORDER BY id DESC').fetchall()
+        rows = conn.execute(sql + ' ORDER BY id DESC', params).fetchall()
         return {'orders': [serialize_order(row) for row in rows]}
 
 
@@ -694,11 +703,12 @@ def save_order(conn, order):
 # 客户相关
 # ==========================================
 
-def read_customers():
+def read_customers(*, active_only=False):
     """读取所有客户"""
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute('''
+        visible = active_store_sql('c.store_id') if active_only else ''
+        cursor.execute(f'''
         SELECT
             c.id,
             c.customer_code,
@@ -724,6 +734,7 @@ def read_customers():
             s.status AS store_status
         FROM customers c
         LEFT JOIN stores s ON s.id = c.store_id
+        WHERE 1 = 1 {visible}
         ORDER BY c.id DESC
         ''')
         rows = cursor.fetchall()

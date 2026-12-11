@@ -28,7 +28,7 @@
             <button type="button" class="store-tab" :class="{ active: selectedStoreId === null }" :aria-pressed="selectedStoreId === null" @click="selectedStoreId = null">
               全部门店
             </button>
-            <button v-for="store in allStores" :key="store.id" type="button" class="store-tab" :class="{ active: sameId(selectedStoreId, store.id) }" :aria-pressed="sameId(selectedStoreId, store.id)" :title="store.name" @click="selectedStoreId = store.id">
+            <button v-for="store in activeStores" :key="store.id" type="button" class="store-tab" :class="{ active: sameId(selectedStoreId, store.id) }" :aria-pressed="sameId(selectedStoreId, store.id)" :title="store.name" @click="selectedStoreId = store.id">
               {{ store.name }}
             </button>
           </div>
@@ -70,7 +70,7 @@
           <span>仓库</span>
           <select v-model="filters.warehouseId">
             <option :value="null">全部仓库</option>
-            <option v-for="warehouse in allWarehouses" :key="warehouse.id" :value="warehouse.id">{{ warehouse.name }}</option>
+            <option v-for="warehouse in visibleWarehouses" :key="warehouse.id" :value="warehouse.id">{{ warehouse.name }}</option>
           </select>
         </label>
         <label v-if="isRawMaterial" class="filter-field">
@@ -178,7 +178,7 @@
               <td class="col-name">
                 <a v-if="canManageProducts" href="#" class="product-link" @click.stop.prevent="handleEdit(item)" @keydown.stop>{{ item.productName }}</a>
                 <span v-else>{{ item.productName }}</span>
-                <small v-if="isRawMaterial || item.storeIds.length" class="store-name" :title="item.storeName">{{ item.storeName }}</small>
+                <small v-if="isRawMaterial || item.storeIds.length || item.visibleBalanceCount" class="store-name" :title="item.storeName">{{ item.storeName }}</small>
               </td>
               <td class="col-spec">{{ item.specification || '-' }}</td>
               <td class="col-warehouse">{{ item.warehouseName || '-' }}</td>
@@ -307,6 +307,7 @@ import { ref, computed, nextTick, watch, onBeforeUnmount } from 'vue'
 import { CircleAlert, CircleCheck, Coins, Columns3, Copy, Download, Layers, List, Package, PackageOpen, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, TriangleAlert, X } from '@lucide/vue'
 import request from '@/api/request'
 import { getMeasurementUnits } from '@/utils/unitHelper'
+import { filterActiveStores } from '@/utils/storeHelper'
 import CustomModal from '@/components/CustomModal.vue'
 import ProductFormModal from '@/components/admin/ProductFormModal.vue'
 import InventoryMovementModal from '@/components/admin/InventoryMovementModal.vue'
@@ -349,7 +350,11 @@ const inventoryTable = ref(null)
 const products = ref([])
 const stockBalances = ref([])
 const allStores = ref([])
+const activeStores = computed(() => filterActiveStores(allStores.value))
+const activeStoreIds = computed(() => new Set(activeStores.value.map(store => String(store.id))))
+const isStoreVisible = id => id == null || activeStoreIds.value.has(String(id))
 const allWarehouses = ref([])
+const visibleWarehouses = computed(() => allWarehouses.value.filter(warehouse => isStoreVisible(warehouse.storeId)))
 const allUnits = ref([])
 const selectedIds = ref([])
 const currentPage = ref(1)
@@ -426,7 +431,8 @@ const loadInventory = async () => {
   try {
     const [productResponse, balanceResponse, stores, warehouses, units] = await Promise.all([
       request({ url: raw ? '/raw-material-products' : '/products/inventory', method: 'GET' }),
-      raw ? request({ url: '/stock-balances', method: 'GET', params: { type: mode } }) : Promise.resolve([]),
+      // 判断哪些商品仅有停用门店的余额，以及成品旧库存是否需要按门店拆分。
+      request({ url: '/stock-balances', method: 'GET', params: { type: mode, activeStoresOnly: 0 } }),
       request({ url: '/stores', method: 'GET' }),
       request({ url: '/warehouses', method: 'GET' }),
       request({ url: '/products/units/measurements', method: 'GET' })
@@ -436,9 +442,15 @@ const loadInventory = async () => {
     products.value = Array.isArray(productResponse) ? productResponse : []
     stockBalances.value = Array.isArray(balanceResponse) ? balanceResponse : []
     allStores.value = Array.isArray(stores) ? stores : []
+    if (selectedStoreId.value !== null && !findById(activeStores.value, selectedStoreId.value)) {
+      selectedStoreId.value = null
+    }
     allWarehouses.value = Array.isArray(warehouses) ? warehouses : []
+    if (filters.value.warehouseId !== null && !findById(visibleWarehouses.value, filters.value.warehouseId)) {
+      filters.value.warehouseId = null
+    }
     allUnits.value = getMeasurementUnits(units)
-    const existingIds = new Set(products.value.map(item => String(item.id)))
+    const existingIds = new Set(inventory.value.map(item => String(item.id)))
     selectedIds.value = selectedIds.value.filter(id => existingIds.has(id))
   } catch (error) {
     if (disposed || version !== loadVersion || mode !== props.mode) return
@@ -454,19 +466,38 @@ const loadInventory = async () => {
 const stockBalanceMap = computed(() => {
   const result = new Map()
   stockBalances.value.forEach(balance => {
-    if (balance.productType && balance.productType !== 'raw-material') return
+    if (balance.productType && balance.productType !== props.mode) return
     const id = String(balance.productId)
+    const storeId = Number(balance.storeId) || findById(allWarehouses.value, balance.warehouseId)?.storeId || null
     if (!result.has(id)) result.set(id, [])
-    result.get(id).push(balance)
+    result.get(id).push({ ...balance, storeId })
   })
   return result
 })
 
-const inventory = computed(() => products.value.map(product => {
+const inventory = computed(() => products.value.flatMap(product => {
   const warehouse = findById(allWarehouses.value, product.warehouseId)
+  const visibleWarehouse = isStoreVisible(warehouse?.storeId) ? warehouse : null
   const categoryId = product.categoryId ?? product.category
-  const category = findById(warehouse?.categories || [], categoryId)
-  const storeIds = Array.isArray(product.storeIds) ? product.storeIds : []
+  const category = findById(visibleWarehouse?.categories || [], categoryId)
+  const assignedStoreIds = new Set((Array.isArray(product.storeIds) ? product.storeIds : []).map(String))
+  if (warehouse?.storeId != null) assignedStoreIds.add(String(warehouse.storeId))
+  const productBalances = stockBalanceMap.value.get(String(product.id)) || []
+  const storeIds = [...assignedStoreIds].filter(isStoreVisible)
+  const visibleBalances = productBalances.filter(balance => isStoreVisible(balance.storeId)
+    && (balance.storeId !== null || assignedStoreIds.size === storeIds.length))
+  if ((assignedStoreIds.size || productBalances.length) && !storeIds.length && !visibleBalances.length) return []
+  const balances = visibleBalances.filter(balance => (
+    (selectedStoreId.value === null || sameId(balance.storeId, selectedStoreId.value))
+    && (filters.value.warehouseId === null || sameId(balance.warehouseId, filters.value.warehouseId))
+  ))
+  const storeNames = new Set([...storeIds, ...balances.map(balance => String(balance.storeId))])
+  const warehouseNames = [...new Set(balances.map(balance => (
+    findById(visibleWarehouses.value, balance.warehouseId)?.name
+  )).filter(Boolean))]
+  const scopedStock = isRawMaterial.value || balances.length !== productBalances.length
+    || [...assignedStoreIds].some(id => !isStoreVisible(id)
+      || (selectedStoreId.value !== null && !sameId(id, selectedStoreId.value)))
   const stockLimits = isRawMaterial.value ? rawMaterialStockLimits[product.code] : null
   const item = {
     ...product,
@@ -475,45 +506,36 @@ const inventory = computed(() => products.value.map(product => {
     productName: product.name || '',
     categoryId,
     categoryName: category?.name || (isRawMaterial.value && typeof categoryId === 'string' ? categoryId : '未分类'),
-    warehouseName: warehouse?.name || '未分配',
+    warehouseName: warehouseNames.join('、') || visibleWarehouse?.name || '未分配',
     storeIds,
-    storeName: storeIds.map(id => findById(allStores.value, id)?.name).filter(Boolean).join('、') || '全部门店',
+    storeName: findById(activeStores.value, selectedStoreId.value)?.name
+      || [...storeNames].map(id => findById(activeStores.value, id)?.name).filter(Boolean).join('、') || '全部门店',
     unit: findById(allUnits.value, product.unitId)?.name || (isRawMaterial.value ? '未设置' : '件'),
     minStock: toFiniteNumber(product.minStock ?? stockLimits?.[0]),
     maxStock: toFiniteNumber(product.maxStock ?? stockLimits?.[1]),
-    stock: toFiniteNumber(product.stock)
+    stock: scopedStock
+      ? balances.reduce((sum, balance) => sum + toFiniteNumber(balance.quantity), 0)
+      : toFiniteNumber(product.stock),
+    visibleBalanceCount: balances.length
   }
   if (!isRawMaterial.value) return item
 
-  const balances = (stockBalanceMap.value.get(String(product.id)) || []).filter(balance => (
-    (selectedStoreId.value === null || sameId(balance.storeId, selectedStoreId.value))
-    && (filters.value.warehouseId === null || sameId(balance.warehouseId, filters.value.warehouseId))
-  ))
-  const stock = balances.reduce((sum, balance) => sum + toFiniteNumber(balance.quantity), 0)
   const inventoryAmount = balances.reduce((sum, balance) => sum + (
     balance.inventoryAmount === null || balance.inventoryAmount === undefined
       ? toFiniteNumber(balance.quantity) * toFiniteNumber(balance.averageUnitCost)
       : toFiniteNumber(balance.inventoryAmount)
   ), 0)
-  const warehouseNames = [...new Set(balances.map(balance => (
-    findById(allWarehouses.value, balance.warehouseId)?.name
-  )).filter(Boolean))]
 
   return {
     ...item,
-    stock,
     inventoryAmount,
-    averageUnitCost: stock > 0 ? inventoryAmount / stock : 0,
-    visibleBalanceCount: balances.length,
-    warehouseName: findById(allWarehouses.value, filters.value.warehouseId)?.name
-      || warehouseNames.join('、') || item.warehouseName,
-    storeName: findById(allStores.value, selectedStoreId.value)?.name || item.storeName
+    averageUnitCost: item.stock > 0 ? inventoryAmount / item.stock : 0
   }
 }))
 
 const allCategories = computed(() => {
   const categories = new Map()
-  allWarehouses.value.forEach(warehouse => (warehouse.categories || []).forEach(category => {
+  visibleWarehouses.value.forEach(warehouse => (warehouse.categories || []).forEach(category => {
     if (!categories.has(String(category.id))) categories.set(String(category.id), category)
   }))
   if (isRawMaterial.value) {
@@ -543,7 +565,7 @@ const inventoryForFilters = computed(() => {
     const matchesStore = selectedStoreId.value === null || item.storeIds.some(id => sameId(id, selectedStoreId.value))
     const matchesWarehouse = filters.value.warehouseId === null || sameId(item.warehouseId, filters.value.warehouseId)
     // 已有余额按实际位置筛选；零库存档案仍可按默认门店、仓库查到。
-    const matchesLocation = matchesStore && matchesWarehouse || isRawMaterial.value && item.visibleBalanceCount > 0
+    const matchesLocation = matchesStore && matchesWarehouse || item.visibleBalanceCount > 0
     const matchesEnabled = filters.value.productStatus === 'all'
       || (filters.value.productStatus === 'disabled' ? item.enabled === false : item.enabled !== false)
     return matchesKeyword && matchesCode && matchesCategory && matchesLocation && matchesEnabled

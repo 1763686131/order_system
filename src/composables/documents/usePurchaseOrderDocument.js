@@ -6,6 +6,7 @@ import { DOCUMENT_TYPES, inboundAmounts, localDate, purchaseOrderPayload, valida
 import { useDocumentValidation } from './useDocumentValidation'
 import { operationKey } from '@/utils/supplierFinance'
 import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
+import { filterActiveStores } from '@/utils/storeHelper'
 
 function dateAfter(dateText, days = 7) {
   const date = new Date(`${dateText}T00:00:00`)
@@ -23,7 +24,8 @@ export function usePurchaseOrderDocument(props) {
   const loading = ref(true)
   const loadFailed = ref(false)
   const saving = ref(false)
-  const stores = ref([])
+  const allStores = ref([])
+  const stores = computed(() => filterActiveStores(allStores.value))
   const suppliers = ref([])
   const warehouses = ref([])
   const rawMaterialProducts = ref([])
@@ -720,6 +722,9 @@ export function usePurchaseOrderDocument(props) {
     selectedPrintPrinter.value = null
     printPreviewAutoPrint.value = false
   }
+  const selectedStoreName = computed(() => allStores.value.find(
+    store => String(store.id) === String(form.value.storeId)
+  )?.name || '')
   const printVariables = computed(() => {
     const items = form.value.items.filter(item => item.productId).map((item, index) => ({
       ...item,
@@ -739,7 +744,7 @@ export function usePurchaseOrderDocument(props) {
       orderNumber: form.value.orderNo,
       purchaseNumber: form.value.orderNo,
       purchaseDate: form.value.orderDate,
-      storeName: stores.value.find(store => String(store.id) === String(form.value.storeId))?.name || '',
+      storeName: selectedStoreName.value,
       supplierName: supplierNames.join('、'),
       warehouseName: warehouseNames.join('、'),
       totalQuantity: items.reduce((sum, item) => sum + item.quantity, 0),
@@ -775,7 +780,7 @@ export function usePurchaseOrderDocument(props) {
       ])
       const directoryData = directoryResult.status === 'fulfilled' ? directoryResult.value : null
       const bankAccountData = bankAccountResult.status === 'fulfilled' ? bankAccountResult.value : null
-      stores.value = Array.isArray(storeData) ? storeData.filter(item => item.status !== 'inactive') : []
+      allStores.value = Array.isArray(storeData) ? storeData : []
       suppliers.value = Array.isArray(supplierData) ? supplierData.filter(item => item.status !== 'inactive') : []
       warehouses.value = Array.isArray(warehouseData) ? warehouseData.filter(item => item.status !== 'inactive') : []
       rawMaterialProducts.value = Array.isArray(rawMaterialData) ? rawMaterialData.filter(item => item.enabled !== false) : []
@@ -817,7 +822,7 @@ export function usePurchaseOrderDocument(props) {
   })
   return {
     ...validation, config, form, loading, loadFailed, saving, readOnly, auditMode, applicationMode, warehouseInboundMode, lockRequestedItems, statusLabel,
-    stores, suppliers, filteredWarehouses, products, savedDocumentId, notice, totalQuantity, totalActualQuantity, totalAmount, totalTaxAmount, totalTaxIncludedAmount,
+    stores, selectedStoreName, suppliers, filteredWarehouses, products, savedDocumentId, notice, totalQuantity, totalActualQuantity, totalAmount, totalTaxAmount, totalTaxIncludedAmount,
     currentCreatorName, creatorNameStyle, purchasePeople, storeBankAccounts,
     supplierPayable, purchaseOrderPayable, currentPayable,
     productsForItem, categoriesForItem, addRow, removeRow, onProductChange, onProductInput, selectProduct,

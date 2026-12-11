@@ -5,6 +5,7 @@ import { useUserStore } from '@/stores/user'
 import { localDate } from './documentModels'
 import { useDocumentValidation } from './useDocumentValidation'
 import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
+import { filterActiveStores } from '@/utils/storeHelper'
 
 export function useReturnDocument(props) {
   const router = useRouter()
@@ -27,7 +28,8 @@ export function useReturnDocument(props) {
   })
   const saving = ref(false)
   const savedReturnId = ref(props.returnId)
-  const stores = ref([])
+  const allStores = ref([])
+  const stores = computed(() => filterActiveStores(allStores.value))
   const customers = ref([])
   const warehouses = ref([])
   const products = ref([])
@@ -311,7 +313,7 @@ export function useReturnDocument(props) {
   }
   
   const selectedStoreName = computed(() => {
-    const store = stores.value.find(item => idEquals(item.id, form.value.storeId))
+    const store = allStores.value.find(item => idEquals(item.id, form.value.storeId))
     return store?.name || ''
   })
   
@@ -806,7 +808,7 @@ export function useReturnDocument(props) {
           return { departments: [], employees: [] }
         })
       ])
-      stores.value = Array.isArray(storeData) ? storeData.filter(item => item.status !== 'inactive') : []
+      allStores.value = Array.isArray(storeData) ? storeData : []
       customers.value = Array.isArray(customerData) ? customerData.filter(item => item.status !== 'inactive') : []
       warehouses.value = Array.isArray(warehouseData) ? warehouseData : []
       products.value = Array.isArray(productData) ? productData.filter(item => item.enabled !== false) : []

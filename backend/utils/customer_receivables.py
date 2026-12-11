@@ -2,8 +2,35 @@
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
+from utils.store_visibility import ORDER_STORE_ID_SQL
+
 
 _CENT = Decimal("0.01")
+
+# A customer's store can change after these documents have been posted.
+HIDDEN_CUSTOMER_TRANSACTIONS_SQL = f"""
+    SELECT t.id, t.customer_id, t.transaction_type, t.balance_change, t.receivable_change
+    FROM customer_account_transactions t
+    WHERE t.status = 'active'
+      AND EXISTS (SELECT 1 FROM stores WHERE status IS NOT 'active')
+      AND CASE t.transaction_type
+        WHEN 'order_audit' THEN COALESCE(
+            (SELECT {ORDER_STORE_ID_SQL} FROM orders WHERE id = t.order_id),
+            (SELECT {ORDER_STORE_ID_SQL} FROM orders WHERE order_number = NULLIF(t.order_number, '')
+             ORDER BY id DESC LIMIT 1)
+        )
+        WHEN 'customer_payment' THEN COALESCE(
+            (SELECT store_id FROM payment_receipts WHERE id = t.payment_id),
+            (SELECT store_id FROM payment_receipts WHERE document_no = NULLIF(t.payment_number, '')
+             ORDER BY id DESC LIMIT 1)
+        )
+        WHEN 'customer_return' THEN (
+            SELECT store_id FROM return_orders
+            WHERE account_transaction_id = t.id OR return_number = NULLIF(t.order_number, '')
+            ORDER BY id DESC LIMIT 1
+        )
+    END IN (SELECT id FROM stores WHERE status IS NOT 'active')
+"""
 
 
 def money(value):
@@ -128,7 +155,7 @@ def _receipt_allocations(conn, payment_id):
     ).fetchall()
 
 
-def get_open_receivable_documents(conn, customer_id):
+def get_open_receivable_documents(conn, customer_id, *, active_only=False):
     """Return positive document balances after replaying active customer ledger entries."""
     customer = conn.execute(
         """SELECT id, initial_receivable, initial_receivable_at, receivable, created_at
@@ -325,6 +352,15 @@ def get_open_receivable_documents(conn, customer_id):
         initial_amount > 0,
     )
 
+    hidden_ids = set()
+    if active_only and documents:
+        hidden_ids = {
+            row["id"] for row in conn.execute(
+                f"""SELECT id FROM ({HIDDEN_CUSTOMER_TRANSACTIONS_SQL})
+                    WHERE customer_id = ? AND transaction_type = 'order_audit'""",
+                (customer_id,),
+            )
+        }
     result = []
     for document in sorted(
         documents + opening_sources,
@@ -334,6 +370,9 @@ def get_open_receivable_documents(conn, customer_id):
             item["key"],
         ),
     ):
+        # Replay posted allocations before hiding documents in the receipt picker.
+        if document["_sortId"] in hidden_ids:
+            continue
         outstanding = max(document["_outstanding"], Decimal("0.00"))
         if outstanding <= 0:
             continue

@@ -6,6 +6,7 @@ from flask import Blueprint, jsonify, request
 
 from utils.auth import current_identity, require_admin_permission
 from utils.db import get_db
+from utils.store_visibility import store_is_visible
 from utils.supplier_ledger import (
     FinanceError, amount, business_date, cents, check_scope, effective_sql,
     idempotent_result, now, save_operation, scope_sql,
@@ -106,6 +107,8 @@ def document_context(conn, required=False):
     document = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (document_id,)).fetchone()
     if not document:
         raise FinanceError("来源单据不存在", 404)
+    if not store_is_visible(conn, document["store_id"]):
+        raise FinanceError("所属门店已停用", 404)
     check_scope(document["store_id"])
     if inbound_id is not None and document["purchase_order_id"]:
         raise FinanceError("采购订单入库请使用采购订单筛选")
@@ -375,7 +378,10 @@ def list_invoices():
 @finance_errors
 def get_invoice(invoice_id):
     with get_db() as conn:
-        return jsonify(serialize_invoice(conn, invoice_row(conn, invoice_id)))
+        row = invoice_row(conn, invoice_id)
+        if not store_is_visible(conn, row["store_id"]):
+            raise FinanceError("所属门店已停用", 404)
+        return jsonify(serialize_invoice(conn, row))
 
 
 @purchase_invoices_bp.route("/purchase-invoices", methods=["POST"])

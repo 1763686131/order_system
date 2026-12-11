@@ -9,6 +9,7 @@ from flask import request
 
 from utils.auth import current_identity, get_current_user
 from utils.access_scope import accessible_scope_ids, can_access_scope
+from utils.store_visibility import active_store_sql, active_stores_only
 
 
 class FinanceError(ValueError):
@@ -153,20 +154,24 @@ def check_scope(store_id, warehouse_ids=()):
         raise FinanceError("无权访问该仓库数据", 403)
 
 
-def scope_sql(alias="t", store_id=None):
+def scope_sql(alias="t", store_id=None, *, store_column="store_id"):
     clauses, params = [], []
+    column = f"{alias}.{store_column}"
     allowed = accessible_scope_ids(get_current_user(), "store")
     if store_id is not None:
         check_scope(store_id)
-        clauses.append(f"{alias}.store_id = ?")
+        clauses.append(f"{column} = ?")
         params.append(store_id)
     if allowed is not None:
         if not allowed:
             clauses.append("0 = 1")
         else:
-            clauses.append(f"{alias}.store_id IN ({','.join('?' for _ in allowed)})")
+            clauses.append(f"{column} IN ({','.join('?' for _ in allowed)})")
             params.extend(sorted(allowed))
-    return (" AND " + " AND ".join(clauses) if clauses else ""), params
+    scope = " AND " + " AND ".join(clauses) if clauses else ""
+    if active_stores_only() and request.method in ('GET', 'HEAD'):
+        scope += active_store_sql(column)
+    return scope, params
 
 
 def check_version(data, row):

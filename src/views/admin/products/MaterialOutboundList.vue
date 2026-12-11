@@ -689,32 +689,16 @@ const statusTabs = computed(() => [
   { value: 'cancelled', label: '已作废', count: statusCount.value.cancelled }
 ])
 
-const storeFilterTabs = computed(() => {
-  const stores = new Map()
-
-  settings.value.stores.forEach(store => {
-    if (store?.id === null || store?.id === undefined) return
-    stores.set(String(store.id), {
-      id: store.id,
-      name: store.name || store.storeName || `门店 ${store.id}`
-    })
-  })
-
-  records.value.forEach(record => {
-    if (record?.storeId === null || record?.storeId === undefined) return
-    const key = String(record.storeId)
-    if (!stores.has(key)) {
-      stores.set(key, {
-        id: record.storeId,
-        name: record.storeName || `门店 ${record.storeId}`
-      })
-    }
-  })
-
-  return Array.from(stores.values()).map(store => ({
-    ...store,
+const storeFilterTabs = computed(() => settings.value.stores.map(store => ({
+    id: store.id,
+    name: store.name || store.storeName || `门店 ${store.id}`,
     count: records.value.filter(record => String(record.storeId) === String(store.id)).length
-  }))
+})))
+
+watch(storeFilterTabs, tabs => {
+  if (filters.storeId !== null && !tabs.some(store => String(store.id) === String(filters.storeId))) {
+    filters.storeId = null
+  }
 })
 
 const filteredRecords = computed(() => {
@@ -916,8 +900,9 @@ const loadData = async () => {
 }
 
 const openSettings = () => {
-  settingsForm.defaultStoreId = settings.value.defaultStoreId ?? null
-  settingsForm.defaultWarehouseId = settings.value.defaultWarehouseId ?? null
+  const store = settings.value.stores.find(store => String(store.id) === String(settings.value.defaultStoreId))
+  settingsForm.defaultStoreId = store?.id ?? null
+  settingsForm.defaultWarehouseId = store ? settings.value.defaultWarehouseId ?? null : null
   settingsForm.allowedProductIds = [...(settings.value.allowedProductIds || [])]
   settingsForm.defaultProductId = settings.value.defaultProductId ?? null
   settingsForm.showCurrentStock = settings.value.showCurrentStock !== false
@@ -1210,9 +1195,7 @@ const openNotifiedDocument = async id => {
     openDetail(record)
   } catch (error) {
     if (requestNumber === notificationLoad) {
-      actionNotice.value = error?.response?.status === 404
-        ? '该通知对应的单据已删除。'
-        : (error?.response?.data?.message || '无法打开通知对应的单据。')
+      actionNotice.value = error?.response?.data?.message || '无法打开通知对应的单据。'
     }
   }
 }

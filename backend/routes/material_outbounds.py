@@ -21,6 +21,7 @@ from utils.auth import (
     require_permission,
 )
 from utils.db import get_db
+from utils.store_visibility import store_is_visible, store_visibility_sql
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.permission_catalog import (
     ADMIN_AUDIT_NOTIFICATION_PERMISSIONS,
@@ -1589,7 +1590,7 @@ def list_material_outbounds():
         return _deletion_forbidden()
 
     with get_db() as conn:
-        sql = "SELECT * FROM material_outbounds WHERE 1 = 1"
+        sql = "SELECT * FROM material_outbounds WHERE 1 = 1" + store_visibility_sql("store_id")
         params = []
         if status:
             sql += " AND status = ?"
@@ -1628,6 +1629,8 @@ def get_material_outbound(outbound_id):
         ).fetchone()
         if not row:
             return jsonify({"success": False, "message": "原材料出库单不存在"}), 404
+        if not store_is_visible(conn, row["store_id"]):
+            return jsonify({"success": False, "message": "所属门店已停用"}), 404
         if admin_view and not _can_delete_outbound(viewer, row):
             return _deletion_forbidden()
         return jsonify(_serialize_document(conn, row, viewer=viewer))

@@ -8,6 +8,7 @@ from flask import Blueprint, current_app, jsonify, request, send_from_directory
 
 from utils.auth import current_identity, require_admin_permission, require_any_admin_permission
 from utils.db import get_db
+from utils.store_visibility import store_is_visible
 from utils.runtime_paths import upload_directory
 from utils.supplier_ledger import (
     FinanceError, amount, balance, business_date, cents, check_scope, effective_sql,
@@ -160,10 +161,9 @@ def serialize_balance_allocation(conn, row):
 @finance_errors
 def finance_options():
     with get_db() as conn:
-        scoped, params = scope_sql(alias="s")
+        scoped, params = scope_sql(alias="s", store_column="id")
         stores = [dict(row) for row in conn.execute(
-            f"""SELECT s.id, s.name FROM (SELECT id, name, id store_id FROM stores WHERE status='active') s
-                WHERE 1=1 {scoped}""", params,
+            f"SELECT s.id, s.name FROM stores s WHERE s.status='active' {scoped}", params,
         )]
         allowed = {row["id"] for row in stores}
         suppliers = [
@@ -271,7 +271,10 @@ def list_payments():
 @finance_errors
 def get_payment(payment_id):
     with get_db() as conn:
-        return jsonify(serialize_payment(conn, payment_row(conn, payment_id)))
+        row = payment_row(conn, payment_id)
+        if not store_is_visible(conn, row["store_id"]):
+            raise FinanceError("所属门店已停用", 404)
+        return jsonify(serialize_payment(conn, row))
 
 
 @supplier_payments_bp.route("/supplier-payments", methods=["POST"])

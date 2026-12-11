@@ -6,6 +6,7 @@ from flask import Blueprint, jsonify, request
 
 from utils.auth import current_identity, require_admin_permission
 from utils.db import get_db
+from utils.store_visibility import store_is_visible
 from utils.supplier_ledger import (
     FinanceError, amount, balance, business_date, cents, check_scope, check_version,
     effective_sql, idempotent_result, now, post_inbound_payables, returned_payable_cents,
@@ -40,6 +41,8 @@ def supplier_row(conn, supplier_id):
     row = conn.execute("SELECT * FROM suppliers WHERE id = ?", (supplier_id,)).fetchone()
     if not row:
         raise FinanceError("供应商不存在", 404)
+    if not store_is_visible(conn, row["store_id"]):
+        raise FinanceError("所属门店已停用", 404)
     if row["store_id"] is not None:
         check_scope(row["store_id"])
     return row
@@ -49,6 +52,8 @@ def inbound_row(conn, inbound_id, require_pending=True):
     row = conn.execute("SELECT * FROM stock_inbounds WHERE id = ?", (inbound_id,)).fetchone()
     if not row:
         raise FinanceError("入库单不存在", 404)
+    if not store_is_visible(conn, row["store_id"]):
+        raise FinanceError("所属门店已停用", 404)
     items = [dict(item) for item in conn.execute(
         "SELECT * FROM stock_inbound_items WHERE inbound_id = ? ORDER BY line_no, id", (inbound_id,)
     ).fetchall()]

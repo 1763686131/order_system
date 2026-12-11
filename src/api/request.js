@@ -1,5 +1,7 @@
 import axios from 'axios'
 
+const storeScopedAdminPage = /^\/admin\/(?:purchase|sales|finance|stock|inventory(?!\/warehouse(?:\/|$)))(?:\/|$)/
+
 // 根据环境设置 baseURL
 const getBaseURL = () => {
   // 生产环境：使用相对路径（前端和后端在同一域名下）
@@ -30,6 +32,9 @@ request.interceptors.request.use(config => {
       ? 'touch'
       : 'web'
   config.headers['X-Client-Page'] = currentPath
+  if (config.method === 'get' && storeScopedAdminPage.test(currentPath)) {
+    config.params = { activeStoresOnly: 1, ...config.params }
+  }
   return config
 })
 

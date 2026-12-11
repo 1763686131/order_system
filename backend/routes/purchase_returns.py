@@ -6,6 +6,7 @@ from flask import Blueprint, jsonify, request
 
 from utils.auth import current_identity, require_admin_permission
 from utils.db import get_db
+from utils.store_visibility import store_is_visible
 from utils.supplier_ledger import (
     FinanceError, amount, business_date, cents, check_scope, effective_sql,
     idempotent_result, now, returned_payable_cents, save_operation, scope_sql,
@@ -191,7 +192,7 @@ def replace_items(conn, return_id, items):
 @finance_errors
 def return_options():
     with get_db() as conn:
-        scoped, params = scope_sql(alias="s")
+        scoped, params = scope_sql(alias="s", store_column="id")
         stores = [dict(row) for row in conn.execute(
             f"""SELECT s.id, s.name FROM stores s WHERE s.status='active' {scoped}
                 ORDER BY s.name""", params
@@ -275,7 +276,10 @@ def list_returns():
 @finance_errors
 def get_return(return_id):
     with get_db() as conn:
-        return jsonify(serialize_return(conn, return_row(conn, return_id)))
+        row = return_row(conn, return_id)
+        if not store_is_visible(conn, row["store_id"]):
+            raise FinanceError("所属门店已停用", 404)
+        return jsonify(serialize_return(conn, row))
 
 
 @purchase_returns_bp.route("/purchase-returns", methods=["POST"])

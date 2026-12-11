@@ -602,7 +602,7 @@ def _replace_columns(sheet_root, columns, hidden_keys, widths):
         cols_node.append(trailing)
 
 
-def _replace_body_merges(sheet_root, columns, enabled):
+def _replace_body_merges(sheet_root, groups, columns, enabled):
     merges = sheet_root.find(_tag("mergeCells"))
     if merges is None:
         merges = ET.Element(_tag("mergeCells"))

@@ -283,7 +283,7 @@
           <div class="sf-dialog-body">
             <p v-if="initialError" class="sf-error" role="alert">{{ initialError }}</p>
             <div class="sf-form-grid">
-              <label class="sf-field">门店<select v-model="initial.storeId" required @change="initial.supplierId = ''"><option value="">请选择</option><option v-for="store in stores" :key="store.id" :value="store.id">{{ store.name }}</option></select></label>
+              <label class="sf-field">门店<select v-model="initial.storeId" required @change="initial.supplierId = ''"><option value="">请选择</option><option v-for="store in activeStores" :key="store.id" :value="store.id">{{ store.name }}</option></select></label>
               <label class="sf-field">供应商<select v-model="initial.supplierId" required><option value="">请选择</option><option v-for="row in initialSuppliers" :key="row.id" :value="row.id">{{ row.supplierName }}</option></select></label>
               <label class="sf-field">业务日期<input v-model="initial.businessDate" type="date" required /></label>
               <label v-for="field in initialFields" :key="field.key" class="sf-field">{{ field.label }}<input v-model.number="initial[field.key]" type="number" min="0" step="0.01" required /></label>
@@ -307,6 +307,7 @@ import { exportToExcel, DATA_STYLE, TITLE_STYLE } from '@/utils/excelExport'
 import { useUserStore } from '@/stores/user'
 import { localDate } from '@/composables/documents/documentModels'
 import { operationKey } from '@/utils/supplierFinance'
+import { filterActiveStores } from '@/utils/storeHelper'
 import SupplierBalanceDialog from '@/components/admin/purchase/SupplierBalanceDialog.vue'
 import SupplierReconciliationPanel from '@/components/admin/finance/SupplierReconciliationPanel.vue'
 import '@/assets/styles/supplier-finance.css'
@@ -376,6 +377,7 @@ const summaryScope = ref('global')
 const allReceivables = ref(null)
 const scopedPayables = ref(null)
 const stores = ref([])
+const activeStores = computed(() => filterActiveStores(stores.value))
 const selectedStoreId = ref(null)
 const loading = ref(false)
 const storesLoaded = ref(false)
@@ -630,7 +632,10 @@ function clearQuery(keys) {
 function closeBalance() { balanceSupplier.value = null; if (route.query.balanceSupplierId) clearQuery(['balanceSupplierId']) }
 function setTab(tab) { router.replace({ query: { ...route.query, tab: tab || undefined } }) }
 function openInitial() {
-  Object.assign(initial, { supplierId: '', storeId: selectedStoreId.value || '', businessDate: localDate(), payableAmount: 0, prepaymentAmount: 0, creditAmount: 0, remark: '', idempotencyKey: operationKey() })
+  const storeId = activeStores.value.some(store => Number(store.id) === Number(selectedStoreId.value))
+    ? selectedStoreId.value
+    : ''
+  Object.assign(initial, { supplierId: '', storeId, businessDate: localDate(), payableAmount: 0, prepaymentAmount: 0, creditAmount: 0, remark: '', idempotencyKey: operationKey() })
   initialError.value = ''
   initialOpen.value = true
 }

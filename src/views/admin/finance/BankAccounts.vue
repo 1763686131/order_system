@@ -165,6 +165,9 @@
                 <span>所属门店 <em>*</em></span>
                 <select v-model="formData.storeId" required>
                   <option value="">请选择门店</option>
+                  <option v-if="isEditMode && formData.storeId && !stores.some(store => Number(store.id) === Number(formData.storeId))" :value="formData.storeId" disabled>
+                    {{ allStores.find(store => Number(store.id) === Number(formData.storeId))?.name || `门店 ${formData.storeId}` }}（当前账户门店）
+                  </option>
                   <option v-for="store in stores" :key="store.id" :value="store.id">
                     {{ store.name }}
                   </option>
@@ -321,9 +324,11 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import request from '@/api/request'
+import { filterActiveStores } from '@/utils/storeHelper'
 
 const accounts = ref([])
 const stores = ref([])
+const allStores = ref([])
 const loading = ref(true)
 const dialogVisible = ref(false)
 const isEditMode = ref(false)
@@ -524,12 +529,12 @@ const loadAccounts = async () => {
 const loadStores = async () => {
   try {
     const response = await request({ url: '/stores', method: 'GET' })
-    stores.value = Array.isArray(response)
-      ? response.filter(store => store.status !== 'inactive')
-      : []
+    allStores.value = Array.isArray(response) ? response : []
+    stores.value = filterActiveStores(allStores.value)
   } catch (error) {
     console.error('加载门店失败:', error)
     stores.value = []
+    allStores.value = []
   }
 }
 

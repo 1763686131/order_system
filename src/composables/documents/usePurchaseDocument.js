@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
+import { filterActiveStores } from '@/utils/storeHelper'
 import { operationKey } from '@/utils/supplierFinance'
 import { canEditReceivedPurchaseInbound, DOCUMENT_TYPES, inboundAmounts, isLockedInbound, localDate, money, purchasePayload, validatePurchase } from './documentModels'
 import { useDocumentValidation } from './useDocumentValidation'
@@ -21,7 +22,8 @@ export function usePurchaseDocument(props) {
   const router = useRouter()
   const userStore = useUserStore()
   const validation = useDocumentValidation()
-  const stores = ref([])
+  const allStores = ref([])
+  const stores = computed(() => filterActiveStores(allStores.value))
   const suppliers = ref([])
   const warehouses = ref([])
   const products = ref([])
@@ -65,7 +67,7 @@ export function usePurchaseDocument(props) {
   const productsForItem = item => productOptions.value.filter(product =>
     product.productType === (item?.productType || inboundType.value)
     && (!product.warehouseId || String(product.warehouseId) === String(item?.warehouseId || form.value.warehouseId)))
-  const selectedStore = computed(() => stores.value.find(item => String(item.id) === String(form.value.storeId)))
+  const selectedStore = computed(() => allStores.value.find(item => String(item.id) === String(form.value.storeId)))
   const selectedSupplier = computed(() => suppliers.value.find(item => String(item.id) === String(form.value.supplierId)))
   const selectedWarehouse = computed(() => warehouses.value.find(item => String(item.id) === String(form.value.warehouseId)))
   const documentSource = computed(() => purchaseOrderId.value ? '采购订单' : '其他入库')
@@ -170,7 +172,7 @@ export function usePurchaseDocument(props) {
       request({ url: '/products/units/measurements', method: 'GET' }),
       Promise.all(productTypes.map(type => request({ url: '/stock-balances', method: 'GET', params: { type } })))
     ])
-    stores.value = Array.isArray(storeData) ? storeData.filter(item => item.status !== 'inactive') : []
+    allStores.value = Array.isArray(storeData) ? storeData : []
     suppliers.value = Array.isArray(supplierData) ? supplierData.filter(item => item.status !== 'inactive') : []
     warehouses.value = Array.isArray(warehouseData) ? warehouseData : []
     products.value = productData.flatMap((entries, index) =>

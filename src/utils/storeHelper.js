@@ -8,6 +8,7 @@ import request from '@/api/request'
 // 门店缓存
 let storesCache = null
 let cacheTime = 0
+let cacheVersion = 0
 const CACHE_DURATION = 5 * 60 * 1000 // 5分钟缓存
 
 /**
@@ -20,14 +21,17 @@ export async function getStores(forceRefresh = false) {
     return storesCache
   }
 
+  const version = cacheVersion
   try {
     const stores = await request({
       url: '/stores',
       method: 'GET'
     })
 
-    storesCache = stores
-    cacheTime = now
+    if (version === cacheVersion) {
+      storesCache = stores
+      cacheTime = now
+    }
     return stores
   } catch (error) {
     console.error('获取门店列表失败:', error)
@@ -97,14 +101,22 @@ export function filterOrdersByStore(orders, storeId) {
 }
 
 /**
+ * 从门店列表中获取可选门店，兼容只返回 ID 和名称的选项接口。
+ */
+export function filterActiveStores(stores) {
+  return Array.isArray(stores)
+    ? stores.filter(store => store && (store.status === undefined || store.status === 'active'))
+    : []
+}
+
+/**
  * 获取门店选项列表（用于下拉框）
  * @param {boolean} includeAll - 是否包含"全部"选项
  * @returns {Array}
  */
 export async function getStoreOptions(includeAll = false) {
   const stores = await getStores()
-  const options = stores
-    .filter(s => s.status === 'active')
+  const options = filterActiveStores(stores)
     .map(s => ({
       label: s.name,
       value: s.id,
@@ -141,6 +153,7 @@ export function typeToStoreId(type) {
  * 清除门店缓存
  */
 export function clearStoreCache() {
+  cacheVersion += 1
   storesCache = null
   cacheTime = 0
 }

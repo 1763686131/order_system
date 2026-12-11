@@ -7,7 +7,7 @@
           <p v-if="error" class="sf-error" role="alert">{{ error }}</p>
           <form class="sf-toolbar" @submit.prevent="load">
             <fieldset class="sf-inline-fields" :disabled="saving || loading">
-            <label class="sf-field">门店<select v-model="storeId" required @change="reset"><option value="">请选择</option><option v-for="store in stores" :key="store.id" :value="store.id">{{ store.name }}</option></select></label>
+            <label class="sf-field">门店<select v-model="storeId" required @change="reset"><option value="">请选择</option><option v-for="store in activeStores" :key="store.id" :value="store.id">{{ store.name }}</option></select></label>
             <label v-if="canPrepay || canCredit" class="sf-field">余额类型<select v-model="kind" @change="reset"><option v-if="canPrepay" value="prepayments">供应商预付款</option><option v-if="canCredit" value="credits">供应商贷项</option></select></label>
             <button class="sf-button" :disabled="loading || !storeId"><RefreshCw :size="16" />查询</button>
             </fieldset>
@@ -51,14 +51,17 @@ import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
 import { localDate } from '@/composables/documents/documentModels'
 import { formatMoney, operationKey, sumMoney } from '@/utils/supplierFinance'
+import { filterActiveStores } from '@/utils/storeHelper'
 import PayableAllocationTable from './PayableAllocationTable.vue'
 const props = defineProps({ supplier: { type: Object, required: true }, stores: { type: Array, required: true }, defaultStore: { type: [String, Number], default: '' } })
 const emit = defineEmits(['close', 'updated'])
 const user = useUserStore()
+const activeStores = computed(() => filterActiveStores(props.stores))
 const canPrepay = user.hasPerm('admin.finance.supplier_prepayment.allocate')
 const canCredit = user.hasPerm('admin.finance.supplier_credit.allocate')
 const kind = ref(canPrepay ? 'prepayments' : 'credits')
-const storeId = ref(props.defaultStore || props.supplier.storeId || '')
+const initialStoreId = props.defaultStore || props.supplier.storeId || ''
+const storeId = ref(activeStores.value.some(store => String(store.id) === String(initialStoreId)) ? initialStoreId : '')
 const date = ref(localDate())
 const sourceId = ref('')
 const sources = ref([])

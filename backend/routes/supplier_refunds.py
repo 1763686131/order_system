@@ -7,6 +7,7 @@ from flask import Blueprint, jsonify, request
 from routes.supplier_finance import finance_errors
 from utils.auth import current_identity, require_admin_permission
 from utils.db import get_db
+from utils.store_visibility import store_is_visible
 from utils.supplier_ledger import (
     FinanceError, amount, business_date, cents, check_scope, effective_sql,
     idempotent_result, now, save_operation, scope_sql,
@@ -182,7 +183,7 @@ def post_refund_bank(conn, document, reverse=False):
 @finance_errors
 def refund_options():
     with get_db() as conn:
-        scoped, params = scope_sql(alias="s")
+        scoped, params = scope_sql(alias="s", store_column="id")
         stores = [dict(row) for row in conn.execute(
             f"SELECT s.id,s.name FROM stores s WHERE s.status='active' {scoped} ORDER BY s.name", params
         )]
@@ -267,7 +268,10 @@ def list_refunds():
 @finance_errors
 def get_refund(refund_id):
     with get_db() as conn:
-        return jsonify(serialize_refund(conn, refund_row(conn, refund_id)))
+        row = refund_row(conn, refund_id)
+        if not store_is_visible(conn, row["store_id"]):
+            raise FinanceError("所属门店已停用", 404)
+        return jsonify(serialize_refund(conn, row))
 
 
 @supplier_refunds_bp.route("/supplier-refunds", methods=["POST"])

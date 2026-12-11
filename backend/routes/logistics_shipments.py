@@ -15,6 +15,7 @@ from utils.document_numbers import (
 from utils.export_templates import published_template, published_template_choices
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS, ADMIN_SALES_ORDER_PERMISSIONS
 from utils.receipt_images import remove_receipt_image, replace_receipt_image
+from utils.store_visibility import ORDER_STORE_ID_SQL, store_visibility_sql
 from utils.logistics_export import (
     build_logistics_workbook,
     normalize_export_settings,
@@ -141,11 +142,11 @@ def list_logistics_shipments():
     stores = accessible_scope_ids(get_current_user(), "store")
     if stores is not None and not stores:
         return jsonify([])
-    sql = "SELECT * FROM logistics_shipments"
+    sql = "SELECT * FROM logistics_shipments WHERE 1 = 1" + store_visibility_sql("store_id")
     params = []
     if stores is not None:
         placeholders = ",".join("?" for _ in stores)
-        sql += f" WHERE store_id IN ({placeholders})"
+        sql += f" AND store_id IN ({placeholders})"
         params.extend(stores)
     sql += " ORDER BY created_at DESC, id DESC"
     with get_db() as conn:
@@ -244,19 +245,20 @@ def export_logistics_records():
                 return _error("该导出模板尚未发布或已不存在", 404)
         if order_ids:
             placeholders = ",".join("?" for _ in order_ids)
+            visible = store_visibility_sql(ORDER_STORE_ID_SQL)
             for row in conn.execute(
-                f"SELECT * FROM orders WHERE id IN ({placeholders}) ORDER BY id DESC",
+                f"""SELECT *, {ORDER_STORE_ID_SQL} AS resolved_store_id FROM orders
+                    WHERE id IN ({placeholders}) {visible} ORDER BY id DESC""",
                 order_ids,
             ):
-                store_id = row["store_id"]
-                if store_id in (None, ""):
-                    store_id = row["type"] if row["type"] in (1, 2) else None
+                store_id = row["resolved_store_id"]
                 if store_id is not None and can_access_scope(user, "store", store_id):
                     records_by_ref[("order", row["id"])] = dict(row)
         if shipment_ids:
             placeholders = ",".join("?" for _ in shipment_ids)
+            visible = store_visibility_sql("store_id")
             for row in conn.execute(
-                f"SELECT * FROM logistics_shipments WHERE id IN ({placeholders}) ORDER BY created_at DESC, id DESC",
+                f"SELECT * FROM logistics_shipments WHERE id IN ({placeholders}) {visible} ORDER BY created_at DESC, id DESC",
                 shipment_ids,
             ):
                 if can_access_scope(user, "store", row["store_id"]):

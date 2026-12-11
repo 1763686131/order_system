@@ -116,7 +116,7 @@
                         <span class="form-label">所属门店 <span class="required-mark" aria-hidden="true">*</span></span>
                         <select v-model="shipmentForm.store_id" class="modern-input" required @change="fillShipmentSender">
                           <option disabled value="">请选择门店</option>
-                          <option v-for="store in shipmentStores" :key="store.id" :value="store.id">{{ store.name }}</option>
+                          <option v-for="store in shipmentStores" :key="store.id" :value="store.id" :disabled="store.status === 'inactive'">{{ store.name }}</option>
                         </select>
                       </label>
                       <label class="form-item">

@@ -7,6 +7,7 @@ import { toChineseMoney } from '@/utils/chineseMoney'
 import { useDocumentValidation } from './useDocumentValidation'
 import { captureDocumentViewport, restoreDocumentViewport } from './useDocumentDraft'
 import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
+import { filterActiveStores } from '@/utils/storeHelper'
 import { currentBusinessDate as getCurrentOrderDate, documentNumberProblem, previewSalesOrderNumber } from '@/utils/documentNumbers'
 
 export function useSalesDocument(props) {
@@ -107,7 +108,8 @@ export function useSalesDocument(props) {
   }
   
   // 基础数据
-  const stores = ref([])
+  const allStores = ref([])
+  const stores = computed(() => filterActiveStores(allStores.value))
   const customers = ref([])
   const warehouses = ref([])
   const products = ref([])
@@ -569,7 +571,7 @@ export function useSalesDocument(props) {
   
   // 选中的门店名称（用于结算账户显示）
   const selectedStoreName = computed(() => {
-    const store = stores.value.find(s => String(s.id) === String(formData.value.storeId))
+    const store = allStores.value.find(s => String(s.id) === String(formData.value.storeId))
     return store ? store.name : ''
   })
   
@@ -826,9 +828,7 @@ export function useSalesDocument(props) {
   const loadStores = async () => {
     try {
       const response = await request({ url: '/stores', method: 'GET' })
-      if (response && Array.isArray(response)) {
-        stores.value = response
-      }
+      allStores.value = Array.isArray(response) ? response : []
     } catch (error) {
       console.error('加载门店失败:', error)
     }

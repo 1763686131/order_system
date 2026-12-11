@@ -29,11 +29,14 @@
                 <span>门店</span>
                 <select
                   v-model="form.storeId"
-                  :disabled="!editing || saving"
+                  :disabled="!editing || saving || selectedStoreUnavailable"
                   aria-label="门店"
                   @change="syncStore"
                 >
                   <option value="">请选择门店</option>
+                  <option v-if="selectedStoreUnavailable" :value="form.storeId" disabled>
+                    {{ currentStoreName }}（当前单据门店）
+                  </option>
                   <option v-for="store in availableStores" :key="store.id" :value="String(store.id)">
                     {{ store.name }}
                   </option>
@@ -484,6 +487,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import request from '@/api/request'
 import { Link2, Unlink2 } from '@lucide/vue'
 import { useUserStore } from '@/stores/user'
+import { filterActiveStores } from '@/utils/storeHelper'
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -585,7 +589,12 @@ const totalFinishedQuantity = computed(() => rows.value.reduce(
   (sum, row) => sum + Number(row.finishedQuantity || 0),
   0
 ))
-const availableStores = computed(() => stores.value.filter(item => item.status !== 'inactive'))
+const availableStores = computed(() => filterActiveStores(stores.value))
+const selectedStoreUnavailable = computed(() => Boolean(form.storeId) &&
+  !availableStores.value.some(item => String(item.id) === String(form.storeId)))
+const currentStoreName = computed(() => stores.value.find(
+  item => String(item.id) === String(form.storeId)
+)?.name || props.record?.storeName || `门店 ${form.storeId}`)
 const availableWarehouses = computed(() => warehouses.value.filter(item => {
   if (item.status === 'inactive') return false
   return !form.storeId

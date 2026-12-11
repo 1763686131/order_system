@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from flask import Blueprint, jsonify, request
 
 from utils.db import get_db
+from utils.store_visibility import store_is_visible, store_visibility_sql
 from utils.auth import current_identity, require_admin_permission
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.permission_catalog import ADMIN_AUDIT_NOTIFICATION_PERMISSIONS
@@ -507,6 +508,7 @@ def list_returns():
             WHERE 1 = 1
         '''
         params = []
+        sql += store_visibility_sql('r.store_id')
         if store_id is not None:
             sql += ' AND r.store_id = ?'
             params.append(store_id)
@@ -533,6 +535,8 @@ def get_return(return_id):
         item = _serialize_return(conn, return_id)
         if not item:
             return jsonify({'success': False, 'message': '退货单不存在'}), 404
+        if not store_is_visible(conn, item['storeId']):
+            return jsonify({'success': False, 'message': '所属门店已停用'}), 404
         return jsonify(item)
 
 

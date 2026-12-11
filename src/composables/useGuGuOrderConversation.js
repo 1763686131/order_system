@@ -1,4 +1,5 @@
 import { computed, ref } from 'vue'
+import { filterActiveStores } from '@/utils/storeHelper'
 
 const sameId = (left, right) => String(left) === String(right)
 const normalize = value => String(value || '').trim().toLowerCase().replace(/[\s（）()·-]/g, '')
@@ -406,7 +407,7 @@ export function useGuGuOrderConversation({ messages, request, openOrder, onConfi
       }
       if (!lists.every(Array.isArray)) throw new Error('订单基础资料加载失败，请重试。')
       catalogue.value = {
-        stores: lists[0],
+        stores: filterActiveStores(lists[0]),
         warehouses: lists[1],
         customers: lists[2],
         products: lists[3],

@@ -7,7 +7,8 @@ from flask import Blueprint, jsonify, request
 
 from utils.db import get_db
 from utils.db_helper import read_customers
-from utils.customer_receivables import get_open_receivable_documents
+from utils.customer_receivables import HIDDEN_CUSTOMER_TRANSACTIONS_SQL, get_open_receivable_documents
+from utils.store_visibility import active_stores_only, store_is_visible, store_visibility_sql
 
 
 customers_bp = Blueprint('customers', __name__, url_prefix='/api/customers')
@@ -476,7 +477,7 @@ def _customer_values(data, existing=None):
 @customers_bp.route('', methods=['GET'])
 @customers_bp.route('/', methods=['GET'])
 def get_customers():
-    customers = read_customers().get('customers', [])
+    customers = read_customers(active_only=active_stores_only()).get('customers', [])
 
     customer_name = (request.args.get('customerName') or '').strip().lower()
     phone = (request.args.get('phone') or '').strip()
@@ -516,8 +517,18 @@ def get_customer_receivables():
     store_id = request.args.get('storeId', type=int)
 
     with get_db() as conn:
+        visible = store_visibility_sql('c.store_id')
+        hidden = ''
+        included = ''
+        balance_delta = ''
+        receivable_delta = ''
+        if visible:
+            hidden = f'LEFT JOIN ({HIDDEN_CUSTOMER_TRANSACTIONS_SQL}) h ON h.id = t.id'
+            included = 'AND h.id IS NULL'
+            balance_delta = '- COALESCE(SUM(h.balance_change), 0)'
+            receivable_delta = '- COALESCE(SUM(h.receivable_change), 0)'
         rows = conn.execute(
-            '''
+            f'''
             SELECT
                 c.id,
                 c.customer_code,
@@ -526,17 +537,19 @@ def get_customer_receivables():
                 c.phone,
                 c.store_id,
                 s.name AS store_name,
-                c.balance,
+                c.balance {balance_delta} AS balance,
                 c.initial_receivable,
-                c.receivable,
+                c.receivable {receivable_delta} AS receivable,
                 COALESCE(SUM(
                     CASE
                         WHEN t.transaction_type = 'order_audit'
                          AND t.status = 'active'
+                         {included}
                         THEN t.receivable_increase
                              + COALESCE(t.stored_balance_applied, 0)
                         WHEN t.transaction_type = 'customer_return'
                          AND t.status = 'active'
+                         {included}
                         THEN t.receivable_change
                         ELSE 0
                     END
@@ -545,6 +558,7 @@ def get_customer_receivables():
                     CASE
                         WHEN t.transaction_type = 'customer_payment'
                          AND t.status = 'active'
+                         {included}
                         THEN t.debt_recovered
                              + MAX(COALESCE(t.balance_change, 0), 0)
                         ELSE 0
@@ -557,6 +571,7 @@ def get_customer_receivables():
                             'customer_payment'
                         )
                          AND t.status = 'active'
+                         {included}
                         THEN t.discount_amount
                         ELSE 0
                     END
@@ -566,12 +581,14 @@ def get_customer_receivables():
               ON s.id = c.store_id
             LEFT JOIN customer_account_transactions t
               ON t.customer_id = c.id
+            {hidden}
             WHERE (? IS NULL OR c.store_id = ?)
+              {visible}
             GROUP BY
                 c.id, c.customer_code, c.customer_name,
                 c.contact_person, c.phone, c.store_id, s.name, c.balance,
                 c.initial_receivable, c.receivable
-            ORDER BY c.receivable DESC, c.id DESC
+            ORDER BY receivable DESC, c.id DESC
             ''',
             (store_id, store_id)
         ).fetchall()
@@ -690,6 +707,8 @@ def get_customer_debt_details(customer_id):
         ).fetchone()
         if not customer:
             return jsonify({'error': '客户不存在'}), 404
+        if not store_is_visible(conn, customer['store_id']):
+            return jsonify({'error': '所属门店已停用'}), 404
 
         transactions = cursor.execute(
             '''
@@ -702,6 +721,20 @@ def get_customer_debt_details(customer_id):
             ''',
             (customer_id, *_DEBT_TRANSACTION_TYPES),
         ).fetchall()
+        if active_stores_only():
+            hidden = {
+                row['id'] for row in cursor.execute(
+                    f'SELECT id FROM ({HIDDEN_CUSTOMER_TRANSACTIONS_SQL}) WHERE customer_id = ?',
+                    (customer_id,),
+                )
+            }
+            if hidden:
+                customer = dict(customer)
+                for field in ('balance', 'receivable'):
+                    customer[field] = _debt_money(customer[field]) - sum(
+                        _debt_money(row[f'{field}_change']) for row in transactions if row['id'] in hidden
+                    )
+                transactions = [row for row in transactions if row['id'] not in hidden]
 
         records = []
         for transaction in transactions:
@@ -869,12 +902,14 @@ def get_customer_receivable_documents(customer_id):
     """Return outstanding source documents for receipt allocation."""
     with get_db() as conn:
         customer = conn.execute(
-            'SELECT id, customer_name, receivable FROM customers WHERE id = ?',
+            'SELECT id, customer_name, receivable, store_id FROM customers WHERE id = ?',
             (customer_id,),
         ).fetchone()
         if not customer:
             return jsonify({'error': '客户不存在'}), 404
-        documents = get_open_receivable_documents(conn, customer_id)
+        if not store_is_visible(conn, customer['store_id']):
+            return jsonify({'error': '所属门店已停用'}), 404
+        documents = get_open_receivable_documents(conn, customer_id, active_only=active_stores_only())
     return jsonify({
         'customerId': customer['id'],
         'customerName': customer['customer_name'] or '',
@@ -888,6 +923,8 @@ def get_customer_receivable_documents(customer_id):
 def get_customer(customer_id):
     with get_db() as conn:
         customer = _customer_response(conn.cursor(), customer_id)
+        if customer and not store_is_visible(conn, customer['storeId']):
+            return jsonify({'error': '所属门店已停用'}), 404
     if not customer:
         return jsonify({'error': '客户不存在'}), 404
     return jsonify(customer)
@@ -1087,10 +1124,12 @@ def delete_customer(customer_id):
 def get_customer_receivable(customer_id):
     with get_db() as conn:
         row = conn.execute(
-            'SELECT receivable FROM customers WHERE id = ?',
+            'SELECT receivable, store_id FROM customers WHERE id = ?',
             (customer_id,)
         ).fetchone()
         if not row:
             return jsonify({'error': '客户不存在'}), 404
+        if not store_is_visible(conn, row['store_id']):
+            return jsonify({'error': '所属门店已停用'}), 404
 
     return jsonify({'receivable': row['receivable'] or 0})

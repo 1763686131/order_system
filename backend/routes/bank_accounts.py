@@ -12,6 +12,7 @@ from werkzeug.utils import secure_filename
 from utils.db import get_db
 from utils.auth import get_current_user, require_login
 from utils.access_scope import accessible_scope_ids
+from utils.store_visibility import store_is_visible, store_visibility_sql
 from utils.system_settings import (
     DEFAULT_BANK_CARD_BG_PATH,
     DEFAULT_BANK_ICON_PATH,
@@ -336,6 +337,7 @@ def list_bank_accounts():
             WHERE 1 = 1
         """
         params = []
+        sql += store_visibility_sql('a.store_id')
         if store_id is not None:
             sql += " AND a.store_id = ?"
             params.append(store_id)
@@ -360,6 +362,7 @@ def list_bank_account_options():
             WHERE 1 = 1
         """
         params = []
+        sql += store_visibility_sql('a.store_id')
         allowed_stores = accessible_scope_ids(get_current_user(), "store")
         if allowed_stores is not None:
             if allowed_stores:
@@ -394,6 +397,8 @@ def list_bank_account_options():
 def get_bank_account(account_id):
     with get_db() as conn:
         account = _serialize(_account_row(conn, account_id))
+        if account and not store_is_visible(conn, account['storeId']):
+            return jsonify({'success': False, 'message': '所属门店已停用'}), 404
     if not account:
         return jsonify({"success": False, "message": "银行账户不存在"}), 404
     return jsonify({"success": True, "data": account, "account": account})

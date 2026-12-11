@@ -341,6 +341,16 @@ const toggleExpand = (event) => {
 </script>
 
 <style scoped>
+.shipped-card .shipped-title,
+.shipped-card .s-main-title,
+.shipped-card .s-info-list,
+.shipped-card .s-time-value,
+.shipped-card .s-sub-title,
+.shipped-card .s-time-label,
+.shipped-card .expand-list-text {
+  color: inherit;
+}
+
 /* 时间轴容器 */
 .timeline-container {
   display: flex;

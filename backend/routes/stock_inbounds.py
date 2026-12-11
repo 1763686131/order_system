@@ -13,6 +13,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from flask import Blueprint, jsonify, request
 
 from utils.db import get_db
+from utils.store_visibility import active_store_sql, active_stores_only, store_is_visible, store_visibility_sql
 from utils.purchase_pricing import purchase_line_amounts
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.auth import admin_permission_granted, require_admin_permission, current_identity
@@ -136,7 +137,7 @@ def list_suppliers():
     store_id = request.args.get('storeId', type=int)
     status = _clean_text(request.args.get('status'))
     with get_db() as conn:
-        sql = 'SELECT * FROM suppliers WHERE 1 = 1'
+        sql = 'SELECT * FROM suppliers WHERE 1 = 1' + store_visibility_sql('store_id')
         params = []
         if store_id is not None:
             sql += ' AND (store_id = ? OR store_id IS NULL)'
@@ -962,6 +963,8 @@ def get_stock_inbound(inbound_id):
         row = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
         if not row:
             return jsonify({'success': False, 'message': '入库单不存在'}), 404
+        if not store_is_visible(conn, row['store_id']):
+            return jsonify({'success': False, 'message': '所属门店已停用'}), 404
         try:
             check_scope(row['store_id'])
         except FinanceError as exc:
@@ -1402,10 +1405,10 @@ def reverse_audit_stock_inbound(inbound_id):
 
 @stock_inbounds_bp.route('/stock-balances', methods=['GET'])
 def list_stock_balances():
-    return jsonify(read_stock_balances(request.args.get('type')))
+    return jsonify(read_stock_balances(request.args.get('type'), active_only=active_stores_only()))
 
 
-def read_stock_balances(receipt_type=None):
+def read_stock_balances(receipt_type=None, *, active_only=False):
     """Read the same inventory valuation used by stock pages and the dashboard."""
     with get_db() as conn:
         sql = '''
@@ -1449,6 +1452,12 @@ def read_stock_balances(receipt_type=None):
             WHERE 1 = 1
         '''
         params = []
+        if active_only:
+            # Older stock rows use 0 for an unrecorded store.
+            sql += active_store_sql(
+                'COALESCE(NULLIF(store_id, 0), (SELECT w.store_id FROM warehouses w '
+                'WHERE w.id = valued_balances.warehouse_id))'
+            )
         if receipt_type:
             sql += ' AND product_type = ?'
             params.append(_type(receipt_type))
@@ -1540,6 +1549,9 @@ def list_stock_movements():
               AND movement.movement_type IN ('in', 'out')
         '''
         params = [product_type, product_id]
+        sql += store_visibility_sql(
+            'COALESCE(NULLIF(movement.store_id, 0), inbound.store_id, outbound.store_id, warehouse.store_id)'
+        )
         if warehouse_id is not None:
             sql += ' AND movement.warehouse_id = ?'
             params.append(warehouse_id)

@@ -646,5 +646,22 @@ const toggleCard = (event) => {
   color: #333;
 }
 
-/* 原有样式已在全局 CSS 中定义 */
+/* 订单主体文字继承当前门店设置的字体颜色，状态标签和按钮继续保留语义色。 */
+.order-card .order-header,
+.order-card .order-header strong,
+.order-card .info-row,
+.order-card .info-label,
+.order-card .text-red-large,
+.order-card .text-red,
+.order-card .order-remark,
+.order-card .product-remark,
+.order-card .product-remark-label,
+.order-card .product-remark-bookmark,
+.order-card .goods-packages,
+.order-card .goods-name,
+.order-card .goods-spec,
+.order-card .goods-quantity,
+.order-card .goods-unit {
+  color: inherit;
+}
 </style>

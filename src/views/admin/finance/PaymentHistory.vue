@@ -271,8 +271,8 @@
           <select v-model.number="form.storeId" required @change="handleReceiptStoreChange">
             <option value="">请先选择门店</option>
             <option v-for="store in activeStores" :key="store.id" :value="store.id">{{ store.name }}</option>
-            <option v-if="form.storeId && !stores.some(store => Number(store.id) === Number(form.storeId))" :value="form.storeId">
-              {{ form.storeName || form.storeId }}
+            <option v-if="editingId && form.storeId && !activeStores.some(store => Number(store.id) === Number(form.storeId))" :value="form.storeId" disabled>
+              {{ form.storeName || `门店 ${form.storeId}` }}（当前单据门店）
             </option>
           </select>
         </label>
@@ -346,7 +346,7 @@
         <div v-else-if="!form.customerId" class="sf-empty">选择客户后加载欠款单据</div>
         <div v-else-if="receiptAllocationMode === 'fifo'" class="receipt-auto-allocation-hint">
           <ListChecks :size="16" />
-          <span>{{ receivableDocuments.length ? `按单据日期从早到晚自动抵扣，预计核销 ${formatMoney(previewWriteoff)}` : '当前没有未抵扣欠款，实收金额将转为预付款' }}</span>
+          <span>{{ currentDebt > 0 ? `按单据日期从早到晚自动抵扣，预计核销 ${formatMoney(previewWriteoff)}` : '当前没有未抵扣欠款，实收金额将转为预付款' }}</span>
         </div>
         <div v-else-if="!receivableDocuments.length" class="sf-empty">当前没有未抵扣欠款</div>
         <template v-else>
@@ -463,6 +463,7 @@ import request from '@/api/request'
 import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
 import { useUserStore } from '@/stores/user'
 import { documentStatusLabels, operationKey } from '@/utils/supplierFinance'
+import { filterActiveStores } from '@/utils/storeHelper'
 import SupplierDocumentDialog from '@/components/admin/purchase/SupplierDocumentDialog.vue'
 import SupplierRefundPanel from '@/components/admin/finance/SupplierRefundPanel.vue'
 import CustomModal from '@/components/CustomModal.vue'
@@ -527,7 +528,10 @@ function setHistoryTab(tab) {
 function openPayment(id = null) {
   paymentDocumentId.value = id
   paymentSupplierId.value = route.query.supplierId ? Number(route.query.supplierId) : null
-  paymentStoreId.value = selectedStoreId.value || (route.query.storeId ? Number(route.query.storeId) : null)
+  const requestedStoreId = selectedStoreId.value || (route.query.storeId ? Number(route.query.storeId) : null)
+  paymentStoreId.value = activeStores.value.some(store => Number(store.id) === Number(requestedStoreId))
+    ? requestedStoreId
+    : null
   paymentDialogOpen.value = true
 }
 function closePayment() {
@@ -608,7 +612,7 @@ const emptyForm = () => ({
 })
 const form = reactive(emptyForm())
 
-const activeStores = computed(() => stores.value.filter(item => item.status !== 'inactive'))
+const activeStores = computed(() => filterActiveStores(stores.value))
 const filteredReceipts = computed(() =>
   selectedStoreId.value === null
     ? receipts.value
@@ -700,9 +704,14 @@ const allocationAmountByKey = computed(() => Object.fromEntries(
     receivableKey(allocation), allocation.amount
   ])
 ))
-const previewWriteoff = computed(() => allocationPreview.value.reduce(
-  (total, allocation) => total + Math.round(allocation.amount * 100), 0
-) / 100)
+const previewWriteoff = computed(() => {
+  if (receiptAllocationMode.value === 'fifo') {
+    return Math.round(Math.min(currentDebt.value, formTotal.value) * 100) / 100
+  }
+  return allocationPreview.value.reduce(
+    (total, allocation) => total + Math.round(allocation.amount * 100), 0
+  ) / 100
+})
 const previewAdvance = computed(() => {
   const payment = Math.max(0, Number(form.paymentAmount) || 0)
   const discount = Math.max(0, Number(form.discountAmount) || 0)
@@ -828,7 +837,7 @@ const loadNextNumber = async () => {
 const openCreateModal = async () => {
   if (paymentMode.value) { openPayment(); return }
   resetForm()
-  if (selectedStoreId.value !== null) {
+  if (selectedStoreId.value !== null && activeStores.value.some(store => Number(store.id) === Number(selectedStoreId.value))) {
     form.storeId = selectedStoreId.value
     form.storeName = stores.value.find(store => Number(store.id) === selectedStoreId.value)?.name || ''
   }
@@ -845,12 +854,12 @@ const openQueryCreate = async () => {
   resetForm()
   if (route.query.customerId) {
     const customer = customers.value.find(item => Number(item.id) === Number(route.query.customerId))
-    if (customer) {
+    if (customer && activeStores.value.some(store => Number(store.id) === Number(customer.storeId))) {
       form.storeId = customer.storeId
       form.storeName = customer.storeName || ''
       form.customerId = customer.id
     }
-  } else if (selectedStoreId.value !== null) {
+  } else if (selectedStoreId.value !== null && activeStores.value.some(store => Number(store.id) === Number(selectedStoreId.value))) {
     form.storeId = selectedStoreId.value
     form.storeName = stores.value.find(store => Number(store.id) === selectedStoreId.value)?.name || ''
   }

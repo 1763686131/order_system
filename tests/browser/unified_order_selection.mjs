@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 // Run from the repository root: node tests/browser/unified_order_selection.mjs [scenario]
-// Scenarios also include sticky-navigation (-mobile), inline-mobile, create-mobile, audit-mobile, and copy-ios (cold, legacy, denied).
+// Scenarios also include sticky-navigation (-mobile), inline-mobile, create-mobile, audit-mobile, inactive-store, and copy-ios (cold, legacy, denied).
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const scenario = process.argv[2] || 'reordered-hidden'
 const browserPath = [
@@ -37,6 +37,8 @@ import { useOrderSelectionStore } from '/src/stores/orderSelection.js'
 import request from '/src/api/request.js'
 
 const results = { errors: [], calls: [], scroll: [] }
+const inactiveStoreCheck = location.search.includes('inactive-store')
+if (inactiveStoreCheck) history.replaceState(null, '', '/admin/sales' + location.search)
 if (location.search.includes('legacy')) Element.prototype.moveBefore = undefined
 const copyIOS = location.search.includes('copy-ios')
 let copyGestureActive = false
@@ -119,6 +121,10 @@ let orderData = Array.from({ length: 40 }, (_, index) => ({
   order_goods: [{ product_id: 1, product_name: 'Test product', quantity: 1, price: 10 }],
   total_amount: 10
 }))
+let otherStoreStatus = 'active'
+if (inactiveStoreCheck) {
+  orderData = [orderData[0], { ...orderData[1], store_id: 2 }, { ...orderData[2], store_id: null, type: 0 }]
+}
 const inline = location.search.includes('inline')
 const creating = location.search.includes('create-')
 const auditMobile = location.search.includes('audit-mobile')
@@ -162,6 +168,7 @@ request.defaults.adapter = async config => {
   results.calls.push([config.method, config.url])
   let data = []
   if (config.url === '/orders' && config.method === 'get') {
+    if (inactiveStoreCheck) assert(config.params?.activeStoresOnly === 1, 'The admin order request must scope business data to active stores')
     if (delayOrders) await new Promise(resolve => setTimeout(resolve, 400))
     if (failOrders) throw new Error('Simulated order refresh failure')
     data = orderData
@@ -175,7 +182,10 @@ request.defaults.adapter = async config => {
     copyFields = JSON.parse(config.data).fields
     data = { success: true }
   }
-  if (config.url === '/stores') data = creating ? [
+  if (config.url === '/stores') data = inactiveStoreCheck ? [
+    { id: 1, name: 'Test store', status: 'active' },
+    { id: 2, name: 'Other store', status: otherStoreStatus }
+  ] : creating ? [
     { id: 1, name: 'Test store', status: 'active' },
     { id: 2, name: 'Other store', status: 'active' },
     { id: 3, name: 'Inactive store', status: 'inactive' }
@@ -339,6 +349,28 @@ const waitForOrders = async () => {
 const findOrderRow = id => [...document.querySelectorAll('.record-row')].find(row =>
   row.querySelector('[data-column-key="order-number"]')?.textContent.trim() === 'TEST-' + id
 )
+const checkInactiveStore = async () => {
+  const total = () => document.querySelector('.table-footer strong')?.textContent.trim()
+  for (let count = 0; count < 100 && !findOrderRow(3); count++) await pause()
+  await settle()
+  assert(findOrderRow(1) && findOrderRow(2) && findOrderRow(3), 'Both stores must render while active')
+  assert(total() === '3', 'The total must include both active stores')
+
+  otherStoreStatus = 'inactive'
+  await window.refreshUnifiedOrderList()
+  await settle()
+  assert(findOrderRow(1) && !findOrderRow(2) && !findOrderRow(3), 'Inactive-store orders, including legacy rows, must disappear')
+  assert(document.querySelectorAll('.mobile-order-card').length === 1, 'The mobile list must also hide inactive-store orders')
+  assert(total() === '1', 'The total must exclude inactive-store orders')
+
+  otherStoreStatus = 'active'
+  await window.refreshUnifiedOrderList()
+  await settle()
+  assert(findOrderRow(2) && findOrderRow(3), 'Reactivation must restore inactive-store orders')
+  assert(total() === '3', 'The total must recover when the store is active again')
+  assert(!results.errors.length, 'Store status changes must not report Vue errors')
+  results.checks = ['desktop rows', 'mobile cards', 'legacy store assignment', 'order counts', 'reactivation']
+}
 const checkMobileCreation = async () => {
   const wizard = () => document.querySelector('.order-create-dialog')
   const draft = () => document.querySelector('.mobile-order-card.is-new-draft')
@@ -1153,8 +1185,10 @@ const checkStickyNavigation = async () => {
   results.checks = ['scrolled sales to logistics', 'scrolled logistics to sales', 'filter placeholder cleared', 'expanded overlay cleared', 'filter toggle still works', 'repeated navigation']
 }
 try {
-  await waitForOrders()
-  if (location.search.includes('sticky-navigation')) {
+  if (!inactiveStoreCheck) await waitForOrders()
+  if (inactiveStoreCheck) {
+    await checkInactiveStore()
+  } else if (location.search.includes('sticky-navigation')) {
     await checkStickyNavigation()
   } else if (copyIOS) {
     await checkIOSCopy()

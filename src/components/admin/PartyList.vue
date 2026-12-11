@@ -64,7 +64,7 @@
               全部
             </button>
             <button
-              v-for="store in allStores"
+              v-for="store in activeStores"
               :key="store.id"
               :class="['slider-tab', { active: String(filters.storeId) === String(store.id) }]"
               type="button"
@@ -439,7 +439,7 @@
                       </svg>
                       所属门店 <em v-if="!isSupplier">*</em>
                     </span>
-                    <div v-if="allStores.length || isSupplier" class="store-pill-group">
+                    <div v-if="activeStores.length || isSupplier || isEditMode && formData.storeId" class="store-pill-group">
                       <button
                         v-if="isSupplier"
                         type="button"
@@ -449,7 +449,15 @@
                         通用供应商
                       </button>
                       <button
-                        v-for="store in allStores"
+                        v-if="isEditMode && formData.storeId && !activeStores.some(store => String(store.id) === String(formData.storeId))"
+                        type="button"
+                        class="store-pill active historical-store-pill"
+                        disabled
+                      >
+                        {{ storeName(formData.storeId) }}（当前关联）
+                      </button>
+                      <button
+                        v-for="store in activeStores"
                         :key="store.id"
                         type="button"
                         :class="['store-pill', { active: String(formData.storeId) === String(store.id) }]"
@@ -625,6 +633,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import request from '@/api/request'
 import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
 import { DATA_STYLE, HEADER_STYLE, exportToExcel } from '@/utils/excelExport'
+import { filterActiveStores } from '@/utils/storeHelper'
 import CustomModal from '@/components/CustomModal.vue'
 
 const props = defineProps({
@@ -657,6 +666,7 @@ const submitting = ref(false)
 const errorMessage = ref('')
 const records = ref([])
 const allStores = ref([])
+const activeStores = computed(() => filterActiveStores(allStores.value))
 const currentPage = ref(1)
 const pageSize = ref(20)
 const showDetailModal = ref(false)
@@ -881,7 +891,6 @@ const loadStores = async () => {
     const response = await request({ url: '/stores', method: 'GET' })
     allStores.value = extractList(response)
       .filter(store => store && store.id !== undefined && store.id !== null)
-      .filter(store => !store.status || store.status === 'active')
       .map(store => ({ ...store, name: store.name || store.storeName || store.store_name || `门店 ${store.id}` }))
   } catch (error) {
     allStores.value = []
@@ -918,7 +927,7 @@ const resetForm = () => {
 
 const handleAdd = () => {
   resetForm()
-  formData.storeId = isSupplier.value ? '' : (allStores.value[0]?.id ?? '')
+  formData.storeId = isSupplier.value ? '' : (activeStores.value[0]?.id ?? '')
   isEditMode.value = false
   showEditModal.value = true
 }

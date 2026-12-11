@@ -14,7 +14,9 @@
             <span>{{ isPurchaseOrder ? '申请门店' : '门店' }}<b v-if="isPurchaseOrder || isPurchaseReturn"> *</b></span>
             <select :value="ui.form.storeId" :disabled="fieldsDisabled || ui.lockRequestedItems || (isPurchase && Boolean(ui.purchaseOrderId)) || (isPurchaseReturn && ui.partyLocked)" :ref="element => setFieldRef('storeId', element)" @change="handleStoreChange">
               <option value="">请选择门店</option>
-              <option v-if="isPurchaseReturn && ui.form.storeId && !ui.stores.some(store => String(store.id) === String(ui.form.storeId))" :value="ui.form.storeId">{{ ui.form.storeName || '历史门店' }}</option>
+              <option v-if="canRetainStore && selectedStoreUnavailable" :value="ui.form.storeId" disabled>
+                {{ ui.selectedStoreName || ui.selectedStore?.name || ui.form.storeName || `门店 ${ui.form.storeId}` }}（当前单据门店）
+              </option>
               <option v-for="store in ui.stores" :key="store.id" :value="isSale ? store.id : String(store.id)">{{ store.name }}</option>
               <option class="create-select-option" value="__create_store__">+新增门店</option>
             </select>
@@ -439,6 +441,9 @@ const props = defineProps({
 const emit = defineEmits(['close'])
 const router = useRouter()
 const ui = useBusinessDocument(props)
+const canRetainStore = computed(() => Boolean(props.documentId || ui.savedDocumentId || ui.savedReturnId))
+const selectedStoreUnavailable = computed(() => Boolean(ui.form.storeId) &&
+  !ui.stores.some(store => String(store.id) === String(ui.form.storeId)))
 const CREATE_PRODUCT_OPTION = '__create_product__'
 const isSale = computed(() => props.documentType === 'sale')
 const isReturn = computed(() => props.documentType === 'sale-return')
@@ -584,7 +589,12 @@ const openPartyManagement = (routeName, type) => {
 }
 const validationMessageParts = computed(() => (ui.validationHint?.message || '').split(/(实际采购数量|申请数量|采购数量|采购供应商|采购单价|申请门店|申请日期|实收数量|应收数量|商品数量|原订单编号|单据日期|所属仓库|分类|应退金额|本次退款|总件数|联系(?:人|方式|电话)|供应商|门店|仓库|客户|商品明细|商品|物料|批次号|数量|单价|税率|金额|件数|有效数值|整数|非负数|\d+(?:\.\d+)?)/g).map((text, index) => ({ text, important: index % 2 === 1 })))
 const submitDocument = (event, status) => {
-  if (fieldsDisabled.value || !ui.validateForm()) return
+  if (fieldsDisabled.value) return
+  if (selectedStoreUnavailable.value && !canRetainStore.value) {
+    ui.showValidationHint('storeId', '请选择启用的门店。')
+    return
+  }
+  if (!ui.validateForm()) return
   const form = event.currentTarget instanceof HTMLFormElement ? event.currentTarget : event.currentTarget.form
   for (const [index, input] of Array.from(form.elements).entries()) {
     if (!input.willValidate || input.validity.valid) continue

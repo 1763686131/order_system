@@ -34,12 +34,16 @@
             <div class="form-grid form-grid-3">
               <label class="form-field">
                 <span>门店</span>
-                <select v-model="form.storeId" @change="handleStoreChange">
+                <select v-model="form.storeId" :disabled="isEdit && selectedStoreUnavailable" @change="handleStoreChange">
                   <option value="">请选择门店</option>
-                  <option v-for="store in stores" :key="store.id" :value="store.id">
+                  <option v-if="isEdit && selectedStoreUnavailable" :value="form.storeId" disabled>
+                    {{ selectedStoreName || `门店 ${form.storeId}` }}（当前单据门店）
+                  </option>
+                  <option v-for="store in activeStores" :key="store.id" :value="store.id">
                     {{ store.name }}
                   </option>
                 </select>
+                <small v-if="errors.storeId" class="field-error">{{ errors.storeId }}</small>
               </label>
 
               <label class="form-field">
@@ -254,6 +258,7 @@
 <script setup>
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import request from '@/api/request'
+import { filterActiveStores } from '@/utils/storeHelper'
 import { useStockDraftStore } from '@/stores/stockDraft'
 
 const props = defineProps({
@@ -295,7 +300,7 @@ const suppliers = ref([])
 const units = ref([])
 const notice = reactive({ visible: false, type: 'success', message: '' })
 const reviewSubmitted = ref(false)
-const errors = reactive({ documentDate: '', warehouseId: '', supplierId: '', items: '' })
+const errors = reactive({ storeId: '', documentDate: '', warehouseId: '', supplierId: '', items: '' })
 const rowErrors = ref([])
 const workshops = ['大车间', '小车间']
 const taxRates = [0, 6, 9, 13]
@@ -352,6 +357,11 @@ const typeLabel = computed(() => isRawMaterial.value ? '原材料采购入库' :
 const isEdit = computed(() => activeMode.value === 'edit' || Boolean(activeInitialData.value?.id))
 const visibleState = computed(() => props.visible !== undefined ? props.visible : (props.modelValue || internalVisible.value))
 const productSource = computed(() => isRawMaterial.value ? rawProducts.value : products.value)
+const activeStores = computed(() => filterActiveStores(stores.value))
+const selectedStore = computed(() => stores.value.find(item => String(item.id) === String(form.storeId)))
+const selectedStoreName = computed(() => selectedStore.value?.name || '')
+const selectedStoreUnavailable = computed(() => Boolean(form.storeId) &&
+  !activeStores.value.some(item => String(item.id) === String(form.storeId)))
 const belongsToStore = (item, storeId) => {
   if (!storeId) return true
   const itemStoreId = item.storeId ?? item.store_id
@@ -399,6 +409,7 @@ const formatMoney = value => toNumber(value).toLocaleString('zh-CN', { minimumFr
 const formatQuantity = value => toNumber(value).toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
 
 const clearErrors = () => {
+  errors.storeId = ''
   errors.documentDate = ''
   errors.warehouseId = ''
   errors.supplierId = ''
@@ -568,6 +579,10 @@ const handleFiles = event => {
 const validate = (submit = false) => {
   clearErrors()
   let valid = true
+  if (!form.storeId || (!isEdit.value && selectedStoreUnavailable.value)) {
+    errors.storeId = '请选择启用的门店'
+    valid = false
+  }
   if (!form.documentDate) { errors.documentDate = '请选择单据日期'; valid = false }
   if (!form.warehouseId) { errors.warehouseId = '请选择目标仓库'; valid = false }
   if (submit && isRawMaterial.value && !form.supplierId) { errors.supplierId = '请选择供应商'; valid = false }

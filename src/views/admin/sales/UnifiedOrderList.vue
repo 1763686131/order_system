@@ -518,7 +518,7 @@
               :key="order.id"
               class="record-row"
               :class="{ selected: isSelected(order.id) }"
-              :style="{ '--store-bg-color': getStoreColor(order) }"
+              :style="getOrderStoreStyle(order)"
               tabindex="0"
               @click="openOrderDetail(order)"
               @keydown.enter.self.prevent="openOrderDetail(order)"
@@ -718,7 +718,7 @@
           :key="order.id"
           class="mobile-order-card"
           :class="{ selected: isSelected(order.id), expanded: isMobileOrderExpanded(order.id), 'is-new-draft': isMobileOrderDraft(order.id) }"
-          :style="{ '--store-bg-color': getStoreColor(order) }"
+          :style="getOrderStoreStyle(order)"
         >
           <MobileOrderEditor
             v-slot="editor"
@@ -1854,7 +1854,7 @@ import {
   getDefaultLogisticsCopyFields,
   normalizeLogisticsCopyFields
 } from '@/utils/logisticsCopy'
-import { getStores } from '@/utils/storeHelper'
+import { filterActiveStores, getStores } from '@/utils/storeHelper'
 import { copyTextWithExecCommand, copyToClipboard } from '@/utils/tools'
 import { toChineseMoney } from '@/utils/chineseMoney'
 import { DATA_STYLE, TITLE_STYLE, exportToExcel } from '@/utils/excelExport'
@@ -1930,7 +1930,8 @@ const loading = ref(false)
 const batchDeleting = ref(false)
 let orderChangesDuringLoad = null
 const accessibleStores = ref([])
-const stores = computed(() => accessibleStores.value.filter(store => store.status === 'active'))
+const storesById = computed(() => new Map(accessibleStores.value.map(store => [Number(store.id), store])))
+const stores = computed(() => filterActiveStores(accessibleStores.value))
 const products = ref([]) // 商品列表，用于反查商品名称
 const warehouses = ref([])
 const mobileCreateWizardOpen = ref(false)
@@ -2181,29 +2182,23 @@ const getOrderStoreId = (order) => {
     return Number.isInteger(normalizedId) ? normalizedId : null
   }
   if (order.type === 1 || order.type === '1') return 1
-  if (order.type === 2 || order.type === '2') return 2
+  if ([0, '0', 2, '2'].includes(order.type)) return 2
   return null
 }
 
-// 根据 store_id 或 type 获取门店名称
-const getStoreName = (order) => {
-  const storeId = getOrderStoreId(order)
-  const store = stores.value.find(s => s.id === storeId)
-  return store ? store.name : '未知门店'
-}
+const inactiveStoreIds = computed(() => new Set(accessibleStores.value
+  .filter(store => store.status !== undefined && store.status !== 'active')
+  .map(store => Number(store.id))))
+const visibleOrders = computed(() => orders.value.filter(order => !inactiveStoreIds.value.has(getOrderStoreId(order))))
 
-// 根据 store_id 或 type 获取门店背景颜色
-const getStoreColor = (order) => {
-  const storeId = getOrderStoreId(order)
-  const store = stores.value.find(s => s.id === storeId)
-  return store?.color || '#f5f5f5'
-}
+const getStoreName = order => storesById.value.get(getOrderStoreId(order))?.name || '未知门店'
 
-// 根据 store_id 或 type 获取门店字体颜色
-const getStoreTextColor = (order) => {
-  const storeId = getOrderStoreId(order)
-  const store = stores.value.find(s => s.id === storeId)
-  return store?.textColor || '#333333'
+const getOrderStoreStyle = order => {
+  const store = storesById.value.get(getOrderStoreId(order))
+  return {
+    '--store-bg-color': store?.color || '#f5f5f5',
+    '--store-text-color': store?.textColor || null
+  }
 }
 
 // 根据 store_id 或 type 判断是否为绝缘（用于样式，已废弃）
@@ -2377,7 +2372,7 @@ const fetchOrdersData = async () => {
     const [salesResult, shipmentsResult, storesResult, productsResult, warehousesResult] = await Promise.allSettled([
       request.get('/orders'),
       logisticsMode ? request.get('/logistics-shipments') : Promise.resolve([]),
-      getStores(),
+      getStores(true),
       request.get('/products/inventory'),
       request.get('/warehouses')
     ])
@@ -2436,7 +2431,7 @@ const fetchOrdersData = async () => {
     } else {
       orders.value = salesRows
     }
-    const availableIds = new Set(orders.value.map(order => order.id))
+    const availableIds = new Set(visibleOrders.value.map(order => order.id))
     selectedOrders.value = selectedOrders.value.filter(id => availableIds.has(id))
   } catch (error) {
     if (orderChangesDuringLoad === changes) {
@@ -2514,7 +2509,7 @@ const hasReceipt = (order) => {
 
 // 计算过滤后的订单
 const filteredOrders = computed(() => {
-  let result = [...orders.value]
+  let result = [...visibleOrders.value]
 
   // 关键词搜索（扩展支持新字段）
   if (filters.value.keyword) {
@@ -3239,11 +3234,11 @@ const openNotificationOrderFromRoute = async () => {
   const documentId = String(rawDocumentId || '').trim()
   if (!documentId) return
 
-  const order = orders.value.find(item => String(item.id) === documentId)
+  const order = visibleOrders.value.find(item => String(item.id) === documentId)
   if (order) {
     openOrderDetail(order)
   } else {
-    showNotice('未找到该待审核订单，单据可能已删除或不在当前数据权限范围内', 'error')
+    showNotice('未找到该待审核订单，请检查单据状态、门店状态及数据权限', 'error')
   }
 
   await clearNotificationOrderQuery()
@@ -3350,8 +3345,8 @@ const getStatusCount = (status) => {
 
 // 获取各门店分类的订单数量
 const getCategoryCount = (category) => {
-  if (!category) return orders.value.length
-  return orders.value.filter(order => getCategoryText(order) === category).length
+  if (!category) return visibleOrders.value.length
+  return visibleOrders.value.filter(order => getCategoryText(order) === category).length
 }
 
 const handleAdd = () => {
@@ -3364,7 +3359,7 @@ const handleAdd = () => {
     const selectedStore = stores.value.find(store => filters.value.category === `${store.name}订单`)
     const initialStore = selectedStore || (stores.value.length === 1 ? stores.value[0] : null)
     const senderDefaults = {}
-    for (const order of orders.value) {
+    for (const order of visibleOrders.value) {
       if (!order.shipmentId || order.shipmentId <= (senderDefaults[order.store_id]?.shipmentId ?? 0)) continue
       senderDefaults[order.store_id] = {
         shipmentId: order.shipmentId,
@@ -4215,7 +4210,7 @@ const handleBatchDelete = async () => {
   const accountId = userStore.id
   const selectedIds = new Set(selectedOrders.value)
 
-  const selectedRecords = orders.value.filter(order => selectedIds.has(order.id))
+  const selectedRecords = visibleOrders.value.filter(order => selectedIds.has(order.id))
   if (selectedRecords.length !== selectedIds.size) {
     showNotice('选中单据的数据尚未更新，请刷新列表后重试', 'error')
     return
@@ -4311,7 +4306,7 @@ const exportConfiguredLogisticsOrders = async settings => {
       records: identities,
       settings,
       dateRange: getLogisticsExportDateRange(records)
-    }, { responseType: 'blob' })
+    }, { params: { activeStoresOnly: 1 }, responseType: 'blob' })
     const blob = response instanceof Blob ? response : new Blob([response], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     })
@@ -5564,6 +5559,7 @@ svg {
 .records-table .record-row > td {
   box-sizing: border-box;
   height: 60px;
+  color: var(--store-text-color, #334155) !important;
   font-size: 14px;
 }
 
@@ -5572,13 +5568,11 @@ svg {
 }
 
 .record-row:hover {
-  background-color: #d4eee7;
-  background-color: color-mix(in srgb, rgb(var(--accent-rgb)) 18%, var(--panel-bg));
+  background-color: color-mix(in srgb, rgb(var(--accent-rgb)) 18%, var(--store-bg-color, var(--panel-bg)));
 }
 
 .record-row.selected {
-  background-color: #e2f3ef;
-  background-color: color-mix(in srgb, rgb(var(--accent-rgb)) 12%, var(--panel-bg));
+  background-color: color-mix(in srgb, rgb(var(--accent-rgb)) 12%, var(--store-bg-color, var(--panel-bg)));
 }
 
 .record-row td:first-child {
@@ -5677,7 +5671,7 @@ svg {
   gap: 3px;
   overflow: hidden;
   padding: 3px 0;
-  color: var(--accent-dark);
+  color: var(--store-text-color, var(--accent-dark));
   background: transparent;
   border: 0;
   cursor: pointer;
@@ -5690,7 +5684,7 @@ svg {
 }
 
 .document-link:hover {
-  color: var(--accent);
+  color: var(--store-text-color, var(--accent));
   text-decoration: underline;
 }
 
@@ -5708,7 +5702,6 @@ svg {
 }
 
 .customer-cell {
-  color: #0f172a !important;
   font-weight: 600;
 }
 
@@ -5773,24 +5766,20 @@ svg {
 
 .date-cell,
 .party-cell {
-  color: #475569;
   font-variant-numeric: tabular-nums;
 }
 
 .phone-cell {
-  color: #475569;
   font-variant-numeric: tabular-nums;
   font-size: 12.5px;
 }
 
 .address-cell,
 .remark-cell {
-  color: #64748b;
   font-size: 12.5px;
 }
 
 .weight-cell {
-  color: #334155;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
 }
@@ -5894,7 +5883,6 @@ svg {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  color: #1e293b;
   font-size: 13px;
   font-weight: 600;
   text-overflow: ellipsis;
@@ -5922,7 +5910,6 @@ svg {
 }
 
 .records-table td.amount-receivable {
-  color: #0f172a !important;
   font-weight: 600;
 }
 
@@ -5937,7 +5924,6 @@ svg {
 }
 
 .money-value {
-  color: #94a3b8 !important;
   font-weight: 500;
 }
 
@@ -6041,7 +6027,6 @@ svg {
   display: inline-block;
   padding: 2px 5px;
   margin-left: -5px;
-  color: #334155;
   border-radius: 4px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
@@ -6051,8 +6036,7 @@ svg {
 }
 
 .tracking-number:hover {
-  color: #1d4ed8;
-  background: #eff6ff;
+  text-decoration: underline;
 }
 
 .receipt-status {
@@ -6078,19 +6062,19 @@ svg {
 }
 
 .freight-amount {
-  color: #0284c7;
+  color: var(--store-text-color, #0284c7);
   font-weight: 650;
   cursor: pointer;
 }
 
 .freight-amount:hover {
-  color: #0369a1;
   text-decoration: underline;
 }
 
 /* ==================== 移动端订单卡片 ==================== */
 .mobile-order-card {
   min-width: 0;
+  color: var(--store-text-color, var(--text));
   background: var(--store-bg-color, #fff);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -6103,7 +6087,8 @@ svg {
 
 .mobile-order-card.selected {
   border-color: var(--accent-border);
-  background: #f7fcfa;
+  background: #f4fbf8;
+  background-color: color-mix(in srgb, rgb(var(--accent-rgb)) 12%, var(--store-bg-color, #fff));
 }
 
 .mobile-order-card.is-new-draft {
@@ -6129,7 +6114,7 @@ svg {
   flex-wrap: wrap;
   gap: 6px 14px;
   padding-bottom: 12px;
-  color: var(--muted, #647086);
+  color: color-mix(in srgb, var(--store-text-color, #647086) 65%, var(--store-bg-color, #fff));
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -6141,7 +6126,7 @@ svg {
 .mobile-order-draft-empty {
   margin: 0;
   padding: 12px 0;
-  color: var(--muted, #647086);
+  color: color-mix(in srgb, var(--store-text-color, #647086) 65%, var(--store-bg-color, #fff));
   font-size: 12px;
 }
 
@@ -6167,7 +6152,7 @@ svg {
 }
 
 .mobile-order-toggle:active .mobile-order-customer {
-  color: var(--accent-dark);
+  color: var(--store-text-color, var(--accent-dark));
 }
 
 .mobile-order-strip-text {
@@ -6189,7 +6174,6 @@ svg {
 .mobile-order-customer {
   min-width: 0;
   overflow: hidden;
-  color: var(--text);
   font-size: 15px;
   font-weight: 650;
   text-overflow: ellipsis;
@@ -6198,7 +6182,6 @@ svg {
 
 .mobile-order-total {
   flex: 0 0 auto;
-  color: var(--text);
   font-size: 15px;
   font-variant-numeric: tabular-nums;
   font-weight: 650;
@@ -6226,7 +6209,7 @@ svg {
 
 .mobile-order-strip-meta {
   gap: 8px;
-  color: #7a8492;
+  color: var(--store-text-color, #7a8492);
   font-size: 12px;
 }
 
@@ -6248,7 +6231,7 @@ svg {
   width: 20px;
   height: 20px;
   flex: 0 0 auto;
-  color: #98a2b3;
+  color: color-mix(in srgb, var(--store-text-color, #98a2b3) 55%, var(--store-bg-color, #fff));
 }
 
 .mobile-order-card.expanded .mobile-order-chevron {
@@ -6278,13 +6261,13 @@ svg {
 }
 
 .mobile-order-field > span:first-child {
-  color: #7a8492;
+  color: color-mix(in srgb, var(--store-text-color, #7a8492) 65%, var(--store-bg-color, #fff));
   font-size: 12px;
   line-height: 1.4;
 }
 
 .mobile-order-field strong {
-  color: #2f3946;
+  color: var(--store-text-color, #2f3946);
   font-size: 14px;
   font-weight: 500;
   line-height: 1.5;
@@ -6296,8 +6279,8 @@ svg {
   min-width: 0;
   margin: 0;
   padding: 2px 4px;
-  color: #2f3946;
-  background: #fff;
+  color: var(--store-text-color, #2f3946);
+  background: var(--store-bg-color, #fff);
   border: 1px solid var(--accent-border);
   border-radius: 4px;
   font: inherit;
@@ -6334,7 +6317,7 @@ textarea.mobile-order-inline-input {
   align-self: flex-start;
   margin: -6px 0;
   padding: 6px 0;
-  color: #1677ff;
+  color: var(--store-text-color, #1677ff);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
   line-height: 1.5;
@@ -6352,7 +6335,7 @@ textarea.mobile-order-inline-input {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  color: #7a8492;
+  color: color-mix(in srgb, var(--store-text-color, #7a8492) 65%, var(--store-bg-color, #fff));
   font-size: 12px;
 }
 
@@ -6473,14 +6456,12 @@ textarea.mobile-order-inline-input {
 
 .mobile-order-product-name {
   min-width: 0;
-  color: var(--text);
   font-size: 14px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .mobile-order-product-amount {
-  color: var(--text);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
   font-weight: 650;
@@ -6489,7 +6470,7 @@ textarea.mobile-order-inline-input {
 
 .mobile-order-product-spec,
 .mobile-order-product-calc {
-  color: #7a8492;
+  color: color-mix(in srgb, var(--store-text-color, #7a8492) 65%, var(--store-bg-color, #fff));
   font-size: 12px;
 }
 
@@ -6511,6 +6492,7 @@ textarea.mobile-order-inline-input {
   margin: 6px 12px 0;
   padding: 10px 12px;
   background: #f7f9fb;
+  background: color-mix(in srgb, var(--store-bg-color, #f7f9fb) 94%, var(--store-text-color, #f7f9fb));
   border-radius: 6px;
 }
 
@@ -6520,7 +6502,6 @@ textarea.mobile-order-inline-input {
 }
 
 .mobile-order-field.mobile-order-money strong {
-  color: var(--text);
   font-size: 14px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
@@ -6560,7 +6541,7 @@ textarea.mobile-order-inline-input {
 
 .mobile-order-link {
   padding: 0;
-  color: #1890ff;
+  color: var(--store-text-color, #1890ff);
   background: transparent;
   font-size: 14px;
   font-weight: 650;
@@ -6571,7 +6552,7 @@ textarea.mobile-order-inline-input {
   display: flex;
   flex-direction: column;
   padding: 0;
-  color: #2f3946;
+  color: var(--store-text-color, #2f3946);
   background: transparent;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
@@ -6588,8 +6569,8 @@ textarea.mobile-order-inline-input {
 .mobile-order-remark {
   margin: 10px 12px 0;
   padding: 8px 10px;
-  color: #4b5563;
-  background: #fffaf0;
+  color: var(--store-text-color, #4b5563);
+  background: color-mix(in srgb, var(--store-bg-color, #fffaf0) 92%, #fbbf24);
   border-radius: 6px;
   font-size: 13px;
   line-height: 1.5;
@@ -6598,7 +6579,7 @@ textarea.mobile-order-inline-input {
 
 .mobile-order-remark span {
   margin-right: 6px;
-  color: #a16207;
+  color: var(--store-text-color, #a16207);
   font-weight: 600;
 }
 
@@ -8217,7 +8198,6 @@ textarea.mobile-order-inline-input {
   }
 
   .mobile-order-card.expanded .mobile-order-body {
-    background: #fff;
     border-top: 0;
   }
 
@@ -8225,19 +8205,11 @@ textarea.mobile-order-inline-input {
   .mobile-order-card.expanded .mobile-order-body .mobile-order-product-spec,
   .mobile-order-card.expanded .mobile-order-body .mobile-order-product-calc,
   .mobile-order-card.expanded .mobile-order-body .mobile-order-products-head {
-    color: #5b6573;
-  }
-
-  .mobile-order-card.expanded .mobile-order-summary {
-    background: #f6f8fa;
+    color: var(--store-text-color, #5b6573);
   }
 
   .mobile-order-card.expanded .mobile-order-actions {
     border-top-color: #e5e9ef;
-  }
-
-  .mobile-order-card.selected {
-    background: #f4fbf8;
   }
 
   .mobile-order-strip {
