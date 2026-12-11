@@ -24,6 +24,7 @@ export function useSalesOrderHistory(ui, enabled) {
   let pendingRequest = null
 
   const hasCustomer = computed(() => Boolean(ui.form.storeId && ui.form.customerId))
+  const productUsage = computed(() => data.value?.productUsage)
   const isContact = computed(() => field.value === 'contactPerson')
   const title = computed(() => TITLES[field.value])
   const valueOptions = computed(() => {
@@ -58,7 +59,7 @@ export function useSalesOrderHistory(ui, enabled) {
     : '暂无历史联系人，可手动填写')
 
   const load = async () => {
-    if (!hasCustomer.value || data.value || pendingRequest) return
+    if (!enabled.value || !hasCustomer.value || data.value || pendingRequest) return
     const controller = new AbortController()
     pendingRequest = controller
     loading.value = true
@@ -97,7 +98,10 @@ export function useSalesOrderHistory(ui, enabled) {
     loading.value = false
     error.value = ''
   }
-  watch([() => ui.form.storeId, () => ui.form.customerId, () => ui.userStore?.id, enabled], reset, { flush: 'sync' })
+  watch([() => ui.form.storeId, () => ui.form.customerId, () => ui.userStore?.id, enabled], () => {
+    reset()
+    void load()
+  }, { immediate: true })
   onBeforeUnmount(reset)
 
   const placePanel = () => {
@@ -237,6 +241,6 @@ export function useSalesOrderHistory(ui, enabled) {
 
   return {
     field, isContact, title, listId, addPackagingOption, valueOptions, emptyLabel, loading, error,
-    position, activeIndex, setPanel, optionId, inputBindings, pick
+    position, activeIndex, setPanel, optionId, inputBindings, pick, productUsage, load
   }
 }

@@ -1,6 +1,8 @@
 """
 订单管理 API 路由
 """
+from collections import Counter
+
 from flask import Blueprint, request, jsonify, Response, stream_with_context
 from utils.db_helper import read_orders, save_order, serialize_order, read_carrier_tags, write_carrier_tags
 from utils.db import get_db
@@ -139,10 +141,32 @@ def get_next_order_number():
         return jsonify({"number": next_document_number(conn, "ZG", day), "date": day})
 
 
+def _order_product_ids(order_goods):
+    """Return distinct product IDs from saved sales order lines."""
+    try:
+        items = json.loads(order_goods or '[]')
+    except (TypeError, ValueError):
+        return set()
+    if not isinstance(items, list):
+        return set()
+
+    product_ids = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            product_id = int(str(item.get('product_id') or item.get('productId') or ''))
+        except ValueError:
+            continue
+        if 0 < product_id < 2**63:
+            product_ids.add(product_id)
+    return product_ids
+
+
 @orders_bp.route('/customer-history', methods=['GET'])
 @require_any_admin_permission(ADMIN_SALES_ORDER_PERMISSIONS["create"], ADMIN_SALES_ORDER_PERMISSIONS["edit"])
 def get_customer_order_history():
-    """Return saved delivery details for the selected customer and store."""
+    """Return saved delivery details and product usage for the selected customer and store."""
     store_id = request.args.get('storeId', type=int)
     customer_id = request.args.get('customerId', type=int)
     if not all(value is not None and 0 < value < 2**63 for value in (store_id, customer_id)):
@@ -153,6 +177,7 @@ def get_customer_order_history():
     contacts = {}
     services = {}
     packaging = {}
+    product_usage = Counter()
 
     def clean(value):
         return str(value or '').strip()
@@ -179,7 +204,7 @@ def get_customer_order_history():
         rows = conn.execute('''
             SELECT contact_person, contact_phone, contact_address,
                    receiver_name, receiver_phone, receiver_address,
-                   logistics_service, goods_packaging
+                   logistics_service, goods_packaging, order_goods
             FROM orders
             WHERE (customer_id = :customer_id OR (customer_id IS NULL AND order_client = :legacy_name))
               AND (store_id = :store_id OR (store_id IS NULL AND type IN (1, 2) AND type = :store_id))
@@ -187,6 +212,7 @@ def get_customer_order_history():
             ORDER BY date DESC, id DESC
         ''', {'customer_id': customer_id, 'store_id': store_id, 'legacy_name': legacy_name})
         for row in rows:
+            product_usage.update(_order_product_ids(row['order_goods']))
             name = clean(row['contact_person']) or clean(row['receiver_name'])
             if name:
                 phone = clean(row['contact_phone']) or clean(row['receiver_phone'])
@@ -211,6 +237,7 @@ def get_customer_order_history():
         'contacts': list(contacts.values()),
         'logisticsServices': list(services),
         'packagingOptions': list(packaging),
+        'productUsage': dict(product_usage),
     })
 
 
