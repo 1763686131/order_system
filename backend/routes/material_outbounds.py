@@ -1088,12 +1088,12 @@ def _post_inventory(conn, document, item):
         conn.execute(
             """
             INSERT INTO stock_movements (
-                movement_type, receipt_type, source_document_id,
+                movement_type, receipt_type, source_type, source_document_id,
                 source_document_no, source_item_id, product_type,
                 product_id, warehouse_id, store_id, bin_code, batch_no,
                 quantity, unit_price, tax_rate, total_amount, created_at
             ) VALUES (
-                'out', 'raw-material', ?, ?, ?, 'raw-material',
+                'out', 'raw-material', 'material_outbound', ?, ?, ?, 'raw-material',
                 ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?
             )
             """,
@@ -1133,6 +1133,7 @@ def _reverse_inventory(conn, document):
           AND receipt_type = 'raw-material'
           AND source_document_id = ?
           AND source_document_no = ?
+          AND source_type IN ('material_outbound', 'legacy')
         ORDER BY id
         """,
         (document["id"], document["document_no"]),
@@ -1170,6 +1171,7 @@ def _reverse_inventory(conn, document):
           AND receipt_type = 'raw-material'
           AND source_document_id = ?
           AND source_document_no = ?
+          AND source_type IN ('material_outbound', 'legacy')
         """,
         (document["id"], document["document_no"]),
     )
@@ -1200,12 +1202,12 @@ def _post_finished_inventory(conn, inbound, item, quantity, store_id, warehouse_
     conn.execute(
         """
         INSERT INTO stock_movements (
-            movement_type, receipt_type, source_document_id,
+            movement_type, receipt_type, source_type, source_document_id,
             source_document_no, source_item_id, product_type,
             product_id, warehouse_id, store_id, bin_code, batch_no,
             quantity, unit_price, tax_rate, total_amount, created_at
         ) VALUES (
-            'in', 'finished-product', ?, ?, ?, 'finished-product',
+            'in', 'finished-product', 'stock_inbound', ?, ?, ?, 'finished-product',
             ?, ?, ?, '', '', ?, NULL, 0, 0, ?
         )
         """,
@@ -1335,9 +1337,11 @@ def _reverse_finished_inbound(conn, document):
         WHERE movement_type = 'in'
           AND receipt_type = 'finished-product'
           AND source_document_id = ?
+          AND source_document_no = ?
+          AND source_type IN ('stock_inbound', 'legacy')
         ORDER BY id
         """,
-        (inbound_id,),
+        (inbound_id, inbound["document_no"]),
     ).fetchall()
     if not movements:
         raise ValueError("关联的成品入库单没有库存流水")
@@ -1395,8 +1399,10 @@ def _reverse_finished_inbound(conn, document):
         WHERE movement_type = 'in'
           AND receipt_type = 'finished-product'
           AND source_document_id = ?
+          AND source_document_no = ?
+          AND source_type IN ('stock_inbound', 'legacy')
         """,
-        (inbound_id,),
+        (inbound_id, inbound["document_no"]),
     )
     conn.execute("DELETE FROM stock_balances WHERE ABS(quantity) < 0.0000001")
     conn.execute(
@@ -1972,6 +1978,7 @@ def audit_material_outbound(outbound_id):
                       AND receipt_type = 'raw-material'
                       AND source_document_id = ?
                       AND source_document_no = ?
+                      AND source_type IN ('material_outbound', 'legacy')
                     LIMIT 1
                     """,
                     (outbound_id, document["document_no"]),

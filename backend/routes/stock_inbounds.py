@@ -626,10 +626,7 @@ def _post_saved_inbound(conn, row, values):
     inbound_id = row['id']
     if row['status'] != 'draft':
         raise FinanceError('只有待审核单据可以审核', 409)
-    if conn.execute(
-        "SELECT 1 FROM stock_movements WHERE movement_type = 'in' AND source_document_id = ? LIMIT 1",
-        (inbound_id,),
-    ).fetchone():
+    if _inbound_has_stock_movements(conn, row):
         raise FinanceError('该单据已有库存流水，请先检查数据状态', 409)
     checked = _document_values(conn, values, existing=values, for_post=True)
     for item in checked['items']:
@@ -655,6 +652,23 @@ def _post_saved_inbound(conn, row, values):
     _update_purchase_receipts(conn, audited['purchase_order_id'], items, direction=1)
     complete_audit_notifications(conn, 'stock_inbound', inbound_id)
     return audited
+
+
+def _inbound_has_stock_movements(conn, document_row):
+    """Ignore same-ID movements written by returns or other document types."""
+    return conn.execute(
+        """
+        SELECT 1 FROM stock_movements
+        WHERE movement_type = 'in'
+          AND source_document_id = ?
+          AND (
+              source_type = 'stock_inbound'
+              OR (source_type = 'legacy' AND source_document_no = ?)
+          )
+        LIMIT 1
+        """,
+        (document_row['id'], document_row['document_no']),
+    ).fetchone()
 
 
 def _post_on_save_requested(data):
@@ -696,10 +710,10 @@ def _post_items(conn, document_row, item_rows):
         conn.execute(
             '''
             INSERT INTO stock_movements (
-                movement_type, receipt_type, source_document_id, source_document_no,
+                movement_type, receipt_type, source_type, source_document_id, source_document_no,
                 source_item_id, product_type, product_id, warehouse_id, store_id,
                 bin_code, batch_no, quantity, unit_price, tax_rate, total_amount, created_at
-            ) VALUES ('in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES ('in', ?, 'stock_inbound', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''',
             (
                 receipt_type, document_row['id'], document_row['document_no'], item['id'],
@@ -726,11 +740,18 @@ def _reverse_posted_items(conn, document_row):
     movements = conn.execute(
         '''
         SELECT * FROM stock_movements
-        WHERE movement_type = 'in' AND source_document_id = ?
+        WHERE movement_type = 'in'
+          AND source_document_id = ?
+          AND (
+              source_type = 'stock_inbound'
+              OR (source_type = 'legacy' AND source_document_no = ?)
+          )
         ORDER BY id
         ''',
-        (document_row['id'],),
+        (document_row['id'], document_row['document_no']),
     ).fetchall()
+    if not movements:
+        raise ValueError('该入库单没有对应的库存流水，无法反审核')
     for movement in movements:
         quantity = float(movement['quantity'] or 0)
         balance = conn.execute(
@@ -769,8 +790,16 @@ def _reverse_posted_items(conn, document_row):
                 (quantity, _now(), movement['product_id']),
             )
     conn.execute(
-        "DELETE FROM stock_movements WHERE movement_type = 'in' AND source_document_id = ?",
-        (document_row['id'],),
+        """
+        DELETE FROM stock_movements
+        WHERE movement_type = 'in'
+          AND source_document_id = ?
+          AND (
+              source_type = 'stock_inbound'
+              OR (source_type = 'legacy' AND source_document_no = ?)
+          )
+        """,
+        (document_row['id'], document_row['document_no']),
     )
     conn.execute('DELETE FROM stock_balances WHERE ABS(quantity) < 0.0000001')
 
@@ -1517,10 +1546,12 @@ def list_stock_movements():
                 LEFT JOIN warehouses AS warehouse ON warehouse.id = movement.warehouse_id
                 LEFT JOIN stock_inbounds AS inbound
                   ON movement.movement_type = 'in'
+                 AND (movement.source_type = 'stock_inbound' OR movement.source_type = 'legacy')
                  AND inbound.id = movement.source_document_id
                  AND inbound.document_no = movement.source_document_no
                 LEFT JOIN material_outbounds AS outbound
                   ON movement.movement_type = 'out' AND movement.receipt_type = 'raw-material'
+                 AND (movement.source_type = 'material_outbound' OR movement.source_type = 'legacy')
                  AND outbound.id = movement.source_document_id
                  AND outbound.document_no = movement.source_document_no
                 WHERE movement.product_type = ?
@@ -1542,6 +1573,7 @@ def list_stock_movements():
                 SELECT
                     movement.movement_type,
                     movement.receipt_type,
+                    movement.source_type,
                     movement.source_document_id,
                     movement.source_document_no,
                     movement.product_type,
@@ -1578,6 +1610,7 @@ def list_stock_movements():
                 GROUP BY
                     movement.movement_type,
                     movement.receipt_type,
+                    movement.source_type,
                     movement.source_document_id,
                     movement.source_document_no,
                     movement.product_type,
@@ -1605,6 +1638,7 @@ def list_stock_movements():
             {
                 'movementType': row['movement_type'],
                 'receiptType': row['receipt_type'],
+                'sourceType': row['source_type'],
                 'sourceDocumentId': row['source_document_id'],
                 'documentNo': row['source_document_no'],
                 'productType': row['product_type'],

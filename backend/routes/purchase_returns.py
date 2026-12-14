@@ -46,6 +46,8 @@ def load_return_source(conn, inbound_item_id, supplier_id, store_id):
                  AND {effective_sql('t')}
             JOIN stock_movements m ON m.movement_type = 'in'
                  AND m.source_document_id = d.id AND m.source_item_id = i.id
+                 AND m.source_document_no = d.document_no
+                 AND m.source_type IN ('stock_inbound', 'legacy')
                  AND m.product_type = 'raw-material'
             LEFT JOIN warehouses w ON w.id = COALESCE(i.warehouse_id, d.warehouse_id)
             WHERE i.id = ? AND d.store_id = ? AND i.product_type = 'raw-material'
@@ -402,10 +404,10 @@ def audit_return(return_id):
                 raise FinanceError("当前批次库存不足，不能审核采购退货", 409)
             movement = conn.execute(
                 """INSERT INTO stock_movements (
-                    movement_type,receipt_type,source_document_id,source_document_no,source_item_id,
+                    movement_type,receipt_type,source_type,source_document_id,source_document_no,source_item_id,
                     product_type,product_id,warehouse_id,store_id,bin_code,batch_no,quantity,
                     unit_price,tax_rate,total_amount,created_at
-                ) VALUES ('out','purchase-return',?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ) VALUES ('out','purchase-return','purchase_return',?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (return_id, row["document_no"], line["id"], product_type, source["product_id"],
                  warehouse_id, row["store_id"], bin_code, batch_no, float(qty),
                  float(source["original_unit_price"] or 0), source["tax_rate"],
@@ -493,10 +495,10 @@ def reverse_return(return_id):
             )
             movement = conn.execute(
                 """INSERT INTO stock_movements (
-                    movement_type,receipt_type,source_document_id,source_document_no,source_item_id,
+                    movement_type,receipt_type,source_type,source_document_id,source_document_no,source_item_id,
                     product_type,product_id,warehouse_id,store_id,bin_code,batch_no,quantity,
                     unit_price,tax_rate,total_amount,created_at
-                ) VALUES ('in','purchase-return-reversal',?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ) VALUES ('in','purchase-return-reversal','purchase_return',?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (return_id, row["document_no"], event["source_item_id"], event["product_type"],
                  event["product_id"], event["warehouse_id"], event["store_id"], event["bin_code"],
                  event["batch_no"], event["quantity"], event["unit_price"], event["tax_rate"],

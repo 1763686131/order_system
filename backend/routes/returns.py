@@ -256,10 +256,10 @@ def _post_return_inventory(conn, return_id, return_number, store_id, item_id, it
     conn.execute(
         '''
         INSERT INTO stock_movements (
-            movement_type, receipt_type, source_document_id, source_document_no,
+            movement_type, receipt_type, source_type, source_document_id, source_document_no,
             source_item_id, product_type, product_id, warehouse_id, store_id,
             bin_code, batch_no, quantity, unit_price, tax_rate, total_amount, created_at
-        ) VALUES ('in', ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?)
+        ) VALUES ('in', ?, 'sales_return', ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?)
         ''',
         (
             item['product_type'], int(return_id), return_number, int(item_id),
@@ -290,6 +290,7 @@ def _reverse_return_inventory(conn, return_id, return_number):
         WHERE movement_type = 'in'
           AND source_document_id = ?
           AND source_document_no = ?
+          AND source_type IN ('sales_return', 'legacy')
         ORDER BY id
         ''',
         (int(return_id), return_number),
@@ -343,6 +344,7 @@ def _reverse_return_inventory(conn, return_id, return_number):
         WHERE movement_type = 'in'
           AND source_document_id = ?
           AND source_document_no = ?
+          AND source_type IN ('sales_return', 'legacy')
         ''',
         (int(return_id), return_number),
     )

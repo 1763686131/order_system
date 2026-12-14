@@ -1812,6 +1812,7 @@ def _ensure_stock_inbound_schema(conn):
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 movement_type TEXT NOT NULL,
                 receipt_type TEXT NOT NULL,
+                source_type TEXT NOT NULL DEFAULT 'legacy',
                 source_document_id INTEGER NOT NULL,
                 source_document_no TEXT NOT NULL,
                 source_item_id INTEGER,
@@ -1829,9 +1830,20 @@ def _ensure_stock_inbound_schema(conn):
             )
             """
         )
+        movement_columns = {
+            row['name'] for row in cursor.execute('PRAGMA table_info(stock_movements)')
+        }
+        if 'source_type' not in movement_columns:
+            cursor.execute(
+                "ALTER TABLE stock_movements ADD COLUMN source_type TEXT NOT NULL DEFAULT 'legacy'"
+            )
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_stock_movements_product "
             "ON stock_movements(product_type, product_id, warehouse_id, created_at DESC)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_stock_movements_source "
+            "ON stock_movements(source_type, movement_type, source_document_id)"
         )
         conn.commit()
         _stock_inbound_schema_ready = True

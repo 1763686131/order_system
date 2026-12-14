@@ -33,6 +33,7 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
             CREATE TABLE stock_movements (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 movement_type TEXT NOT NULL, receipt_type TEXT NOT NULL,
+                source_type TEXT NOT NULL DEFAULT 'legacy',
                 source_document_id INTEGER NOT NULL, source_document_no TEXT NOT NULL,
                 source_item_id INTEGER, product_type TEXT NOT NULL,
                 product_id INTEGER NOT NULL, warehouse_id INTEGER NOT NULL,

@@ -156,8 +156,11 @@ def update_inbound_purchasing(conn, row, items, data):
             # Revalue the original movement only; received stock is already posted.
             conn.execute(
                 """UPDATE stock_movements SET unit_price = ?, tax_rate = ?, total_amount = ?
-                   WHERE movement_type = 'in' AND source_document_id = ? AND source_item_id = ?""",
-                (float(pricing["unit_price"] or 0), pricing["tax_rate"], pricing["total_amount"], inbound_id, item_id),
+                   WHERE movement_type = 'in' AND source_document_id = ? AND source_item_id = ?
+                     AND (source_type = 'stock_inbound'
+                          OR (source_type = 'legacy' AND source_document_no = ?))""",
+                (float(pricing["unit_price"] or 0), pricing["tax_rate"], pricing["total_amount"],
+                 inbound_id, item_id, row["document_no"]),
             )
         totals = conn.execute(
             """SELECT COALESCE(SUM(tax_amount), 0) tax, COALESCE(SUM(total_amount), 0) amount
