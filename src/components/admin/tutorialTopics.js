@@ -129,7 +129,7 @@ export const tutorialTopics = [
     routeName: 'admin-purchase-orders',
     permissions: [permissions.PURCHASE.ORDERS, ADMIN_PURCHASE_ORDER_PERMISSIONS.CREATE],
     steps: [
-      action('purchase-order-add', '打开采购申请', '在采购订单页点击「新增采购单」。'),
+      action('purchase-order-add', '新建采购订单', '在采购订单页点击「新增采购订单」。'),
       step('document-store', '选择申请门店', '选择申请门店，并确认申请日期。预计到货日期可一起填写。', purchaseOrderForm),
       step('document-item-warehouse', '选择明细仓库和商品', '先为明细选择仓库和分类，再搜索并选中商品，填写大于 0 的申请数量。', purchaseOrderForm),
       step('document-invoice', '确认发票要求', '保留「需要发票」时，填写含税单价和税点，系统会计算含税金额。无需发票时可取消勾选。', purchaseOrderForm),
@@ -138,16 +138,16 @@ export const tutorialTopics = [
   },
   {
     id: 'purchase-inbound',
-    title: '新建入库单',
-    location: '采购 → 采购入库申请',
+    title: '新建独立入库单',
+    location: '采购 → 采购执行 → 实收入库',
     routeName: 'admin-purchase-inbound',
     permissions: [permissions.PURCHASE.INBOUND],
     steps: [
-      action('purchase-inbound-add', '打开进货单', '在采购入库申请页点击「新增入库单」。'),
+      action('purchase-inbound-add', '打开独立入库单', '在采购执行的「实收入库」页点击「新增独立入库」。采购订单收货请从采购订单详情登记。'),
       step('document-store', '选择门店和仓库', '按实际到货选择门店、仓库和入库日期。页面提供「入库类型」时，按成品或原材料切换。', inboundForm),
       step('document-product', '选择入库物品', '从明细下拉列表选中物品。需要多条时，可用行首的「＋」添加明细。', inboundForm),
       step('document-batch', '填写实收数量和批次号', '逐行填写实收数量和批次号。应收数量和货位编码按实际情况填写。', inboundForm),
-      step('document-save', '保存进货单', '确认本次实际到货的数据后，点击「保存并打印」。独立进货单保存后会登记库存。', inboundForm)
+      step('document-save', '保存独立入库单', '核对本次实际到货和结算方式后保存。库存及应付记录按单据选择的保存、审核和结算方式处理。', inboundForm)
     ]
   },
   {

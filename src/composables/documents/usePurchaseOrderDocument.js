@@ -637,7 +637,11 @@ export function usePurchaseOrderDocument(props) {
       requireSupplierAndPrice, validation.showValidationHint
     )
   }
-  const close = () => router.push({ name: applicationMode.value ? 'admin-purchase-inbound' : 'admin-purchase-orders' })
+  const close = () => router.push(warehouseInboundMode.value
+    ? { name: 'admin-purchase-inbound' }
+    : applicationMode.value
+      ? { name: 'admin-purchase-inbound', query: { view: 'applications' } }
+      : { name: 'admin-purchase-orders' })
   const save = async (status = 'pending') => {
     if (saving.value || readOnly.value || loading.value || loadFailed.value || !validateForm()) return false
     const isAudit = auditMode.value

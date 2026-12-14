@@ -61,6 +61,12 @@
           <button type="button" class="btn close-button" :disabled="ui.saving" title="关闭" aria-label="关闭" @click="requestClose"><X :size="18" :stroke-width="1.6" aria-hidden="true" /></button>
         </div>
       </div>
+      <aside v-if="isPurchase || isPurchaseApplication" class="purchase-flow-callout" role="note">
+        <strong>{{ isPurchaseApplication ? '仓库采购申请' : ui.purchaseOrderId ? '采购订单收货' : '独立入库' }}</strong>
+        <p v-if="isPurchaseApplication">申请只登记采购需求，不会改变库存或生成应付。采购审核通过后会进入采购订单，之后可按批次登记实际收货。</p>
+        <p v-else-if="ui.purchaseOrderId">本批关联采购订单。保存后会登记实收、更新库存及订单履约和应付，不需要再重复审核入库单。</p>
+        <p v-else>此单不关联采购订单。保存时登记库存；如需确认供应商应付，请在入库单详情中补齐采购信息并审核。选择无需结算时不会产生应付。</p>
+      </aside>
       <fieldset :disabled="fieldsDisabled">
         <div v-if="isSale || isPurchase" class="contact-info-bar">
           <template v-if="isSale">
@@ -660,6 +666,9 @@ defineExpose({ ui })
 .business-document-form { color: #17212b; background: #fff; border: 1px solid #e3e8ec; border-radius: 6px; font-size: 13px; }
 form, fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .top-info-bar, .contact-info-bar, .finance-row-full, .finance-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 14px; border-bottom: 1px solid #e3e8ec; }
+.purchase-flow-callout { margin: 12px 14px 0; padding: 10px 13px; background: #f7faff; border: 1px solid #dbe7f4; border-left: 3px solid #6c9bd0; border-radius: 6px; }
+.purchase-flow-callout strong { color: #243b53; font-size: 13px; }
+.purchase-flow-callout p { margin: 4px 0 0; color: #526273; font-size: 12px; line-height: 1.55; }
 .top-info-bar h2 { margin: 0 4px 0 0; font-size: 17px; white-space: nowrap; }
 .header-fields { display: contents; }
 .contact-info-bar { background: #fbfcfc; }
@@ -911,6 +920,7 @@ fieldset:disabled .save-button, fieldset:disabled .btn-icon, fieldset:disabled .
   .document-actions { width: 100%; justify-content: flex-end; }
 }
 @media (max-width: 700px) {
+  .purchase-flow-callout { margin: 10px 10px 0; }
   .top-info-bar, .contact-info-bar, .finance-row-full, .finance-row { gap: 10px; padding: 10px; }
   .top-info-bar h2 { flex-basis: 100%; }
   .info-group { flex: 1 1 240px; }

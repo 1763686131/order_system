@@ -5,7 +5,7 @@
       v-model="exportDialogVisible"
       :scope="isInbound ? 'purchase-inbound' : 'purchase-orders'"
       :columns="exportColumns"
-      :title="`${isInbound ? '采购入库单' : '采购订单'}导出字段设置`"
+      :title="`${isApplicationQueue ? '采购申请' : isInbound ? '采购入库单' : '采购订单'}导出字段设置`"
       @export="exportConfiguredRecords"
     />
     <template v-if="isReturn">
@@ -264,6 +264,58 @@
       </div>
     </Transition>
 
+    <nav v-if="isInbound" class="purchase-flow-switch" role="tablist" aria-label="采购执行类型">
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="!isApplicationQueue"
+        :class="{ active: !isApplicationQueue }"
+        @click="setInboundView('receipts')"
+      >
+        实收入库 <span>{{ inboundRecords.length }}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="isApplicationQueue"
+        :class="{ active: isApplicationQueue }"
+        @click="setInboundView('applications')"
+      >
+        采购申请 <span>{{ applicationRecords.length }}</span>
+      </button>
+    </nav>
+
+    <section v-if="isInbound" class="purchase-flow-note" :class="{ 'is-application-queue': isApplicationQueue }">
+      <div>
+        <strong>{{ isApplicationQueue ? '采购申请处理' : '实收入库记录' }}</strong>
+        <p v-if="isApplicationQueue">这里仅保留仓库提交的草稿和待审核申请。审核通过后进入“采购订单”，从订单详情登记关联收货；实际收货单在“实收入库”中查看。</p>
+        <p v-else>这里仅显示实收入库单。采购订单收货请从订单详情登记；无订单到货可新增独立入库。已入库但待确认采购信息的单据，可从详情补齐供应商和价格后审核。</p>
+      </div>
+      <button
+        v-if="canViewPurchaseOrders && !isApplicationQueue"
+        class="button button-secondary"
+        type="button"
+        @click="router.push({ name: 'admin-purchase-orders' })"
+      >
+        查看采购订单
+      </button>
+    </section>
+
+    <section v-else class="purchase-flow-note purchase-orders-note">
+      <div>
+        <strong>采购计划与订单</strong>
+        <p>采购订单审核通过后，从订单详情登记实际收货；关联收货保存后会更新库存及应付，不需重复审核入库单。仓库提交的采购申请在“采购执行 → 采购申请”中处理。</p>
+      </div>
+      <button
+        v-if="canManageInbound"
+        class="button button-secondary"
+        type="button"
+        @click="router.push({ name: 'admin-purchase-inbound', query: { view: 'applications' } })"
+      >
+        处理采购申请
+      </button>
+    </section>
+
     <section class="search-panel">
       <div class="search-grid">
         <label class="search-field keyword-field">
@@ -283,7 +335,7 @@
         </label>
 
         <div class="search-field date-field">
-          <span class="field-label">{{ isInbound ? '入库日期' : '申请日期' }}</span>
+          <span class="field-label">{{ isApplicationQueue ? '申请日期' : isInbound ? '入库日期' : '申请日期' }}</span>
           <div class="date-range">
             <input
               v-model="filters.startDate"
@@ -350,7 +402,7 @@
         <div class="toolbar-filters">
           <div class="toolbar-heading">
             <div class="page-kicker">{{ isInbound ? '采购执行' : '采购管理' }}</div>
-            <h1>{{ isInbound ? '采购入库申请' : '采购订单' }}</h1>
+            <h1>{{ isInbound ? (isApplicationQueue ? '采购申请' : '采购入库单') : '采购订单' }}</h1>
           </div>
 
           <div class="status-filter-slider" role="tablist" aria-label="采购状态筛选">
@@ -391,20 +443,18 @@
             </svg>
             导出 Excel
           </button>
-          <button v-if="isInbound" class="button button-ghost" type="button" @click="router.push({ name: 'admin-purchase-inbound-application-create' })">
-            <Plus :size="16" aria-hidden="true" />申请采购
-          </button>
           <button
+            v-if="!isApplicationQueue || canManageInbound"
             class="button button-primary"
             type="button"
-            :data-tutorial-target="isInbound ? 'purchase-inbound-add' : 'purchase-order-add'"
+            :data-tutorial-target="isInbound && !isApplicationQueue ? 'purchase-inbound-add' : !isInbound ? 'purchase-order-add' : undefined"
             @click="createRecord"
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 5v14"></path>
               <path d="M5 12h14"></path>
             </svg>
-            {{ isInbound ? '新增入库单' : '新增采购单' }}
+            {{ isInbound ? (isApplicationQueue ? '新增采购申请' : '新增独立入库') : '新增采购订单' }}
           </button>
           <button
             v-if="isInbound && canDelete"
@@ -431,7 +481,7 @@
             <col style="width: 170px">
             <col style="width: 110px">
             <col style="width: 110px">
-            <col style="width: 90px">
+            <col v-if="isApplicationQueue" style="width: 90px">
             <col style="width: 115px">
             <col>
             <col style="width: 76px">
@@ -465,22 +515,22 @@
                   @change="togglePageSelection"
                 />
               </th>
-              <th data-column-key="document-no">{{ isInbound ? '入库单号' : '采购单号' }}</th>
+              <th data-column-key="document-no">{{ isApplicationQueue ? '申请单号' : isInbound ? '入库单号' : '采购单号' }}</th>
               <th class="document-type-column">单据类型</th>
-              <th data-column-key="document-date">{{ isInbound ? '入库日期' : '申请日期' }}</th>
+              <th data-column-key="document-date">{{ isApplicationQueue ? '申请日期' : isInbound ? '入库日期' : '申请日期' }}</th>
               <th v-if="isInbound">仓库</th>
               <th v-else>门店</th>
               <th>供应商</th>
-              <th data-column-key="products">{{ isInbound ? '商品物品名称' : '物料摘要' }}</th>
-              <th data-column-key="purchase-quantity">{{ isInbound ? '采购数量' : '计划采购数量' }}</th>
-              <th v-if="isInbound">入库数量</th>
-              <th v-if="isInbound">进度</th>
+              <th data-column-key="products">物料摘要</th>
+              <th data-column-key="purchase-quantity">{{ isApplicationQueue ? '计划采购数量' : isInbound ? '应收数量' : '计划采购数量' }}</th>
+              <th v-if="isInbound">{{ isApplicationQueue ? '已收数量' : '实收数量' }}</th>
+              <th v-if="isApplicationQueue">收货进度</th>
               <th v-if="!isInbound">应付金额</th>
               <template v-if="!isInbound">
                 <th class="finance-column amount-cell">付款金额</th>
                 <th class="finance-column payment-status-cell">付款状态</th>
               </template>
-              <th data-column-key="status">{{ isInbound ? '入库状态' : '履约状态' }}</th>
+              <th data-column-key="status">{{ isApplicationQueue ? '申请状态' : isInbound ? '入库状态' : '履约状态' }}</th>
               <th v-if="!isInbound" class="finance-column">开票状态</th>
               <th>备注</th>
               <th class="action-column" data-column-fixed="end" data-resizable="false">操作</th>
@@ -550,7 +600,7 @@
                   <strong>{{ inboundQuantityLabel(record, 'receivedQuantity') }}</strong>
                 </div>
               </td>
-              <td v-if="isInbound" class="progress-column">
+              <td v-if="isApplicationQueue" class="progress-column">
                 <div class="progress-cell">
                   <template v-if="record.purchaseOrderId">
                     <span class="progress-track"><i :style="{ width: `${recordProgress(record)}%` }"></i></span>
@@ -623,8 +673,8 @@
                       <path d="M8 8h8M8 12h8M8 16h5"></path>
                     </svg>
                   </div>
-                  <strong>暂无{{ isInbound ? '采购入库' : '采购订单' }}记录</strong>
-                  <span>调整筛选条件，或创建一条新的{{ isInbound ? '入库单' : '采购单' }}</span>
+                  <strong>暂无{{ isApplicationQueue ? '采购申请' : isInbound ? '入库单' : '采购订单' }}记录</strong>
+                  <span>调整筛选条件，或创建一条新的{{ isApplicationQueue ? '采购申请' : isInbound ? '独立入库单' : '采购订单' }}</span>
                 </div>
               </td>
             </tr>
@@ -673,7 +723,7 @@
           <Pencil :size="15" aria-hidden="true" />修改单据
         </button>
         <button v-if="canAuditRecord(actionMenuRecord)" type="button" role="menuitem" @click="runActionMenuAction('audit')">
-          <Check :size="15" aria-hidden="true" />补齐采购信息并审核
+          <Check :size="15" aria-hidden="true" />{{ actionMenuRecord.sourceType === 'inbound-application' ? '审核采购申请' : '补齐采购信息并审核' }}
         </button>
         <button v-if="canCreateInbound(actionMenuRecord)" type="button" role="menuitem" @click="runActionMenuAction('create-inbound')">
           <Plus :size="15" aria-hidden="true" />入库
@@ -706,7 +756,7 @@
                   </svg>
                 </span>
                 <div>
-                  <span v-if="isInbound" class="modal-kicker">PURCHASE INBOUND</span>
+                  <span v-if="isInbound" class="modal-kicker">{{ isApplicationQueue ? 'PURCHASE REQUEST' : 'PURCHASE INBOUND' }}</span>
                   <div class="detail-title-line">
                     <h2>{{ documentTypeFor(selectedRecord).label }}详情</h2>
                     <span v-if="!isInbound" class="status-tag" :class="`status-${getStatusClass(selectedRecord.status)}`">
@@ -943,7 +993,7 @@
                         <td>{{ getInboundTypeLabel(item?.productType || batch.type) }}</td>
                         <td class="batch-quantity">{{ formatNumber(item?.receivedQty ?? item?.quantity ?? batch.receivedQuantity ?? 0) }}</td>
                         <td v-if="itemIndex === 0" :rowspan="batch.items?.length || 1">{{ batch.warehouseName || '—' }}</td>
-                        <td v-if="itemIndex === 0" :rowspan="batch.items?.length || 1">{{ getStatusLabel(batch.status) }}</td>
+                        <td v-if="itemIndex === 0" :rowspan="batch.items?.length || 1">{{ getBatchStatusLabel(batch.status) }}</td>
                         <td v-if="itemIndex === 0" :rowspan="batch.items?.length || 1">
                           <button class="document-link" type="button" @click="viewBatch(batch)">查看</button>
                         </td>
@@ -966,10 +1016,10 @@
               </button>
               <div class="footer-actions">
                 <button v-if="canAuditRecord(selectedRecord)" class="button button-primary" type="button" @click="auditRecord(selectedRecord)">
-                  补充采购信息并审核
+                  {{ selectedRecord.sourceType === 'inbound-application' ? '审核采购申请' : '补充采购信息并审核' }}
                 </button>
                 <button v-if="!isInbound && ['approved', 'partial'].includes(selectedRecord.status)" class="button button-secondary" type="button" @click="router.push({ name: 'admin-purchase-inbound-create', query: { purchaseOrderId: selectedRecord.id } })">
-                  创建采购入库单
+                  登记本次收货
                 </button>
                 <button v-if="isInbound" class="button button-secondary" type="button" @click="printRecord(selectedRecord)">
                   <Printer :size="16" aria-hidden="true" />打印单据
@@ -1028,6 +1078,7 @@ import CustomModal from '@/components/CustomModal.vue'
 import PurchaseInvoicePanel from '@/components/admin/purchase/PurchaseInvoicePanel.vue'
 import { useUserStore } from '@/stores/user'
 import { ADMIN_PURCHASE_ORDER_PERMISSIONS } from '@/utils/accessControl'
+import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
 import { canEditReceivedPurchaseInbound, purchaseReturnStatusLabels } from '@/composables/documents/documentModels'
 import { invoiceLabels, operationKey, paymentLabels, fulfillmentLabel } from '@/utils/supplierFinance'
 
@@ -1044,14 +1095,17 @@ const route = useRoute()
 const userStore = useUserStore()
 const isInbound = computed(() => props.mode === 'inbound')
 const isReturn = computed(() => props.mode === 'returns')
+const isApplicationQueue = computed(() => isInbound.value && route.query.view === 'applications')
+const canManageInbound = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.PURCHASE.INBOUND))
+const canViewPurchaseOrders = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.PURCHASE.ORDERS))
 const exportDialogVisible = ref(false)
 const exportColumns = computed(() => isInbound.value ? [
-  { key: 'documentNo', label: '入库单号' },
+  { key: 'documentNo', label: isApplicationQueue.value ? '申请单号' : '入库单号' },
   { key: 'type', label: '单据类型' },
-  { key: 'date', label: '日期' },
+  { key: 'date', label: isApplicationQueue.value ? '申请日期' : '入库日期' },
   { key: 'supplier', label: '供应商' },
-  { key: 'purchaseQuantity', label: '采购数量' },
-  { key: 'inboundQuantity', label: '入库数量' },
+  { key: 'purchaseQuantity', label: isApplicationQueue.value ? '计划采购数量' : '应收数量' },
+  { key: 'inboundQuantity', label: isApplicationQueue.value ? '已收数量' : '实收数量' },
   { key: 'amount', label: '金额' },
   { key: 'status', label: '状态' }
 ] : [
@@ -1068,7 +1122,8 @@ const exportColumns = computed(() => isInbound.value ? [
 ])
 const documentTypes = {
   application: { key: 'application', label: '采购申请单', icon: ClipboardList },
-  inbound: { key: 'inbound', label: '直接入库单', icon: PackageCheck },
+  inbound: { key: 'inbound', label: '独立入库单', icon: PackageCheck },
+  orderInbound: { key: 'order', label: '采购订单收货', icon: PackageCheck },
   order: { key: 'order', label: '采购订单', icon: ShoppingCart },
   return: { key: 'return', label: '采购退货单', icon: PackageX }
 }
@@ -1277,6 +1332,7 @@ const cloneRecords = records => records.map(record => ({
 
 const orderRecords = ref(cloneRecords(mockOrders))
 const inboundRecords = ref(cloneRecords(mockInbounds))
+const applicationRecords = ref([])
 const emptyFilters = () => ({ keyword: '', status: 'all', startDate: '', endDate: '', invoiceStatus: '', paymentStatus: '' })
 const filters = ref(emptyFilters())
 const returnOptions = ref({ stores: [], suppliers: [] })
@@ -1341,7 +1397,7 @@ const returnActionMessage = computed(() => ({
   delete: '确定删除该采购退货草稿？'
 }[returnPendingAction.value?.action] || ''))
 const loading = ref(true)
-const recordTableColumnCount = computed(() => isReturn.value ? 11 : isInbound.value ? 13 : 15)
+const recordTableColumnCount = computed(() => isReturn.value ? 11 : isInbound.value ? isApplicationQueue.value ? 13 : 12 : 15)
 const currentPage = ref(1)
 const pageSize = 30
 const selectedIds = ref(new Set())
@@ -1380,24 +1436,31 @@ const deleting = ref(false)
 const orderReverseAuditTarget = ref(null)
 const deleteConfirmOpen = ref(false)
 const deleteTargets = ref([])
-const deleteConfirmMessage = computed(() =>
-  `确定批量删除选中的 ${deleteTargets.value.length} 条草稿或待采购审核记录吗？已入库记录会同步回退库存。`)
+const deleteConfirmMessage = computed(() => isApplicationQueue.value
+  ? `确定删除选中的 ${deleteTargets.value.length} 条采购申请草稿或待审核申请吗？`
+  : `确定删除选中的 ${deleteTargets.value.length} 条入库草稿或待补采购信息单据吗？`)
 
-const sourceRecords = computed(() => (isInbound.value ? inboundRecords.value : orderRecords.value))
+const sourceRecords = computed(() => (isInbound.value
+  ? isApplicationQueue.value ? applicationRecords.value : inboundRecords.value
+  : orderRecords.value))
 
 const statusTabs = computed(() => {
   const statuses = isInbound.value
-    ? [
-        { key: 'all', label: '全部' },
-        { key: 'pending_review', label: '待审核' },
-        { key: 'received_pending_review', label: '已入库未审核' },
-        { key: 'pending', label: '待入库' },
-        { key: 'draft', label: '草稿' },
-        { key: 'partial', label: '部分入库' },
-        { key: 'reviewed', label: '已审核' },
-        { key: 'posted', label: '已入库' },
-        { key: 'cancelled', label: '已作废' }
-      ]
+    ? isApplicationQueue.value
+      ? [
+          { key: 'all', label: '全部' },
+          { key: 'pending_review', label: '待审核' },
+          { key: 'draft', label: '草稿' }
+        ]
+      : [
+          { key: 'all', label: '全部' },
+          { key: 'pending_review', label: '待审核' },
+          { key: 'received_pending_review', label: '已入库待补采购信息' },
+          { key: 'draft', label: '草稿' },
+          { key: 'reviewed', label: '已审核' },
+          { key: 'posted', label: '已入库' },
+          { key: 'cancelled', label: '已作废' }
+        ]
     : [
         { key: 'all', label: '全部' },
         { key: 'draft', label: '草稿' },
@@ -1471,6 +1534,17 @@ watch(
 )
 
 watch(
+  () => route.query.view,
+  () => {
+    if (!isInbound.value) return
+    filters.value = emptyFilters()
+    currentPage.value = 1
+    selectedIds.value = new Set()
+    closeDetail()
+  }
+)
+
+watch(
   () => Object.values(filters.value),
   () => {
     currentPage.value = 1
@@ -1498,10 +1572,9 @@ function getRecordNo(record) {
 
 function documentTypeFor(record) {
   if (isReturn.value) return documentTypes.return
-  if (record.sourceType === 'inbound-application'
-    || (isInbound.value && record.purchaseOrderId && !record.sourceType)) return documentTypes.application
-  if (record.sourceType === 'warehouse-inbound'
-    || (isInbound.value && !record.purchaseOrderId)) return documentTypes.inbound
+  if (record.sourceType === 'inbound-application') return documentTypes.application
+  if (isInbound.value) return record.purchaseOrderId ? documentTypes.orderInbound : documentTypes.inbound
+  if (record.sourceType === 'warehouse-inbound') return documentTypes.inbound
   return documentTypes.order
 }
 
@@ -1579,6 +1652,16 @@ function recordProgress(record) {
 function getStatusLabel(status) {
   const tab = statusTabs.value.find(item => item.key === status)
   return tab?.label || status
+}
+
+function getBatchStatusLabel(status) {
+  return ({
+    draft: '草稿',
+    pending_review: '待审核',
+    reviewed: '已审核',
+    posted: '已入库',
+    cancelled: '已作废'
+  })[status] || status
 }
 
 function getStatusClass(status) {
@@ -1679,7 +1762,15 @@ function canCreateInbound(record) {
 }
 
 function canAuditRecord(record) {
-  return !isInbound.value && record.status === 'pending' && canAudit.value
+  if (isApplicationQueue.value) {
+    return record.sourceType === 'inbound-application'
+      && record.procurementStatus === 'pending'
+      && canAudit.value
+  }
+  if (isInbound.value) {
+    return record.status === 'received_pending_review' && canAudit.value
+  }
+  return props.mode === 'orders' && record.status === 'pending' && canAudit.value
 }
 
 function hasRowMenuActions(record) {
@@ -1820,6 +1911,18 @@ function setStatusFilter(status) {
   currentPage.value = 1
 }
 
+function setInboundView(view) {
+  if (!isInbound.value) return
+  const query = { ...route.query }
+  if (view === 'applications') query.view = 'applications'
+  else delete query.view
+  filters.value = emptyFilters()
+  currentPage.value = 1
+  selectedIds.value = new Set()
+  closeDetail()
+  router.replace({ name: 'admin-purchase-inbound', query })
+}
+
 function canSelectForDeletion(record) {
   if (!isInbound.value || !canDelete.value || !record || record.procurementAuditedAt) return false
   if (record.purchaseOrderId && ['approved', 'partial', 'completed'].includes(record.procurementStatus)) return false
@@ -1859,7 +1962,7 @@ function clearSelection() {
 
 function confirmDeleteSelected() {
   if (!canDelete.value || deleting.value || loading.value) return
-  deleteTargets.value = inboundRecords.value.filter(record =>
+  deleteTargets.value = sourceRecords.value.filter(record =>
     selectedIds.value.has(record.id) && canSelectForDeletion(record)
   )
   if (deleteTargets.value.length) deleteConfirmOpen.value = true
@@ -1889,7 +1992,7 @@ async function deleteSelected() {
     clearSelection()
     closeDetail()
     await refreshData(false)
-    showNotice('所选采购入库记录已删除')
+    showNotice(isApplicationQueue.value ? '所选采购申请已删除' : '所选入库单已删除')
   } catch (error) {
     showNotice(error?.response?.data?.message || error.message || '删除失败')
   } finally {
@@ -1977,6 +2080,10 @@ async function createRecord() {
     router.push({ name: 'admin-purchase-order-create' })
     return
   }
+  if (isApplicationQueue.value) {
+    router.push({ name: 'admin-purchase-inbound-application-create' })
+    return
+  }
   router.push({ name: 'admin-purchase-inbound-create' })
 }
 
@@ -2003,16 +2110,22 @@ function editRecord(record) {
 
 function auditRecord(record) {
   if (!canAuditRecord(record)) return
+  const warehouseInbound = record.sourceType === 'warehouse-inbound'
+    || (isInbound.value && record.status === 'received_pending_review')
   closeDetail()
   router.push({
     name: 'admin-purchase-order-audit',
-    params: { id: record.sourceType === 'warehouse-inbound' ? record.inboundId : record.id },
-    query: record.sourceType === 'warehouse-inbound' ? { sourceType: 'warehouse-inbound' } : {}
+    params: { id: warehouseInbound ? record.inboundId || record.id : record.purchaseOrderId || record.id },
+    query: warehouseInbound ? { sourceType: 'warehouse-inbound' } : {}
   })
 }
 
 function printRecord(record) {
   if (!isInbound.value) return
+  if (isApplicationQueue.value && record.purchaseOrderId) {
+    router.push({ name: 'admin-purchase-inbound-application-view', params: { id: record.purchaseOrderId }, query: { print: '1' } })
+    return
+  }
   if (record.inboundId) {
     router.push({ name: 'admin-purchase-inbound-view', params: { id: record.inboundId }, query: { print: '1' } })
   } else if (record.purchaseOrderId) {
@@ -2057,7 +2170,7 @@ function exportConfiguredRecords(settings) {
     columns.map(column => column.label),
     ...filteredRecords.value.map(record => columns.map(column => valueFor[column.key](record)))
   ]
-  const filename = isInbound.value ? '采购入库单' : '采购订单'
+  const filename = isApplicationQueue.value ? '采购申请' : isInbound.value ? '采购入库单' : '采购订单'
   exportToExcel({
     filename,
     sheetName: filename,
@@ -2219,25 +2332,22 @@ async function refreshData(showMessage = true) {
         request({ url: '/purchase-orders', method: 'GET', params: { excludeWarehouseInbound: 1 } })
       ])
       const actualRecords = (Array.isArray(inboundData) ? inboundData : []).map(normalizeInbound)
-      const batchesByOrder = new Map()
-      actualRecords.filter(record => record.purchaseOrderId).forEach(record => {
-        const key = String(record.purchaseOrderId)
-        if (!batchesByOrder.has(key)) batchesByOrder.set(key, [])
-        batchesByOrder.get(key).push(record)
-      })
-      const purchaseRecords = (Array.isArray(orderData) ? orderData : [])
-        .filter(order => !order.inboundDeletedAt && (
-          ['approved', 'partial', 'completed'].includes(order.status) ||
-          (order.sourceType === 'inbound-application' && ['draft', 'pending'].includes(order.status)) ||
-          batchesByOrder.has(String(order.orderId || order.id))
-        ))
-        .map(order => normalizePurchaseInbound(order, batchesByOrder.get(String(order.orderId || order.id)) || []))
+      applicationRecords.value = (Array.isArray(orderData) ? orderData : [])
+        .filter(order => order.sourceType === 'inbound-application'
+          && !order.inboundDeletedAt
+          && ['draft', 'pending'].includes(order.status))
+        .map(order => normalizePurchaseInbound(order, []))
         .filter(record => record.items.length)
-      inboundRecords.value = [...purchaseRecords, ...actualRecords.filter(record => !record.purchaseOrderId)]
+      inboundRecords.value = actualRecords
     } else {
-      const data = await request({ url: '/purchase-orders', method: 'GET' })
+      const data = await request({
+        url: '/purchase-orders',
+        method: 'GET',
+        params: { excludeWarehouseInbound: 1 }
+      })
       orderRecords.value = (Array.isArray(data) ? data : [])
-        .filter(order => !(order.sourceType === 'inbound-application' && order.status === 'draft'))
+        .filter(order => order.sourceType !== 'inbound-application'
+          || !['draft', 'pending'].includes(order.status))
         .map(normalizeOrder)
     }
     const availableIds = new Set(sourceRecords.value
@@ -3495,6 +3605,80 @@ onBeforeUnmount(() => {
   margin-top: 14px;
   overflow: hidden;
   background: var(--panel-bg);
+}
+
+.purchase-flow-switch {
+  display: flex;
+  width: fit-content;
+  gap: 4px;
+  margin: 0 0 10px;
+  padding: 4px;
+  background: #f1f5f9;
+  border-radius: 9px;
+}
+
+.purchase-flow-switch button {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.purchase-flow-switch button.active {
+  color: var(--accent-dark);
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+.purchase-flow-switch button span {
+  min-width: 20px;
+  padding: 1px 6px;
+  color: inherit;
+  background: rgba(15, 23, 42, 0.07);
+  border-radius: 999px;
+  font-size: 11px;
+  text-align: center;
+}
+
+.purchase-flow-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+  padding: 13px 16px;
+  background: #f7faff;
+  border: 1px solid #dbe7f4;
+  border-left: 3px solid #6c9bd0;
+  border-radius: 8px;
+}
+
+.purchase-flow-note strong {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.purchase-flow-note p {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.purchase-flow-note .button {
+  flex: 0 0 auto;
+}
+
+.purchase-orders-note {
+  margin-top: 0;
 }
 
 .records-toolbar {
@@ -4944,6 +5128,11 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 
+.purchase-list-page .purchase-flow-note .button {
+  padding-right: 12px;
+  padding-left: 12px;
+}
+
 .purchase-list-page .toolbar-filters,
 .purchase-list-page .toolbar-actions {
   gap: 6px;
@@ -5054,6 +5243,26 @@ onBeforeUnmount(() => {
 @media (max-width: 780px) {
   .purchase-list-page {
     padding: 12px 12px 20px;
+  }
+
+  .purchase-flow-switch {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .purchase-flow-switch button {
+    flex: 0 0 auto;
+  }
+
+  .purchase-flow-note {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .purchase-flow-note .button {
+    width: 100%;
   }
 
   .search-grid {
