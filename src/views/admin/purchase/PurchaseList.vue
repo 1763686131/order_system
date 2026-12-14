@@ -8,112 +8,192 @@
       :title="`${isApplicationQueue ? '采购申请' : isInbound ? '采购入库单' : '采购订单'}导出字段设置`"
       @export="exportConfiguredRecords"
     />
-    <template v-if="isReturn">
-      <section class="search-panel">
-        <div class="search-grid return-search-grid">
-          <label class="search-field keyword-field">
-            <span class="field-label">单号 / 供应商</span>
-            <span class="input-with-icon">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="11" cy="11" r="6.5"></circle>
-                <path d="m16 16 4.5 4.5"></path>
-              </svg>
-              <input v-model.trim="returnFilters.keyword" type="search" placeholder="单号、供应商、门店" @keyup.enter="applyReturnFilters" />
-            </span>
-          </label>
-          <label class="search-field">
-            <span class="field-label">门店</span>
-            <select v-model="returnFilters.storeId" @change="onReturnStoreChange">
-              <option value="">全部授权门店</option>
-              <option v-for="store in returnOptions.stores" :key="store.id" :value="String(store.id)">{{ store.name }}</option>
-            </select>
-          </label>
-          <label class="search-field">
-            <span class="field-label">供应商</span>
-            <select v-model="returnFilters.supplierId">
-              <option value="">全部供应商</option>
-              <option v-for="supplier in returnSuppliersForFilter" :key="supplier.id" :value="String(supplier.id)">{{ supplier.supplierName }}</option>
-            </select>
-          </label>
-          <div class="search-field date-field">
-            <span class="field-label">业务日期</span>
-            <div class="date-range">
-              <input v-model="returnFilters.startDate" type="date" :max="returnFilters.endDate || undefined" aria-label="开始日期" />
-              <span aria-hidden="true">至</span>
-              <input v-model="returnFilters.endDate" type="date" :min="returnFilters.startDate || undefined" aria-label="结束日期" />
-            </div>
-          </div>
-          <label class="search-field">
-            <span class="field-label">状态</span>
-            <select v-model="returnFilters.status">
-              <option value="all">全部状态</option>
-              <option v-for="option in returnStatusOptions" :key="option.key" :value="option.key">{{ option.label }}</option>
-            </select>
-          </label>
-          <div class="search-actions">
-            <button class="button button-primary" type="button" @click="applyReturnFilters">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="11" cy="11" r="6.5"></circle>
-                <path d="m16 16 4.5 4.5"></path>
-              </svg>
-              查询
-            </button>
-            <button class="button button-ghost" type="button" @click="resetReturnFilters">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 4v6h6"></path>
-                <path d="M5.3 15a8 8 0 1 0 .4-8.3L4 10"></path>
-              </svg>
-              重置
-            </button>
-          </div>
+    <Transition name="notice">
+      <div v-if="notice" class="page-notice" role="status">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path d="m8 12 2.7 2.7L16.5 9"></path>
+        </svg>
+        <span>{{ notice }}</span>
+        <button type="button" title="关闭提示" @click="notice = ''">×</button>
+      </div>
+    </Transition>
+
+    <header class="purchase-page-toolbar">
+      <div class="purchase-toolbar-identity">
+        <nav v-if="isInbound" class="purchase-flow-switch" aria-label="采购执行类型">
+          <button
+            type="button"
+            :aria-pressed="!isApplicationQueue"
+            :class="{ active: !isApplicationQueue }"
+            @click="setInboundView('receipts')"
+          >
+            实收入库 <span>{{ inboundCount }}</span>
+          </button>
+          <button
+            type="button"
+            :aria-pressed="isApplicationQueue"
+            :class="{ active: isApplicationQueue }"
+            @click="setInboundView('applications')"
+          >
+            采购申请 <span>{{ applicationCount }}</span>
+          </button>
+        </nav>
+        <div v-else class="purchase-page-heading">
+          <span>采购管理</span>
+          <h1>{{ isReturn ? '采购退货' : '采购订单' }}</h1>
         </div>
-      </section>
+        <button
+          v-if="!isReturn"
+          class="flow-help-button"
+          type="button"
+          :aria-expanded="flowHelpOpen"
+          aria-label="采购流程说明"
+          title="采购流程说明"
+          @click="flowHelpOpen = !flowHelpOpen"
+        >
+          <CircleHelp :size="14" aria-hidden="true" />
+        </button>
+      </div>
 
+      <div class="purchase-page-actions">
+        <button
+          v-if="isInbound && canViewPurchaseOrders"
+          class="button button-secondary"
+          type="button"
+          @click="router.push({ name: 'admin-purchase-orders' })"
+        >
+          查看采购订单
+        </button>
+        <button
+          v-if="!isInbound && !isReturn && canManageInbound"
+          class="button button-secondary"
+          type="button"
+          @click="router.push({ name: 'admin-purchase-inbound', query: { view: 'applications' } })"
+        >
+          处理采购申请
+        </button>
+      </div>
+      <div v-if="flowHelpOpen && !isReturn" class="purchase-flow-note" role="note">
+        <strong>{{ isInbound ? (isApplicationQueue ? '采购申请处理' : '实收入库记录') : '采购计划与订单' }}</strong>
+        <p v-if="isInbound && isApplicationQueue">这里只保留仓库提交的草稿和待审核申请。审核通过后进入“采购订单”，从订单详情登记关联收货；实际收货单在“实收入库”中查看。</p>
+        <p v-else-if="isInbound">这里仅显示实收入库单。采购订单收货请从订单详情登记；无订单到货可新增独立入库。已入库但待确认采购信息的单据，可从详情补齐供应商和价格后审核。</p>
+        <p v-else>采购订单审核通过后，从订单详情登记实际收货；关联收货保存后会更新库存及应付，不需重复审核入库单。仓库提交的采购申请可从右上角进入处理。</p>
+      </div>
+    </header>
+
+    <section class="purchase-filters-panel" aria-label="采购列表筛选">
+      <div class="purchase-search-row">
+        <nav class="store-filter-switch" aria-label="按门店筛选">
+          <button
+            v-for="store in storeTabs"
+            :key="store.id"
+            type="button"
+            :class="{ active: filters.storeId === store.id }"
+            :aria-pressed="filters.storeId === store.id"
+            @click="setStoreFilter(store.id)"
+          >
+            {{ store.name }}
+          </button>
+        </nav>
+        <label class="compact-keyword">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="m16 16 4.5 4.5"></path></svg>
+          <input v-model.trim="filters.keyword" type="search" aria-label="搜索采购单号、供应商或物料" placeholder="搜索单号、供应商、物料" />
+        </label>
+        <div class="compact-date-range" role="group" :aria-label="isReturn ? '业务日期范围' : isInbound && !isApplicationQueue ? '入库日期范围' : '申请日期范围'">
+          <input v-model="filters.startDate" type="date" :max="filters.endDate || undefined" aria-label="开始日期" />
+          <span aria-hidden="true">至</span>
+          <input v-model="filters.endDate" type="date" :min="filters.startDate || undefined" aria-label="结束日期" />
+        </div>
+        <button class="reset-filters-button" type="button" :disabled="!hasActiveFilters" @click="resetFilters">重置</button>
+        <button v-if="!isInbound" class="more-filters-button" type="button" :aria-expanded="advancedFiltersOpen" @click="advancedFiltersOpen = !advancedFiltersOpen">
+          更多筛选 <span v-if="advancedFilterCount" class="count-badge">{{ advancedFilterCount }}</span>
+          <ChevronDown :size="14" :class="{ 'is-expanded': advancedFiltersOpen }" aria-hidden="true" />
+        </button>
+        <div class="purchase-filter-actions">
+          <button
+            v-if="isInbound && canDelete && (selectedIds.size || deleting)"
+            class="button button-danger"
+            type="button"
+            :disabled="loading || deleting"
+            @click="confirmDeleteSelected"
+          >
+            <Trash2 :size="15" aria-hidden="true" />{{ deleting ? '删除中...' : '批量删除' }}
+          </button>
+          <template v-if="!isReturn">
+            <button class="button button-export" type="button" @click="exportRecords">
+              <Download :size="14" aria-hidden="true" />导出 Excel
+            </button>
+            <button
+              v-if="!isApplicationQueue || canManageInbound"
+              class="button button-primary"
+              type="button"
+              :data-tutorial-target="isInbound && !isApplicationQueue ? 'purchase-inbound-add' : !isInbound ? 'purchase-order-add' : undefined"
+              @click="createRecord"
+            >
+              <Plus :size="15" aria-hidden="true" />
+              {{ isInbound ? (isApplicationQueue ? '新增采购申请' : '新增独立入库') : '新增采购订单' }}
+            </button>
+          </template>
+          <button v-else-if="canReturn('create')" class="button button-primary" type="button" @click="createReturn">
+            <Plus :size="15" aria-hidden="true" />新增采购退货
+          </button>
+        </div>
+      </div>
+
+      <div class="purchase-status-row">
+        <nav class="purchase-status-tabs" aria-label="按单据状态筛选">
+          <button
+            v-for="tab in statusTabs"
+            :key="tab.key"
+            :class="['slider-tab', { active: filters.status === tab.key }]"
+            type="button"
+            :aria-pressed="filters.status === tab.key"
+            @click="setStatusFilter(tab.key)"
+          >
+            {{ tab.shortLabel || tab.label }} <span class="count-badge">{{ tab.count }}</span>
+          </button>
+        </nav>
+        <div class="purchase-search-result">
+          <span v-if="isInbound && selectedIds.size" class="selection-count">已选中 <strong>{{ selectedIds.size }}</strong> 项</span>
+          <span aria-live="polite">共 {{ filteredRecords.length }} 条记录</span>
+          <button class="icon-button refresh-button" type="button" title="刷新列表" aria-label="刷新列表" :disabled="loading" @click="refreshData()">
+            <RefreshCw :size="14" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <div v-if="advancedFiltersOpen && !isInbound" class="purchase-advanced-filters">
+        <label v-if="isReturn" class="advanced-filter-field">
+          <span>供应商</span>
+          <select v-model="filters.supplierId">
+            <option value="">全部供应商</option>
+            <option v-for="supplier in returnSuppliersForFilter" :key="supplier.id" :value="String(supplier.id)">{{ supplier.supplierName }}</option>
+          </select>
+        </label>
+        <template v-else>
+          <label class="advanced-filter-field">
+            <span>开票状态</span>
+            <select v-model="filters.invoiceStatus">
+              <option value="">全部</option>
+              <option v-for="(label, key) in invoiceLabels" :key="key" :value="key">{{ label }}</option>
+            </select>
+          </label>
+          <label class="advanced-filter-field">
+            <span>付款状态</span>
+            <select v-model="filters.paymentStatus">
+              <option value="">全部</option>
+              <option v-for="(label, key) in paymentFilterLabels" :key="key" :value="key">{{ label }}</option>
+            </select>
+          </label>
+        </template>
+      </div>
+    </section>
+
+    <template v-if="isReturn">
       <section class="records-panel">
-        <header class="records-toolbar">
-          <div class="toolbar-filters">
-            <div class="toolbar-heading">
-              <div class="page-kicker">采购执行</div>
-              <h1>采购退货</h1>
-            </div>
-            <div class="status-filter-slider" role="tablist" aria-label="采购退货状态筛选">
-              <button
-                v-for="tab in returnStatusTabs"
-                :key="tab.key"
-                :class="['slider-tab', { active: returnFilters.status === tab.key }]"
-                type="button"
-                role="tab"
-                :aria-selected="returnFilters.status === tab.key"
-                @click="setReturnStatusFilter(tab.key)"
-              >
-                {{ tab.label }}
-                <span class="count-badge">{{ tab.count }}</span>
-              </button>
-            </div>
-          </div>
-          <div class="toolbar-actions">
-            <span class="record-count">共 {{ returnFilteredRecords.length }} 条记录</span>
-            <button class="icon-button refresh-button" type="button" title="刷新列表" @click="refreshData">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M20 11a8.1 8.1 0 0 0-14.8-4L3 10"></path>
-                <path d="M3 4v6h6"></path>
-                <path d="M4 13a8.1 8.1 0 0 0 14.8 4L21 14"></path>
-                <path d="M21 20v-6h-6"></path>
-              </svg>
-            </button>
-            <button v-if="canReturn('create')" class="button button-primary" type="button" @click="createReturn">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 5v14"></path>
-                <path d="M5 12h14"></path>
-              </svg>
-              新增采购退货
-            </button>
-          </div>
-        </header>
-
         <div v-if="returnError" class="notice-bar return-error" role="alert">{{ returnError }}</div>
         <div class="return-summary">
-          <span>单据数<strong>{{ returnFilteredRecords.length }}</strong></span>
           <span>已审核退货金额<strong>{{ formatMoney(returnAuditedTotal) }}</strong></span>
           <span>已审核单据<strong>{{ returnAuditedCount }}</strong></span>
         </div>
@@ -152,8 +232,8 @@
                 <td v-for="column in recordTableColumnCount" :key="column"><span></span></td>
               </tr>
             </tbody>
-            <tbody v-else-if="returnPaginatedRecords.length">
-              <tr v-for="record in returnPaginatedRecords" :key="record.id" class="record-row">
+            <tbody v-else-if="paginatedRecords.length">
+              <tr v-for="record in paginatedRecords" :key="record.id" class="record-row">
                 <td>
                   <button class="document-link" type="button" @click="openReturnDetail(record)">
                     {{ record.documentNo }}
@@ -227,20 +307,20 @@
           </table>
         </div>
         <div class="table-footer">
-          <div class="selection-summary">共 {{ returnFilteredRecords.length }} 条</div>
+          <div class="selection-summary">共 {{ filteredRecords.length }} 条</div>
           <div class="pagination">
-            <span>共 {{ returnFilteredRecords.length }} 条</span>
-            <button type="button" :disabled="returnCurrentPage === 1" @click="returnCurrentPage -= 1">上一页</button>
+            <span>共 {{ filteredRecords.length }} 条</span>
+            <button type="button" :disabled="currentPage === 1" @click="currentPage -= 1">上一页</button>
             <button
-              v-for="page in returnPageNumbers"
+              v-for="page in pageNumbers"
               :key="page"
               type="button"
-              :class="{ active: page === returnCurrentPage }"
-              @click="returnCurrentPage = page"
+              :class="{ active: page === currentPage }"
+              @click="currentPage = page"
             >
               {{ page }}
             </button>
-            <button type="button" :disabled="returnCurrentPage === returnTotalPages" @click="returnCurrentPage += 1">下一页</button>
+            <button type="button" :disabled="currentPage === totalPages" @click="currentPage += 1">下一页</button>
           </div>
         </div>
       </section>
@@ -253,222 +333,7 @@
       />
     </template>
     <template v-else>
-    <Transition name="notice">
-      <div v-if="notice" class="page-notice" role="status">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="9"></circle>
-          <path d="m8 12 2.7 2.7L16.5 9"></path>
-        </svg>
-        <span>{{ notice }}</span>
-        <button type="button" title="关闭提示" @click="notice = ''">×</button>
-      </div>
-    </Transition>
-
-    <nav v-if="isInbound" class="purchase-flow-switch" role="tablist" aria-label="采购执行类型">
-      <button
-        type="button"
-        role="tab"
-        :aria-selected="!isApplicationQueue"
-        :class="{ active: !isApplicationQueue }"
-        @click="setInboundView('receipts')"
-      >
-        实收入库 <span>{{ inboundRecords.length }}</span>
-      </button>
-      <button
-        type="button"
-        role="tab"
-        :aria-selected="isApplicationQueue"
-        :class="{ active: isApplicationQueue }"
-        @click="setInboundView('applications')"
-      >
-        采购申请 <span>{{ applicationRecords.length }}</span>
-      </button>
-    </nav>
-
-    <section v-if="isInbound" class="purchase-flow-note" :class="{ 'is-application-queue': isApplicationQueue }">
-      <div>
-        <strong>{{ isApplicationQueue ? '采购申请处理' : '实收入库记录' }}</strong>
-        <p v-if="isApplicationQueue">这里仅保留仓库提交的草稿和待审核申请。审核通过后进入“采购订单”，从订单详情登记关联收货；实际收货单在“实收入库”中查看。</p>
-        <p v-else>这里仅显示实收入库单。采购订单收货请从订单详情登记；无订单到货可新增独立入库。已入库但待确认采购信息的单据，可从详情补齐供应商和价格后审核。</p>
-      </div>
-      <button
-        v-if="canViewPurchaseOrders && !isApplicationQueue"
-        class="button button-secondary"
-        type="button"
-        @click="router.push({ name: 'admin-purchase-orders' })"
-      >
-        查看采购订单
-      </button>
-    </section>
-
-    <section v-else class="purchase-flow-note purchase-orders-note">
-      <div>
-        <strong>采购计划与订单</strong>
-        <p>采购订单审核通过后，从订单详情登记实际收货；关联收货保存后会更新库存及应付，不需重复审核入库单。仓库提交的采购申请在“采购执行 → 采购申请”中处理。</p>
-      </div>
-      <button
-        v-if="canManageInbound"
-        class="button button-secondary"
-        type="button"
-        @click="router.push({ name: 'admin-purchase-inbound', query: { view: 'applications' } })"
-      >
-        处理采购申请
-      </button>
-    </section>
-
-    <section class="search-panel">
-      <div class="search-grid">
-        <label class="search-field keyword-field">
-          <span class="field-label">关键词</span>
-          <span class="input-with-icon">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="11" cy="11" r="6.5"></circle>
-              <path d="m16 16 4.5 4.5"></path>
-            </svg>
-            <input
-              v-model.trim="filters.keyword"
-              type="search"
-              :placeholder="isInbound ? '单号、供应商、物料名称' : '单号、供应商、物料名称'"
-              @keyup.enter="applyFilters"
-            />
-          </span>
-        </label>
-
-        <div class="search-field date-field">
-          <span class="field-label">{{ isApplicationQueue ? '申请日期' : isInbound ? '入库日期' : '申请日期' }}</span>
-          <div class="date-range">
-            <input
-              v-model="filters.startDate"
-              type="date"
-              :max="filters.endDate || undefined"
-              aria-label="开始日期"
-            />
-            <span aria-hidden="true">至</span>
-            <input
-              v-model="filters.endDate"
-              type="date"
-              :min="filters.startDate || undefined"
-              aria-label="结束日期"
-            />
-          </div>
-        </div>
-
-        <label class="search-field">
-          <span class="field-label">状态</span>
-          <select v-model="filters.status">
-            <option value="all">全部状态</option>
-            <option v-for="option in statusOptions" :key="option.key" :value="option.key">
-              {{ option.label }}
-            </option>
-          </select>
-        </label>
-
-        <label v-if="!isInbound" class="search-field">
-          <span class="field-label">开票状态</span>
-          <select v-model="filters.invoiceStatus">
-            <option value="">全部</option>
-            <option v-for="(label, key) in invoiceLabels" :key="key" :value="key">{{ label }}</option>
-          </select>
-        </label>
-        <label v-if="!isInbound" class="search-field">
-          <span class="field-label">付款状态</span>
-          <select v-model="filters.paymentStatus">
-            <option value="">全部</option>
-            <option v-for="(label, key) in paymentFilterLabels" :key="key" :value="key">{{ label }}</option>
-          </select>
-        </label>
-
-        <div class="search-actions">
-          <button class="button button-primary" type="button" @click="applyFilters">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="11" cy="11" r="6.5"></circle>
-              <path d="m16 16 4.5 4.5"></path>
-            </svg>
-            查询
-          </button>
-          <button class="button button-ghost" type="button" @click="resetFilters">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 4v6h6"></path>
-              <path d="M5.3 15a8 8 0 1 0 .4-8.3L4 10"></path>
-            </svg>
-            重置
-          </button>
-        </div>
-      </div>
-    </section>
-
     <section class="records-panel">
-      <header class="records-toolbar">
-        <div class="toolbar-filters">
-          <div class="toolbar-heading">
-            <div class="page-kicker">{{ isInbound ? '采购执行' : '采购管理' }}</div>
-            <h1>{{ isInbound ? (isApplicationQueue ? '采购申请' : '采购入库单') : '采购订单' }}</h1>
-          </div>
-
-          <div class="status-filter-slider" role="tablist" aria-label="采购状态筛选">
-            <button
-              v-for="tab in statusTabs"
-              :key="tab.key"
-              :class="['slider-tab', { active: filters.status === tab.key }]"
-              type="button"
-              role="tab"
-              :aria-selected="filters.status === tab.key"
-              @click="setStatusFilter(tab.key)"
-            >
-              {{ tab.label }}
-              <span class="count-badge">{{ tab.count }}</span>
-            </button>
-          </div>
-
-          <div v-if="selectedIds.size" class="selection-count">
-            已选中 <strong>{{ selectedIds.size }}</strong> 项
-          </div>
-        </div>
-
-        <div class="toolbar-actions">
-          <span class="record-count">共 {{ filteredRecords.length }} 条记录</span>
-          <button class="icon-button refresh-button" type="button" title="刷新列表" @click="refreshData">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M20 11a8.1 8.1 0 0 0-14.8-4L3 10"></path>
-              <path d="M3 4v6h6"></path>
-              <path d="M4 13a8.1 8.1 0 0 0 14.8 4L21 14"></path>
-              <path d="M21 20v-6h-6"></path>
-            </svg>
-          </button>
-          <button class="button button-export" type="button" title="导出 Excel" @click="exportRecords">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 3v12"></path>
-              <path d="m7 10 5 5 5-5"></path>
-              <path d="M4 21h16"></path>
-            </svg>
-            导出 Excel
-          </button>
-          <button
-            v-if="!isApplicationQueue || canManageInbound"
-            class="button button-primary"
-            type="button"
-            :data-tutorial-target="isInbound && !isApplicationQueue ? 'purchase-inbound-add' : !isInbound ? 'purchase-order-add' : undefined"
-            @click="createRecord"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 5v14"></path>
-              <path d="M5 12h14"></path>
-            </svg>
-            {{ isInbound ? (isApplicationQueue ? '新增采购申请' : '新增独立入库') : '新增采购订单' }}
-          </button>
-          <button
-            v-if="isInbound && canDelete"
-            class="button button-danger"
-            type="button"
-            :disabled="!selectedIds.size || loading || deleting"
-            @click="confirmDeleteSelected"
-          >
-            <Trash2 :size="16" aria-hidden="true" />
-            {{ deleting ? '删除中...' : '批量删除' }}
-          </button>
-        </div>
-      </header>
-
       <div class="table-scroll">
         <table v-table-layout="{ storageKey: `purchase-${mode}-list`, resizeMode: 'fit' }" class="records-table">
           <colgroup v-if="isInbound">
@@ -1070,16 +935,17 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
-import { Check, ClipboardList, EllipsisVertical, FilePlus2, FileText, PackageCheck, PackageX, Pencil, Plus, Printer, RotateCcw, ShoppingCart, Trash2 } from '@lucide/vue'
+import { Check, ChevronDown, CircleHelp, ClipboardList, Download, EllipsisVertical, FilePlus2, FileText, PackageCheck, PackageX, Pencil, Plus, Printer, RefreshCw, RotateCcw, ShoppingCart, Trash2 } from '@lucide/vue'
 import request from '@/api/request'
 import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
 import { DATA_STYLE, HEADER_STYLE, exportToExcel } from '@/utils/excelExport'
 import CustomModal from '@/components/CustomModal.vue'
 import PurchaseInvoicePanel from '@/components/admin/purchase/PurchaseInvoicePanel.vue'
 import { useUserStore } from '@/stores/user'
-import { ADMIN_PURCHASE_ORDER_PERMISSIONS } from '@/utils/accessControl'
+import { ADMIN_PURCHASE_ORDER_PERMISSIONS, filterAccessibleOptions } from '@/utils/accessControl'
 import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
 import { canEditReceivedPurchaseInbound, purchaseReturnStatusLabels } from '@/composables/documents/documentModels'
+import { filterActiveStores } from '@/utils/storeHelper'
 import { invoiceLabels, operationKey, paymentLabels, fulfillmentLabel } from '@/utils/supplierFinance'
 
 const props = defineProps({
@@ -1096,6 +962,8 @@ const userStore = useUserStore()
 const isInbound = computed(() => props.mode === 'inbound')
 const isReturn = computed(() => props.mode === 'returns')
 const isApplicationQueue = computed(() => isInbound.value && route.query.view === 'applications')
+const flowHelpOpen = ref(false)
+const advancedFiltersOpen = ref(false)
 const canManageInbound = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.PURCHASE.INBOUND))
 const canViewPurchaseOrders = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.PURCHASE.ORDERS))
 const exportDialogVisible = ref(false)
@@ -1333,59 +1201,28 @@ const cloneRecords = records => records.map(record => ({
 const orderRecords = ref(cloneRecords(mockOrders))
 const inboundRecords = ref(cloneRecords(mockInbounds))
 const applicationRecords = ref([])
-const emptyFilters = () => ({ keyword: '', status: 'all', startDate: '', endDate: '', invoiceStatus: '', paymentStatus: '' })
+const emptyFilters = () => ({ storeId: '', keyword: '', status: 'all', startDate: '', endDate: '', invoiceStatus: '', paymentStatus: '', supplierId: '' })
 const filters = ref(emptyFilters())
+const stores = ref([])
 const returnOptions = ref({ stores: [], suppliers: [] })
 const returnRecords = ref([])
 const returnError = ref('')
 const returnPendingAction = ref(null)
-const returnFilters = ref({ keyword: '', storeId: '', supplierId: '', status: 'all', startDate: '', endDate: '' })
-const returnCurrentPage = ref(1)
-const returnPageSize = 30
+const storeTabs = computed(() => {
+  const options = isReturn.value ? returnOptions.value.stores : stores.value
+  const accessible = filterAccessibleOptions(filterActiveStores(options), userStore, 'store')
+  return [{ id: '', name: '全部' }, ...accessible.map(store => ({ id: String(store.id), name: store.name }))]
+})
+const hasActiveFilters = computed(() => {
+  const { status, ...criteria } = filters.value
+  return status !== 'all' || Object.values(criteria).some(Boolean)
+})
+const advancedFilterCount = computed(() => isReturn.value
+  ? Number(Boolean(filters.value.supplierId))
+  : [filters.value.invoiceStatus, filters.value.paymentStatus].filter(Boolean).length)
 const returnSuppliersForFilter = computed(() => returnOptions.value.suppliers.filter(row =>
-  !returnFilters.value.storeId || !row.storeId || Number(row.storeId) === Number(returnFilters.value.storeId)
+  !row.storeId || matchesStore(row)
 ))
-const returnStatusTabs = computed(() => {
-  const statuses = [
-    { key: 'all', label: '全部' },
-    { key: 'draft', label: returnStatusLabels.draft },
-    { key: 'audited', label: returnStatusLabels.audited },
-    { key: 'reversed', label: returnStatusLabels.reversed },
-    { key: 'cancelled', label: returnStatusLabels.cancelled }
-  ]
-  return statuses.map(tab => ({
-    ...tab,
-    count: tab.key === 'all'
-      ? returnRecords.value.length
-      : returnRecords.value.filter(record => record.status === tab.key).length
-  }))
-})
-const returnStatusOptions = computed(() => returnStatusTabs.value.filter(tab => tab.key !== 'all'))
-const returnFilteredRecords = computed(() => {
-  const filters = returnFilters.value
-  const keyword = filters.keyword.toLowerCase()
-  return returnRecords.value
-    .filter(record => {
-      const searchable = [record.documentNo, record.supplierName, record.storeName, record.remark].join(' ').toLowerCase()
-      const date = record.businessDate || ''
-      return (!keyword || searchable.includes(keyword))
-        && (filters.status === 'all' || record.status === filters.status)
-        && (!filters.storeId || String(record.storeId) === String(filters.storeId))
-        && (!filters.supplierId || String(record.supplierId) === String(filters.supplierId))
-        && (!filters.startDate || date >= filters.startDate)
-        && (!filters.endDate || date <= filters.endDate)
-    })
-    .sort((a, b) => String(b.businessDate || '').localeCompare(String(a.businessDate || '')))
-})
-const returnTotalPages = computed(() => Math.max(1, Math.ceil(returnFilteredRecords.value.length / returnPageSize)))
-const returnPaginatedRecords = computed(() => {
-  const start = (returnCurrentPage.value - 1) * returnPageSize
-  return returnFilteredRecords.value.slice(start, start + returnPageSize)
-})
-const returnPageNumbers = computed(() => Array.from({ length: returnTotalPages.value }, (_, index) => index + 1))
-const returnAudited = computed(() => returnRecords.value.filter(record => record.status === 'audited'))
-const returnAuditedCount = computed(() => returnAudited.value.length)
-const returnAuditedTotal = computed(() => returnAudited.value.reduce((sum, record) => sum + Number(record.returnAmount || 0), 0))
 const returnActionTitle = computed(() => ({
   audit: '审核采购退货',
   'reverse-audit': '反审核采购退货',
@@ -1440,71 +1277,89 @@ const deleteConfirmMessage = computed(() => isApplicationQueue.value
   ? `确定删除选中的 ${deleteTargets.value.length} 条采购申请草稿或待审核申请吗？`
   : `确定删除选中的 ${deleteTargets.value.length} 条入库草稿或待补采购信息单据吗？`)
 
-const sourceRecords = computed(() => (isInbound.value
-  ? isApplicationQueue.value ? applicationRecords.value : inboundRecords.value
-  : orderRecords.value))
+const inboundCount = computed(() => inboundRecords.value.filter(matchesStore).length)
+const applicationCount = computed(() => applicationRecords.value.filter(matchesStore).length)
+const sourceRecords = computed(() => {
+  if (isReturn.value) return returnRecords.value
+  if (isInbound.value) return isApplicationQueue.value ? applicationRecords.value : inboundRecords.value
+  return orderRecords.value
+})
+
+const statusOptions = computed(() => {
+  if (isReturn.value) {
+    return ['draft', 'audited', 'reversed', 'cancelled'].map(key => ({ key, label: returnStatusLabels[key] }))
+  }
+  if (isApplicationQueue.value) {
+    return [
+      { key: 'pending_review', label: '待审核' },
+      { key: 'draft', label: '草稿' }
+    ]
+  }
+  if (isInbound.value) {
+    return [
+      { key: 'received_pending_review', label: '已入库待补采购信息', shortLabel: '已入库待补信息' },
+      { key: 'pending_review', label: '待审核' },
+      { key: 'reviewed', label: '已审核' },
+      { key: 'draft', label: '草稿' },
+      { key: 'posted', label: '已入库', hideWhenEmpty: true },
+      { key: 'cancelled', label: '已作废' }
+    ]
+  }
+  return [
+    { key: 'draft', label: '草稿' },
+    { key: 'pending', label: '待审核' },
+    { key: 'approved', label: '已审核' },
+    { key: 'partial', label: '部分入库' },
+    { key: 'completed', label: '已完成' },
+    { key: 'cancelled', label: '已取消' },
+    { key: 'rejected', label: '已驳回' }
+  ]
+})
 
 const statusTabs = computed(() => {
-  const statuses = isInbound.value
-    ? isApplicationQueue.value
-      ? [
-          { key: 'all', label: '全部' },
-          { key: 'pending_review', label: '待审核' },
-          { key: 'draft', label: '草稿' }
-        ]
-      : [
-          { key: 'all', label: '全部' },
-          { key: 'pending_review', label: '待审核' },
-          { key: 'received_pending_review', label: '已入库待补采购信息' },
-          { key: 'draft', label: '草稿' },
-          { key: 'reviewed', label: '已审核' },
-          { key: 'posted', label: '已入库' },
-          { key: 'cancelled', label: '已作废' }
-        ]
-    : [
-        { key: 'all', label: '全部' },
-        { key: 'draft', label: '草稿' },
-        { key: 'pending', label: '待审核' },
-        { key: 'approved', label: '已审核' },
-        { key: 'partial', label: '部分入库' },
-        { key: 'completed', label: '已完成' },
-        { key: 'cancelled', label: '已取消' },
-        { key: 'rejected', label: '已驳回' }
-      ]
-
-  return statuses.map(tab => ({
-    ...tab,
-    count: tab.key === 'all'
-      ? sourceRecords.value.length
-      : sourceRecords.value.filter(record => record.status === tab.key).length
-  }))
+  const counts = new Map()
+  for (const record of matchingRecords.value) {
+    counts.set(record.status, (counts.get(record.status) || 0) + 1)
+  }
+  return [
+    { key: 'all', label: '全部', count: matchingRecords.value.length },
+    ...statusOptions.value
+      .map(tab => ({ ...tab, count: counts.get(tab.key) || 0 }))
+      .filter(tab => !tab.hideWhenEmpty || tab.count > 0 || tab.key === filters.value.status)
+  ]
 })
 
-const statusOptions = computed(() => statusTabs.value.filter(tab => tab.key !== 'all'))
-
-const filteredRecords = computed(() => {
-  const keyword = filters.value.keyword.toLowerCase()
-  const { status, startDate, endDate, invoiceStatus, paymentStatus } = filters.value
-
-  return sourceRecords.value
-    .filter(record => {
-      const searchable = [
-        isInbound.value ? record.inboundNo : record.orderNo,
-        record.supplierName,
-        record.storeName,
-        record.warehouseName,
-        record.itemSummary
-      ].join(' ').toLowerCase()
-      const date = recordDate(record)
-      return (!keyword || searchable.includes(keyword))
-        && (status === 'all' || record.status === status)
-        && (!invoiceStatus || record.invoiceStatus === invoiceStatus)
-        && (!paymentStatus || (isInbound.value ? record.paymentStatus : record.purchasePaymentStatus) === paymentStatus)
-        && (!startDate || date >= startDate)
-        && (!endDate || date <= endDate)
-    })
-    .sort((a, b) => recordDate(b).localeCompare(recordDate(a)))
+const matchingRecords = computed(() => {
+  const { keyword, startDate, endDate, invoiceStatus, paymentStatus, supplierId } = filters.value
+  const query = keyword.toLowerCase()
+  return sourceRecords.value.filter(record => {
+    const date = recordDate(record)
+    if (!matchesStore(record)
+      || (supplierId && String(record.supplierId) !== supplierId)
+      || (invoiceStatus && record.invoiceStatus !== invoiceStatus)
+      || (paymentStatus && record.purchasePaymentStatus !== paymentStatus)
+      || (startDate && date < startDate)
+      || (endDate && (!date || date > endDate))) return false
+    if (!query) return true
+    const searchable = [
+      isReturn.value ? record.documentNo : getRecordNo(record),
+      record.supplierName,
+      ...(record.supplierNames || []),
+      record.storeName,
+      record.warehouseName,
+      record.itemSummary,
+      isReturn.value ? record.remark : '',
+      ...(record.items || []).flatMap(item => [item.goodsName || item.productName, item.productCode])
+    ].join(' ').toLowerCase()
+    return searchable.includes(query)
+  })
 })
+const filteredRecords = computed(() => matchingRecords.value
+  .filter(record => filters.value.status === 'all' || record.status === filters.value.status)
+  .sort((a, b) => recordDate(b).localeCompare(recordDate(a))))
+const returnAudited = computed(() => isReturn.value ? matchingRecords.value.filter(record => record.status === 'audited') : [])
+const returnAuditedCount = computed(() => returnAudited.value.length)
+const returnAuditedTotal = computed(() => returnAudited.value.reduce((sum, record) => sum + Number(record.returnAmount || 0), 0))
 
 const totalPages = computed(() => Math.max(1, Math.ceil(filteredRecords.value.length / pageSize)))
 const paginatedRecords = computed(() => {
@@ -1521,11 +1376,9 @@ const isSomePageSelected = computed(() => currentPageIds.value.some(id => select
 watch(
   () => props.mode,
   () => {
+    flowHelpOpen.value = false
+    advancedFiltersOpen.value = false
     filters.value = emptyFilters()
-    returnFilters.value = { keyword: '', storeId: '', supplierId: '', status: 'all', startDate: '', endDate: '' }
-    currentPage.value = 1
-    returnCurrentPage.value = 1
-    selectedIds.value = new Set()
     returnPendingAction.value = null
     returnError.value = ''
     closeDetail()
@@ -1534,12 +1387,12 @@ watch(
 )
 
 watch(
-  () => route.query.view,
+  isApplicationQueue,
   () => {
     if (!isInbound.value) return
-    filters.value = emptyFilters()
-    currentPage.value = 1
-    selectedIds.value = new Set()
+    flowHelpOpen.value = false
+    advancedFiltersOpen.value = false
+    filters.value = { ...emptyFilters(), storeId: filters.value.storeId }
     closeDetail()
   }
 )
@@ -1556,14 +1409,15 @@ watch(totalPages, value => {
   if (currentPage.value > value) currentPage.value = value
 })
 
-watch(returnTotalPages, value => {
-  if (returnCurrentPage.value > value) returnCurrentPage.value = value
-})
-
 watch([currentPage, () => Object.values(filters.value)], () => closeActionMenu())
 
 function recordDate(record) {
-  return isInbound.value ? record.documentDate : record.purchaseDate
+  return (isReturn.value ? record.businessDate : isInbound.value ? record.documentDate : record.purchaseDate) || ''
+}
+
+function matchesStore(record) {
+  const { storeId } = filters.value
+  return !storeId || String(record.storeId) === storeId
 }
 
 function getRecordNo(record) {
@@ -1650,7 +1504,7 @@ function recordProgress(record) {
 }
 
 function getStatusLabel(status) {
-  const tab = statusTabs.value.find(item => item.key === status)
+  const tab = statusOptions.value.find(item => item.key === status)
   return tab?.label || status
 }
 
@@ -1688,25 +1542,6 @@ function returnQuantityLabel(record) {
   return [...quantitiesByUnit.entries()]
     .map(([unit, quantity]) => `${Number(quantity).toLocaleString('zh-CN', { maximumFractionDigits: 4 })}${unit ? ` ${unit}` : ''}`)
     .join(' / ') || '0'
-}
-
-function applyReturnFilters() {
-  returnCurrentPage.value = 1
-}
-
-function resetReturnFilters() {
-  returnFilters.value = { keyword: '', storeId: '', supplierId: '', status: 'all', startDate: '', endDate: '' }
-}
-
-function setReturnStatusFilter(status) {
-  returnFilters.value.status = status
-  returnCurrentPage.value = 1
-}
-
-function onReturnStoreChange() {
-  if (!returnSuppliersForFilter.value.some(row => String(row.id) === String(returnFilters.value.supplierId))) {
-    returnFilters.value.supplierId = ''
-  }
 }
 
 function createReturn() {
@@ -1898,12 +1733,19 @@ function viewBatch(batch) {
   })
 }
 
-function applyFilters() {
-  currentPage.value = 1
-}
-
 function resetFilters() {
   filters.value = emptyFilters()
+}
+
+function setStoreFilter(storeId) {
+  filters.value.storeId = storeId
+  if (isReturn.value && !returnSuppliersForFilter.value.some(row => String(row.id) === filters.value.supplierId)) {
+    filters.value.supplierId = ''
+  }
+}
+
+function validateStoreFilter() {
+  if (!storeTabs.value.some(tab => tab.id === filters.value.storeId)) setStoreFilter('')
 }
 
 function setStatusFilter(status) {
@@ -1912,14 +1754,10 @@ function setStatusFilter(status) {
 }
 
 function setInboundView(view) {
-  if (!isInbound.value) return
+  if (!isInbound.value || isApplicationQueue.value === (view === 'applications')) return
   const query = { ...route.query }
   if (view === 'applications') query.view = 'applications'
   else delete query.view
-  filters.value = emptyFilters()
-  currentPage.value = 1
-  selectedIds.value = new Set()
-  closeDetail()
   router.replace({ name: 'admin-purchase-inbound', query })
 }
 
@@ -2311,7 +2149,10 @@ function normalizePurchaseInbound(record, batches) {
   }
 }
 
+let refreshVersion = 0
+
 async function refreshData(showMessage = true) {
+  const version = ++refreshVersion
   closeActionMenu()
   loading.value = true
   try {
@@ -2320,17 +2161,26 @@ async function refreshData(showMessage = true) {
         request.get('/purchase-returns/options'),
         request.get('/purchase-returns')
       ])
+      if (version !== refreshVersion) return
       returnOptions.value = options || { stores: [], suppliers: [] }
       returnRecords.value = result?.items || []
       returnError.value = ''
+      validateStoreFilter()
       if (showMessage) showNotice('采购退货列表已刷新')
       return
     }
-    if (isInbound.value) {
-      const [inboundData, orderData] = await Promise.all([
-        request({ url: '/stock-inbounds', method: 'GET', params: { businessType: 'purchase' } }),
-        request({ url: '/purchase-orders', method: 'GET', params: { excludeWarehouseInbound: 1 } })
-      ])
+    const inbound = isInbound.value
+    const [orderData, inboundData, storeData] = await Promise.all([
+      request.get('/purchase-orders', { params: { excludeWarehouseInbound: 1 } }),
+      inbound ? request.get('/stock-inbounds', { params: { businessType: 'purchase' } }) : null,
+      request.get('/stores').catch(() => null)
+    ])
+    if (version !== refreshVersion) return
+    if (Array.isArray(storeData)) {
+      stores.value = storeData
+      validateStoreFilter()
+    }
+    if (inbound) {
       const actualRecords = (Array.isArray(inboundData) ? inboundData : []).map(normalizeInbound)
       applicationRecords.value = (Array.isArray(orderData) ? orderData : [])
         .filter(order => order.sourceType === 'inbound-application'
@@ -2340,18 +2190,13 @@ async function refreshData(showMessage = true) {
         .filter(record => record.items.length)
       inboundRecords.value = actualRecords
     } else {
-      const data = await request({
-        url: '/purchase-orders',
-        method: 'GET',
-        params: { excludeWarehouseInbound: 1 }
-      })
-      orderRecords.value = (Array.isArray(data) ? data : [])
+      orderRecords.value = (Array.isArray(orderData) ? orderData : [])
         .filter(order => order.sourceType !== 'inbound-application'
           || !['draft', 'pending'].includes(order.status))
         .map(normalizeOrder)
     }
-    const availableIds = new Set(sourceRecords.value
-      .filter(record => !isInbound.value || canSelectForDeletion(record))
+    const availableIds = new Set(filteredRecords.value
+      .filter(canSelectForDeletion)
       .map(record => record.id))
     selectedIds.value = new Set([...selectedIds.value].filter(id => availableIds.has(id)))
     if (selectedRecord.value) {
@@ -2361,10 +2206,13 @@ async function refreshData(showMessage = true) {
     }
     if (showMessage) showNotice('列表已刷新')
   } catch (error) {
+    if (version !== refreshVersion) return
     const message = error?.response?.data?.message || error.message || '列表加载失败'
     if (isReturn.value) returnError.value = message
     else showNotice(message)
-  } finally { loading.value = false }
+  } finally {
+    if (version === refreshVersion) loading.value = false
+  }
 }
 
 onMounted(() => {
@@ -2375,6 +2223,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  refreshVersion += 1
   document.removeEventListener('click', handleActionMenuClickOutside)
   window.removeEventListener('resize', handleActionMenuViewportChange)
   window.removeEventListener('scroll', handleActionMenuViewportChange, true)
@@ -2403,9 +2252,6 @@ onBeforeUnmount(() => {
   color: var(--ink);
 }
 
-.search-grid {
-  grid-template-columns: minmax(180px, 1fr) minmax(250px, 1.3fr) repeat(3, minmax(110px, .6fr)) auto !important;
-}
 .records-table {
   min-width: 1610px !important;
 }
@@ -2419,14 +2265,6 @@ onBeforeUnmount(() => {
 .records-table .action-column {
   width: 170px !important;
 }
-@media (max-width: 1200px) {
-  .search-grid { grid-template-columns: repeat(3, minmax(140px, 1fr)) !important; }
-}
-@media (max-width: 600px) {
-  .search-grid { grid-template-columns: 1fr !important; }
-}
-
-.search-panel,
 .records-panel {
   width: 100%;
   background: var(--panel);
@@ -2434,81 +2272,9 @@ onBeforeUnmount(() => {
   border-radius: 8px;
 }
 
-.search-panel {
-  padding: 20px 22px;
-  margin-bottom: 18px;
-}
-
-.search-grid {
-  display: grid;
-  grid-template-columns: minmax(260px, 1.7fr) repeat(3, minmax(140px, 0.8fr)) auto;
-  gap: 14px;
-  align-items: end;
-}
-
-.search-field {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-width: 0;
-}
-
-.field-label {
-  color: #7c8793;
-  font-size: 12px;
-  line-height: 1;
-}
-
-.search-field input,
-.search-field select {
-  width: 100%;
-  height: 38px;
-  padding: 0 11px;
-  border: 1px solid #dfe5ea;
-  border-radius: 5px;
-  outline: none;
-  background: #fff;
-  color: var(--ink);
-  font: inherit;
-  transition: border-color 0.2s, box-shadow 0.2s;
-}
-
-.search-field input:focus,
-.search-field select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(31, 111, 139, 0.11);
-}
-
-.input-with-icon {
-  position: relative;
-  display: block;
-}
-
-.input-with-icon svg {
-  position: absolute;
-  left: 11px;
-  top: 11px;
-  width: 16px;
-  height: 16px;
-  fill: none;
-  stroke: #99a3ae;
-  stroke-width: 1.8;
-  pointer-events: none;
-}
-
-.input-with-icon input {
-  padding-left: 35px;
-}
-
-.search-actions {
-  display: flex;
-  gap: 8px;
-}
-
 .button,
 .icon-button,
 .table-action,
-.status-tab,
 .modal-close,
 .document-link,
 .pagination button,
@@ -2571,46 +2337,12 @@ onBeforeUnmount(() => {
   color: var(--accent-dark);
 }
 
-.records-toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  gap: 20px;
-  padding: 22px 22px 17px;
-}
-
-.toolbar-heading {
-  display: flex;
-  align-items: baseline;
-  gap: 11px;
-  min-width: 0;
-}
-
-.page-kicker,
 .modal-kicker {
   color: var(--accent);
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.13em;
   text-transform: uppercase;
-}
-
-.toolbar-heading h1 {
-  margin: 0;
-  font-size: 21px;
-  font-weight: 700;
-  letter-spacing: 0;
-}
-
-.record-count {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .icon-button {
@@ -2626,63 +2358,6 @@ onBeforeUnmount(() => {
 }
 
 .icon-button:hover {
-  color: var(--accent-dark);
-}
-
-.status-tabs {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 22px;
-  border-bottom: 1px solid var(--line);
-  overflow-x: auto;
-}
-
-.status-tab {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 43px;
-  padding: 0 10px;
-  background: transparent;
-  color: #73808c;
-  font-size: 13px;
-  white-space: nowrap;
-}
-
-.status-tab::after {
-  position: absolute;
-  right: 10px;
-  bottom: -1px;
-  left: 10px;
-  height: 2px;
-  background: transparent;
-  content: '';
-}
-
-.status-tab strong {
-  min-width: 18px;
-  padding: 1px 5px;
-  border-radius: 10px;
-  background: #f0f3f5;
-  color: #7b8791;
-  font-size: 11px;
-  font-weight: 600;
-  text-align: center;
-}
-
-.status-tab.active {
-  color: var(--accent-dark);
-  font-weight: 600;
-}
-
-.status-tab.active::after {
-  background: var(--accent);
-}
-
-.status-tab.active strong {
-  background: #e5f0f3;
   color: var(--accent-dark);
 }
 
@@ -3361,63 +3036,9 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 1100px) {
-  .search-grid {
-    grid-template-columns: repeat(3, minmax(150px, 1fr));
-  }
-
-  .keyword-field {
-    grid-column: span 2;
-  }
-
-  .search-actions {
-    grid-column: span 1;
-  }
-}
-
 @media (max-width: 760px) {
   .purchase-list-page {
     padding: 14px 12px 24px;
-  }
-
-  .search-panel {
-    padding: 16px;
-  }
-
-  .search-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .keyword-field,
-  .search-actions {
-    grid-column: auto;
-  }
-
-  .search-actions .button {
-    flex: 1;
-  }
-
-  .records-toolbar {
-    align-items: flex-start;
-    flex-direction: column;
-    padding: 17px 16px 14px;
-  }
-
-  .toolbar-heading {
-    flex-wrap: wrap;
-    gap: 6px 10px;
-  }
-
-  .toolbar-actions {
-    width: 100%;
-  }
-
-  .toolbar-actions .button-primary {
-    flex: 1;
-  }
-
-  .status-tabs {
-    padding: 0 12px;
   }
 
   .table-footer {
@@ -3490,61 +3111,10 @@ onBeforeUnmount(() => {
   stroke-linejoin: round;
 }
 
-.search-panel,
 .records-panel {
   border: 1px solid var(--border);
   border-radius: 7px;
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.035);
-}
-
-.search-panel {
-  padding: 18px 20px;
-  margin-bottom: 14px;
-}
-
-.search-grid {
-  grid-template-columns: minmax(200px, 1fr) minmax(280px, 1.45fr) minmax(160px, 1fr) auto;
-  gap: 14px;
-}
-
-.search-field {
-  gap: 7px;
-}
-
-.field-label {
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.search-field input,
-.search-field select {
-  height: 38px;
-  color: var(--text);
-  background: #fff;
-  border: 1px solid var(--border-strong);
-}
-
-.search-field input::placeholder {
-  color: #a2adba;
-}
-
-.search-field input:focus,
-.search-field select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.12);
-}
-
-.date-range {
-  display: grid;
-  grid-template-columns: minmax(118px, 1fr) auto minmax(118px, 1fr);
-  gap: 7px;
-  align-items: center;
-}
-
-.date-range > span {
-  color: var(--text-muted);
-  font-size: 12px;
 }
 
 .button {
@@ -3607,151 +3177,6 @@ onBeforeUnmount(() => {
   background: var(--panel-bg);
 }
 
-.purchase-flow-switch {
-  display: flex;
-  width: fit-content;
-  gap: 4px;
-  margin: 0 0 10px;
-  padding: 4px;
-  background: #f1f5f9;
-  border-radius: 9px;
-}
-
-.purchase-flow-switch button {
-  display: inline-flex;
-  min-height: 36px;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
-  color: var(--text-secondary);
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.purchase-flow-switch button.active {
-  color: var(--accent-dark);
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
-}
-
-.purchase-flow-switch button span {
-  min-width: 20px;
-  padding: 1px 6px;
-  color: inherit;
-  background: rgba(15, 23, 42, 0.07);
-  border-radius: 999px;
-  font-size: 11px;
-  text-align: center;
-}
-
-.purchase-flow-note {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 12px;
-  padding: 13px 16px;
-  background: #f7faff;
-  border: 1px solid #dbe7f4;
-  border-left: 3px solid #6c9bd0;
-  border-radius: 8px;
-}
-
-.purchase-flow-note strong {
-  color: var(--text);
-  font-size: 13px;
-}
-
-.purchase-flow-note p {
-  margin: 4px 0 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.55;
-}
-
-.purchase-flow-note .button {
-  flex: 0 0 auto;
-}
-
-.purchase-orders-note {
-  margin-top: 0;
-}
-
-.records-toolbar {
-  min-height: 62px;
-  align-items: center;
-  padding: 11px 16px;
-  border-bottom: 1px solid var(--border);
-}
-
-.toolbar-filters {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 10px;
-}
-
-.toolbar-heading {
-  flex: 0 0 auto;
-  gap: 8px;
-  align-items: baseline;
-  padding-right: 8px;
-}
-
-.page-kicker {
-  color: var(--accent-dark);
-  font-size: 11px;
-  letter-spacing: 0.04em;
-}
-
-.toolbar-heading h1 {
-  color: var(--text);
-  font-size: 16px;
-  font-weight: 650;
-}
-
-.status-filter-slider {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px;
-  background: #f1f5f9;
-  border-radius: 8px;
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.08);
-}
-
-.slider-tab {
-  display: inline-flex;
-  height: 36px;
-  align-items: center;
-  gap: 7px;
-  padding: 0 13px;
-  color: var(--text-secondary);
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
-  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
-  white-space: nowrap;
-}
-
-.slider-tab:hover {
-  color: var(--accent-dark);
-  background: rgba(var(--accent-rgb), 0.1);
-}
-
-.slider-tab.active {
-  color: #fff;
-  background: var(--accent);
-  box-shadow: 0 2px 6px rgba(var(--accent-rgb), 0.3);
-}
-
 .count-badge {
   display: inline-flex;
   min-width: 20px;
@@ -3765,11 +3190,6 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
-}
-
-.slider-tab.active .count-badge {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.25);
 }
 
 .selection-count {
@@ -3790,16 +3210,6 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.toolbar-actions {
-  gap: 8px;
-}
-
-.toolbar-actions .record-count {
-  margin-right: 3px;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
 .icon-button {
   width: 36px;
   height: 36px;
@@ -3814,11 +3224,6 @@ onBeforeUnmount(() => {
   color: var(--accent-dark);
   background: var(--accent-soft);
   border-color: var(--accent-border);
-}
-
-.status-tabs,
-.notice-bar {
-  display: none;
 }
 
 .page-notice {
@@ -4875,98 +4280,6 @@ onBeforeUnmount(() => {
   padding: 0 12px;
 }
 
-.is-return .return-search-grid {
-  grid-template-columns: minmax(210px, 1.2fr) minmax(120px, 0.6fr) minmax(110px, 0.55fr) minmax(220px, 1.1fr) minmax(120px, 0.6fr) auto !important;
-  gap: 10px;
-}
-
-.is-return .search-panel {
-  padding: 14px 16px;
-  margin-bottom: 12px;
-}
-
-.is-return .search-field {
-  gap: 5px;
-}
-
-.is-return .search-field input,
-.is-return .search-field select {
-  height: 36px;
-}
-
-.is-return .date-range {
-  grid-template-columns: minmax(104px, 1fr) auto minmax(104px, 1fr);
-  gap: 5px;
-}
-
-.is-return .search-actions {
-  gap: 7px;
-}
-
-.is-return .search-actions .button {
-  height: 36px;
-  min-height: 36px;
-  padding: 0 12px;
-}
-
-.is-return .records-toolbar {
-  min-height: 56px;
-  padding: 8px 14px;
-}
-
-.is-return .toolbar-filters {
-  gap: 8px;
-}
-
-.is-return .toolbar-heading {
-  gap: 5px;
-  padding-right: 2px;
-}
-
-.is-return .toolbar-heading h1 {
-  font-size: 15px;
-}
-
-.is-return .status-filter-slider {
-  gap: 3px;
-  min-width: 0;
-  max-width: 100%;
-  overflow-x: auto;
-  padding: 3px;
-  border-radius: 6px;
-}
-
-.is-return .slider-tab {
-  flex: 0 0 auto;
-  height: 32px;
-  gap: 5px;
-  padding: 0 10px;
-  border-radius: 5px;
-  font-size: 12px;
-}
-
-.is-return .count-badge {
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  font-size: 10px;
-}
-
-.is-return .toolbar-actions {
-  gap: 6px;
-}
-
-.is-return .toolbar-actions .button {
-  height: 34px;
-  min-height: 34px;
-  padding: 0 11px;
-}
-
-.is-return .toolbar-actions .icon-button {
-  width: 34px;
-  height: 34px;
-}
-
 .is-return .return-summary {
   display: flex;
   align-items: center;
@@ -5106,48 +4419,12 @@ onBeforeUnmount(() => {
   background-color: #fff;
 }
 
-/* Keep the three purchase tables dense horizontally without changing row height. */
-.purchase-list-page .search-grid {
-  column-gap: 5px;
-}
-
-.purchase-list-page .search-field {
-  gap: 7px;
-}
-
-.purchase-list-page .date-range {
-  gap: 5px;
-}
-
 .purchase-list-page .button {
   padding-right: 10px;
   padding-left: 10px;
 }
 
-.purchase-list-page .records-toolbar {
-  gap: 10px;
-}
-
-.purchase-list-page .purchase-flow-note .button {
-  padding-right: 12px;
-  padding-left: 12px;
-}
-
-.purchase-list-page .toolbar-filters,
-.purchase-list-page .toolbar-actions {
-  gap: 6px;
-}
-
-.purchase-list-page .status-filter-slider {
-  gap: 3px;
-}
-
-.purchase-list-page .slider-tab {
-  gap: 4px;
-  padding-right: 8px;
-  padding-left: 8px;
-}
-
+/* Keep the three purchase tables dense horizontally without changing row height. */
 .purchase-list-page .records-table th,
 .purchase-list-page .records-table td {
   padding-right: 5px;
@@ -5208,28 +4485,6 @@ onBeforeUnmount(() => {
   text-align: left !important;
 }
 
-@media (max-width: 1280px) {
-  .is-return .return-search-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-  }
-
-  .search-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .keyword-field {
-    grid-column: span 1;
-  }
-
-  .search-actions {
-    grid-column: span 1;
-  }
-
-  .toolbar-heading {
-    display: none;
-  }
-}
-
 @media (max-width: 1000px) {
   .order-meta-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -5243,76 +4498,6 @@ onBeforeUnmount(() => {
 @media (max-width: 780px) {
   .purchase-list-page {
     padding: 12px 12px 20px;
-  }
-
-  .purchase-flow-switch {
-    max-width: 100%;
-    overflow-x: auto;
-  }
-
-  .purchase-flow-switch button {
-    flex: 0 0 auto;
-  }
-
-  .purchase-flow-note {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px;
-  }
-
-  .purchase-flow-note .button {
-    width: 100%;
-  }
-
-  .search-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .keyword-field,
-  .search-actions {
-    grid-column: auto;
-  }
-
-  .search-actions .button {
-    flex: 1;
-  }
-
-  .records-toolbar {
-    align-items: stretch;
-    flex-direction: column;
-    padding: 11px 12px;
-  }
-
-  .toolbar-filters,
-  .toolbar-actions {
-    width: 100%;
-  }
-
-  .toolbar-actions {
-    flex-wrap: wrap;
-  }
-
-  .toolbar-actions .record-count {
-    flex-basis: 100%;
-  }
-
-  .toolbar-actions .button-danger {
-    flex: 1;
-  }
-
-  .status-filter-slider {
-    flex: 1;
-    overflow-x: auto;
-  }
-
-  .slider-tab {
-    flex: 0 0 auto;
-    padding: 0 11px;
-  }
-
-  .toolbar-actions .record-count {
-    margin-right: auto;
   }
 
   .detail-modal-layer {
@@ -5393,13 +4578,585 @@ onBeforeUnmount(() => {
     top: 12px;
   }
 
-  .is-return .return-search-grid {
-    grid-template-columns: 1fr !important;
-  }
-
   .is-return .return-summary {
     flex-wrap: wrap;
     gap: 10px 18px;
+  }
+}
+
+.purchase-page-toolbar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 14px;
+}
+
+.purchase-toolbar-identity,
+.purchase-page-heading,
+.purchase-page-actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.purchase-page-heading {
+  gap: 10px;
+}
+
+.purchase-page-heading > span {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.purchase-page-heading h1 {
+  margin: 0;
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.purchase-page-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.purchase-page-actions .button {
+  min-height: 34px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-weight: 500;
+}
+
+.purchase-list-page .purchase-flow-switch {
+  display: flex;
+  gap: 3px;
+  margin: 0;
+  padding: 3px;
+  border: 0;
+  border-radius: 8px;
+  background: #e7edf4;
+  box-shadow: none;
+}
+
+.purchase-list-page .purchase-flow-switch button {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 11px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: #465b74;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.purchase-list-page .purchase-flow-switch button.active {
+  color: #13243b;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .1);
+  font-weight: 650;
+}
+
+.purchase-list-page .purchase-flow-switch button span {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 50px;
+  background: #dce4ee;
+  color: #536983;
+  font-size: 10px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.purchase-list-page .purchase-flow-switch button.active span {
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+}
+
+.flow-help-button {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: #8493a8;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.flow-help-button:hover,
+.flow-help-button[aria-expanded="true"] {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+}
+
+.purchase-list-page .purchase-flow-note {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 5;
+  display: block;
+  width: min(540px, calc(100vw - 48px));
+  margin: 0;
+  padding: 12px 14px;
+  background: #f7faff;
+  border: 1px solid #dbe7f4;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, .11);
+}
+
+.purchase-flow-note strong {
+  font-size: 13px;
+}
+
+.purchase-flow-note p {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.purchase-filters-panel {
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+}
+
+.purchase-status-row {
+  display: flex;
+  min-width: 0;
+  min-height: 45px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 20px;
+  border-top: 1px solid #edf0f4;
+}
+
+.purchase-status-tabs {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: stretch;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.purchase-list-page .purchase-status-row .slider-tab {
+  position: relative;
+  display: inline-flex;
+  height: 44px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  color: #516985;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.purchase-list-page .purchase-status-row .slider-tab:hover {
+  color: #078469;
+  background: #f8fbfa;
+}
+
+.purchase-list-page .purchase-status-row .slider-tab.active {
+  color: #078469;
+  background: transparent;
+  font-weight: 650;
+}
+
+.purchase-list-page .purchase-status-row .slider-tab.active::after {
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  left: 8px;
+  height: 2px;
+  background: #0a9b77;
+  border-radius: 2px 2px 0 0;
+  content: "";
+}
+
+.purchase-list-page .purchase-status-row .count-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  color: #60748e;
+  background: #eef2f6;
+  border-radius: 50px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.purchase-list-page .purchase-status-row .slider-tab.active .count-badge {
+  color: #078469;
+  background: #dcf5ed;
+}
+
+.purchase-search-row {
+  display: flex;
+  min-width: 0;
+  min-height: 66px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px;
+}
+
+.store-filter-switch {
+  display: flex;
+  max-width: min(100%, 320px);
+  min-height: 34px;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  overflow-x: auto;
+  background: #eff3f7;
+  border-radius: 8px;
+  scrollbar-width: thin;
+}
+
+.store-filter-switch button {
+  height: 28px;
+  flex: 0 0 auto;
+  padding: 0 11px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: #516985;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.store-filter-switch button:hover,
+.store-filter-switch button.active {
+  color: var(--accent-dark);
+}
+
+.store-filter-switch button.active {
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .08);
+  font-weight: 650;
+}
+
+.purchase-list-page .store-filter-switch button:focus-visible,
+.purchase-list-page .purchase-status-tabs button:focus-visible {
+  outline-offset: -2px;
+}
+
+.purchase-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.purchase-filter-actions .button {
+  min-height: 34px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  box-shadow: none;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.compact-keyword,
+.compact-date-range {
+  display: flex;
+  height: 34px;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  color: #8a9ab1;
+  background: #fff;
+  border: 1px solid #d8e1ec;
+  border-radius: 8px;
+}
+
+.compact-keyword {
+  flex: 0 1 230px;
+}
+
+.compact-keyword > svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+}
+
+.compact-keyword input {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  outline: 0;
+  font: inherit;
+  font-size: 12px;
+}
+
+.compact-keyword:focus-within,
+.compact-date-range:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .1);
+}
+
+.purchase-list-page .compact-keyword input:focus-visible,
+.purchase-list-page .compact-date-range input:focus-visible {
+  outline: 0;
+}
+
+.compact-keyword input::placeholder {
+  color: #98a7bd;
+}
+
+.compact-date-range {
+  flex: 0 1 270px;
+  gap: 6px;
+  padding: 0 10px;
+}
+
+.compact-date-range input {
+  width: 0;
+  min-width: 0;
+  height: 30px;
+  flex: 1 1 0;
+  padding: 0;
+  color: #344b66;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  font: inherit;
+  font-size: 12px;
+}
+
+.compact-date-range > span {
+  color: #9aa9bc;
+  font-size: 12px;
+}
+
+.more-filters-button {
+  display: inline-flex;
+  height: 34px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  color: #6e7f96;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+
+.more-filters-button:hover,
+.more-filters-button[aria-expanded="true"] {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+}
+
+.more-filters-button > svg {
+  transition: transform .18s ease;
+}
+
+.more-filters-button > svg.is-expanded {
+  transform: rotate(180deg);
+}
+
+.purchase-search-result {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  color: #617791;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.purchase-search-result .icon-button {
+  width: 30px;
+  height: 30px;
+  color: #8291a8;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+}
+
+.purchase-search-result .icon-button:hover:not(:disabled) {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+}
+
+.purchase-search-result .icon-button:disabled {
+  cursor: wait;
+  opacity: .5;
+}
+
+.purchase-advanced-filters {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 13px 16px;
+  background: #fbfcfd;
+  border-top: 1px solid #edf0f4;
+}
+
+.advanced-filter-field {
+  display: grid;
+  min-width: 170px;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.advanced-filter-field select {
+  height: 34px;
+  min-width: 180px;
+  padding: 0 9px;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.reset-filters-button {
+  height: 34px;
+  flex: 0 0 auto;
+  padding: 0 8px;
+  color: #516985;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+
+.reset-filters-button:hover:not(:disabled) {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+}
+
+.reset-filters-button:disabled {
+  color: #9ba9bd;
+  cursor: default;
+}
+
+.purchase-list-page .records-panel {
+  margin-top: 0;
+  border-radius: 0 0 10px 10px;
+}
+
+@media (max-width: 620px) {
+  .purchase-page-toolbar {
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .purchase-page-actions .button {
+    padding: 0 9px;
+    font-size: 12px;
+  }
+
+  .purchase-page-heading h1 {
+    font-size: 16px;
+  }
+
+  .purchase-list-page .purchase-flow-switch {
+    max-width: calc(100% - 40px);
+    overflow-x: auto;
+  }
+
+  .purchase-list-page .purchase-flow-switch button {
+    flex: 0 0 auto;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+
+  .purchase-status-row {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0;
+    padding-right: 8px;
+    padding-left: 8px;
+  }
+
+  .purchase-status-tabs {
+    flex-basis: 100%;
+  }
+
+  .purchase-list-page .purchase-status-row .slider-tab {
+    padding-right: 9px;
+    padding-left: 9px;
+  }
+
+  .purchase-search-row {
+    gap: 8px;
+    padding: 10px;
+  }
+
+  .compact-keyword {
+    flex: 1 1 100%;
+  }
+
+  .compact-date-range {
+    flex: 1 1 210px;
+  }
+
+  .purchase-filter-actions {
+    flex-basis: 100%;
+  }
+
+  .purchase-advanced-filters {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 9px;
+    padding: 12px;
+  }
+
+  .advanced-filter-field,
+  .advanced-filter-field select {
+    width: 100%;
   }
 }
 </style>
