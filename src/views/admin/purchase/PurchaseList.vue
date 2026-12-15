@@ -1,5 +1,5 @@
 <template>
-  <div class="purchase-list-page" :class="{ 'is-inbound': isInbound, 'is-return': isReturn }">
+  <div class="purchase-list-page" :class="{ 'is-inbound': isInbound, 'is-application-queue': isApplicationQueue, 'is-return': isReturn }">
     <ExportSettingsDialog
       v-if="!isReturn"
       v-model="exportDialogVisible"
@@ -69,16 +69,16 @@
           v-if="!isInbound && !isReturn && canManageInbound"
           class="button button-secondary"
           type="button"
-          @click="router.push({ name: 'admin-purchase-inbound', query: { view: 'applications' } })"
+          @click="router.push({ name: 'admin-purchase-inbound' })"
         >
-          处理采购申请
+          查看采购执行
         </button>
       </div>
       <div v-if="flowHelpOpen && !isReturn" class="purchase-flow-note" role="note">
         <strong>{{ isInbound ? (isApplicationQueue ? '采购申请处理' : '实收入库记录') : '采购计划与订单' }}</strong>
-        <p v-if="isInbound && isApplicationQueue">这里只保留仓库提交的草稿和待审核申请。审核通过后进入“采购订单”，从订单详情登记关联收货；实际收货单在“实收入库”中查看。</p>
-        <p v-else-if="isInbound">这里仅显示实收入库单。采购订单收货请从订单详情登记；无订单到货可新增独立入库。已入库但待确认采购信息的单据，可从详情补齐供应商和价格后审核。</p>
-        <p v-else>采购订单审核通过后，从订单详情登记实际收货；关联收货保存后会更新库存及应付，不需重复审核入库单。仓库提交的采购申请可从右上角进入处理。</p>
+        <p v-if="isInbound && isApplicationQueue">仓库在这里提交采购申请。采购人员在采购订单中审核，仓库随后在实收入库中登记收货。</p>
+        <p v-else-if="isInbound">打开采购订单收货记录，可查看已收、待收数量和历史批次。无订单的到货可提交独立入库，采购审核通过后更新库存。</p>
+        <p v-else>采购人员在这里审核采购申请和独立入库。申请通过后由仓库分批收货，独立入库通过后会生成正式订单并完成入库。</p>
       </div>
     </header>
 
@@ -349,7 +349,7 @@
             <col v-if="isApplicationQueue" style="width: 90px">
             <col style="width: 115px">
             <col>
-            <col style="width: 76px">
+            <col :style="{ width: isApplicationQueue ? '76px' : '128px' }">
           </colgroup>
           <colgroup v-else-if="!isReturn">
             <col style="width: 30px">
@@ -380,7 +380,7 @@
                   @change="togglePageSelection"
                 />
               </th>
-              <th data-column-key="document-no">{{ isApplicationQueue ? '申请单号' : isInbound ? '入库单号' : '采购单号' }}</th>
+              <th data-column-key="document-no">{{ isApplicationQueue ? '申请单号' : isInbound ? '入库 / 采购单号' : '采购单号' }}</th>
               <th class="document-type-column">单据类型</th>
               <th data-column-key="document-date">{{ isApplicationQueue ? '申请日期' : isInbound ? '入库日期' : '申请日期' }}</th>
               <th v-if="isInbound">仓库</th>
@@ -395,7 +395,7 @@
                 <th class="finance-column amount-cell">付款金额</th>
                 <th class="finance-column payment-status-cell">付款状态</th>
               </template>
-              <th data-column-key="status">{{ isApplicationQueue ? '申请状态' : isInbound ? '入库状态' : '履约状态' }}</th>
+              <th data-column-key="status">{{ isApplicationQueue ? '申请状态' : isInbound ? '入库状态' : '单据状态' }}</th>
               <th v-if="!isInbound" class="finance-column">开票状态</th>
               <th>备注</th>
               <th class="action-column" data-column-fixed="end" data-resizable="false">操作</th>
@@ -430,6 +430,7 @@
                 <button class="document-link" type="button" @click.stop="openDetail(record)">
                   {{ getRecordNo(record) }}
                 </button>
+                <div v-if="!isInbound && record.originInboundNo" class="secondary-cell">{{ record.originInboundNo }}</div>
               </td>
               <td class="document-type-column">
                 <span class="document-type-tag" :class="`type-${documentTypeFor(record).key}`">
@@ -461,8 +462,11 @@
                 </div>
               </td>
               <td v-if="isInbound">
-                <div class="quantity-cell">
+                <div class="quantity-cell" :class="{ 'receipt-quantity-cell': !isApplicationQueue && record.remainingQuantity > 0.0000001 }">
                   <strong>{{ inboundQuantityLabel(record, 'receivedQuantity') }}</strong>
+                  <small v-if="!isApplicationQueue && record.remainingQuantity > 0.0000001" class="secondary-cell">
+                    待收 {{ detailQuantityLabel(record, 'remainingQty') }}
+                  </small>
                 </div>
               </td>
               <td v-if="isApplicationQueue" class="progress-column">
@@ -490,8 +494,10 @@
               <td class="remark-cell" :title="record.remark || ''">{{ record.remark || '' }}</td>
               <td class="action-column" @click.stop>
                 <div class="row-actions">
+                  <button v-if="canCreateInbound(record)" class="table-action receipt-action" type="button" @click="editRecord(record)">登记收货</button>
+                  <button v-if="canSupplement(record)" class="table-action receipt-action" type="button" @click="supplementRecord(record)">补充收货</button>
                   <button
-                    v-if="isInbound"
+                    v-if="canPrintRecord(record)"
                     class="table-action"
                     type="button"
                     title="打印单据"
@@ -588,13 +594,7 @@
           <Pencil :size="15" aria-hidden="true" />修改单据
         </button>
         <button v-if="canAuditRecord(actionMenuRecord)" type="button" role="menuitem" @click="runActionMenuAction('audit')">
-          <Check :size="15" aria-hidden="true" />{{ actionMenuRecord.sourceType === 'inbound-application' ? '审核采购申请' : '补齐采购信息并审核' }}
-        </button>
-        <button v-if="canCreateInbound(actionMenuRecord)" type="button" role="menuitem" @click="runActionMenuAction('create-inbound')">
-          <Plus :size="15" aria-hidden="true" />入库
-        </button>
-        <button v-if="canSupplement(actionMenuRecord)" type="button" role="menuitem" @click="runActionMenuAction('supplement')">
-          <Plus :size="15" aria-hidden="true" />补充入库
+          <Check :size="15" aria-hidden="true" />{{ auditLabel(actionMenuRecord) }}
         </button>
       </div>
     </Teleport>
@@ -638,13 +638,13 @@
               </button>
             </header>
 
-            <div v-if="hasInvoiceTab" class="detail-tabs" role="tablist" aria-label="采购订单详情">
+            <div v-if="canShowDetailInvoices" class="detail-tabs" role="tablist" aria-label="采购订单详情">
               <button id="purchase-document-tab" type="button" role="tab" :aria-selected="detailTab === 'document'" aria-controls="purchase-detail-content" :tabindex="detailTab === 'document' ? 0 : -1" @click="switchDetailTab('document')" @keydown.right.prevent="switchDetailTab('invoice', true)">单据详情</button>
               <button id="purchase-invoice-tab" type="button" role="tab" :aria-selected="detailTab === 'invoice'" aria-controls="purchase-detail-content" :tabindex="detailTab === 'invoice' ? 0 : -1" @click="switchDetailTab('invoice')" @keydown.left.prevent="switchDetailTab('document', true)">发票记录</button>
             </div>
-            <div id="purchase-detail-content" class="detail-modal-body" :class="{ 'invoice-detail-body': detailTab === 'invoice' }" :role="hasInvoiceTab ? 'tabpanel' : undefined" :aria-labelledby="hasInvoiceTab ? `purchase-${detailTab}-tab` : undefined">
+            <div id="purchase-detail-content" class="detail-modal-body" :class="{ 'invoice-detail-body': detailTab === 'invoice' }" :role="canShowDetailInvoices ? 'tabpanel' : undefined" :aria-labelledby="canShowDetailInvoices ? `purchase-${detailTab}-tab` : undefined">
               <PurchaseInvoicePanel
-                v-if="hasInvoiceTab"
+                v-if="canShowDetailInvoices"
                 v-show="detailTab === 'invoice'"
                 ref="invoicePanel"
                 :record="selectedRecord"
@@ -653,22 +653,22 @@
                 @error="showNotice"
               />
               <div v-show="detailTab === 'document'">
-              <div v-if="isInbound" class="detail-overview inbound-detail-overview">
+              <div v-if="isInbound" class="detail-overview inbound-detail-overview" :class="{ 'independent-overview': !selectedRecord.purchaseOrderId }">
                 <div>
-                  <span class="detail-label">{{ selectedRecord.purchaseOrderId ? '申请日期' : '入库日期' }}</span>
+                  <span class="detail-label">{{ isApplicationQueue ? '申请日期' : selectedRecord.inboundId ? '收货日期' : '订单日期' }}</span>
                   <strong>{{ formatDate(recordDate(selectedRecord)) }}</strong>
                 </div>
-                <div>
-                  <span class="detail-label">申请总数量</span>
-                  <strong>{{ detailQuantityLabel(selectedRecord, 'orderedQty') }}</strong>
+                <div v-if="selectedRecord.purchaseOrderId">
+                  <span class="detail-label">{{ isApplicationQueue ? '申请总数量' : '应收数量' }}</span>
+                  <strong>{{ detailQuantityLabel(selectedRecord, isApplicationQueue ? 'orderedQty' : 'expectedQty') }}</strong>
                 </div>
                 <div>
-                  <span class="detail-label">采购数量</span>
-                  <strong>{{ !selectedRecord.purchaseOrderId ? '—' : selectedRecord.actualTotalQuantity == null ? '待补充' : detailQuantityLabel(selectedRecord, 'actualPurchaseQty') }}</strong>
-                </div>
-                <div>
-                  <span class="detail-label">实收数量</span>
+                  <span class="detail-label">{{ selectedRecord.purchaseOrderId ? '累计实收' : '实收数量' }}</span>
                   <strong>{{ detailQuantityLabel(selectedRecord, 'receivedQty') }}</strong>
+                </div>
+                <div v-if="selectedRecord.purchaseOrderId">
+                  <span class="detail-label">剩余待收</span>
+                  <strong>{{ detailQuantityLabel(selectedRecord, 'remainingQty') }}</strong>
                 </div>
                 <div>
                   <span class="detail-label">当前状态</span>
@@ -685,6 +685,8 @@
                   <div><dt>申请人员</dt><dd>{{ selectedRecord.contact || '—' }}</dd></div>
                   <div><dt>门店</dt><dd>{{ selectedRecord.storeName || '—' }}</dd></div>
                   <div><dt>预计到货</dt><dd>{{ selectedRecord.expectedDate || '—' }}</dd></div>
+                  <div v-if="selectedRecord.originInboundNo"><dt>原入库单号</dt><dd>{{ selectedRecord.originInboundNo }}</dd></div>
+                  <div v-else-if="selectedRecord.sourceType === 'warehouse-inbound'"><dt>仓库实收</dt><dd>{{ detailQuantityLabel(selectedRecord, 'warehouseReceivedQty') }}</dd></div>
                 </dl>
 
                 <section class="detail-section order-settlement" aria-label="金额与结算">
@@ -729,19 +731,19 @@
               <section class="detail-section">
                 <div class="section-heading">
                   <h3>采购物料明细</h3>
-                  <span>{{ isInbound ? `共 ${selectedRecord.itemCount} 项物料` : `共 ${selectedRecord.itemCount} 项 · ${selectedRecord.progressBasis === 'lines' ? '已完成 / 总行数' : '实收 / 采购'} ${receiptLabel(selectedRecord)}` }}</span>
+                  <span>{{ isInbound || independentOrderDetail ? `共 ${selectedRecord.itemCount} 项物料` : `共 ${selectedRecord.itemCount} 项 · ${selectedRecord.progressBasis === 'lines' ? '已完成 / 总行数' : '实收 / 采购'} ${receiptLabel(selectedRecord)}` }}</span>
                 </div>
                 <div class="detail-items-scroll">
-                  <table v-table-layout="{ storageKey: `purchase-${mode}-detail-items`, resizeMode: 'fit' }" class="detail-items-table" :class="{ 'inbound-items-table': isInbound }">
+                  <table v-table-layout="{ storageKey: `purchase-${mode}-detail-items${independentOrderDetail || (isInbound && !selectedRecord.purchaseOrderId) ? '-independent' : ''}`, resizeMode: 'fit' }" class="detail-items-table" :class="{ 'inbound-items-table': isInbound }">
                     <colgroup v-if="isInbound">
                       <col style="width: 115px">
                       <col style="width: 130px">
                       <col style="width: 130px">
                       <col style="width: 75px">
-                      <col style="width: 160px">
-                      <col style="width: 160px">
+                      <col v-if="selectedRecord.purchaseOrderId" style="width: 160px">
+                      <col v-if="selectedRecord.purchaseOrderId" style="width: 160px">
                       <col style="width: 140px">
-                      <col style="width: 115px">
+                      <col v-if="selectedRecord.purchaseOrderId" style="width: 115px">
                       <col>
                     </colgroup>
                     <colgroup v-else>
@@ -751,9 +753,9 @@
                       <col style="width: 6%">
                       <col style="width: 10%">
                       <col style="width: 9%">
-                      <col style="width: 11%">
+                      <col v-if="!independentOrderDetail" style="width: 11%">
                       <col style="width: 9%">
-                      <col style="width: 10%">
+                      <col v-if="!independentOrderDetail" style="width: 10%">
                       <col style="width: 9%">
                       <col style="width: 9%">
                     </colgroup>
@@ -764,11 +766,11 @@
                         <th>规格型号</th>
                         <th>单位</th>
                         <th v-if="!isInbound">采购供应商</th>
-                        <th v-if="isInbound">申请数量</th>
-                        <th data-column-key="expected-quantity">{{ isInbound ? '应收数量' : '申请数量' }}</th>
-                        <th v-if="!isInbound">实际采购数量</th>
-                        <th>累计实收</th>
-                        <th data-min-width="100">履约进度</th>
+                        <th v-if="isInbound && selectedRecord.purchaseOrderId">{{ isApplicationQueue ? '申请数量' : '应收数量' }}</th>
+                        <th v-if="!isInbound || selectedRecord.purchaseOrderId" data-column-key="expected-quantity">{{ isInbound ? '剩余待收' : independentOrderDetail ? '仓库实收' : '申请数量' }}</th>
+                        <th v-if="!isInbound && !independentOrderDetail">实际采购数量</th>
+                        <th>{{ independentOrderDetail ? '已入库数量' : isInbound && !selectedRecord.purchaseOrderId ? '实收数量' : '累计实收' }}</th>
+                        <th v-if="showItemProgress" data-min-width="100">履约进度</th>
                         <th v-if="isInbound">备注</th>
                         <th v-if="!isInbound" data-column-key="采购单价">未税单价</th>
                         <th v-if="!isInbound" data-column-key="金额">未税金额</th>
@@ -781,14 +783,14 @@
                         <td>{{ item.specification || '—' }}</td>
                         <td>{{ item.unit }}</td>
                         <td v-if="!isInbound" :title="item.supplierName || selectedRecord.supplierName">{{ item.supplierName || '—' }}</td>
-                        <td v-if="isInbound">{{ item.orderedQty == null ? '—' : formatNumber(item.orderedQty) }}</td>
-                        <td>{{ formatNumber(isInbound ? item.expectedQty : item.quantity) }}</td>
-                        <td v-if="!isInbound">{{ item.actualPurchaseQty == null ? '待补充' : formatNumber(item.actualPurchaseQty) }}</td>
+                        <td v-if="isInbound && selectedRecord.purchaseOrderId">{{ formatNumber(isApplicationQueue ? item.orderedQty : item.expectedQty) }}</td>
+                        <td v-if="!isInbound || selectedRecord.purchaseOrderId">{{ formatNumber(isInbound ? item.remainingQty : independentOrderDetail ? item.warehouseReceivedQty : item.quantity) }}</td>
+                        <td v-if="!isInbound && !independentOrderDetail">{{ item.actualPurchaseQty == null ? '待补充' : formatNumber(item.actualPurchaseQty) }}</td>
                         <td>
                           {{ formatNumber(item.receivedQty ?? 0) }}
-                          <small v-if="Number(item.receivedQty) > Number(item.expectedQty ?? item.quantity)" class="secondary-cell">超收 {{ formatNumber(Number(item.receivedQty) - Number(item.expectedQty ?? item.quantity)) }}</small>
+                          <small v-if="showItemProgress && Number(item.receivedQty) > Number(item.expectedQty ?? item.quantity)" class="secondary-cell">超收 {{ formatNumber(Number(item.receivedQty) - Number(item.expectedQty ?? item.quantity)) }}</small>
                         </td>
-                        <td>
+                        <td v-if="showItemProgress">
                           <div class="detail-item-progress">
                             <span class="progress-track">
                               <i :style="{ width: `${Math.min(100, itemProgress(item))}%` }"></i>
@@ -805,19 +807,19 @@
                       <tr>
                         <template v-if="isInbound">
                           <td colspan="4" class="detail-total-label">合计</td>
-                          <td>{{ detailQuantityLabel(selectedRecord, 'orderedQty') }}</td>
-                          <td>{{ detailQuantityLabel(selectedRecord, 'expectedQty') }}</td>
+                          <td v-if="selectedRecord.purchaseOrderId">{{ detailQuantityLabel(selectedRecord, isApplicationQueue ? 'orderedQty' : 'expectedQty') }}</td>
+                          <td v-if="selectedRecord.purchaseOrderId">{{ detailQuantityLabel(selectedRecord, 'remainingQty') }}</td>
                           <td>{{ detailQuantityLabel(selectedRecord, 'receivedQty') }}</td>
-                          <td class="detail-progress-total">—</td>
+                          <td v-if="selectedRecord.purchaseOrderId" class="detail-progress-total">—</td>
                           <td></td>
                         </template>
                         <template v-else>
                           <td colspan="4" class="detail-total-label">合计</td>
                           <td>—</td>
-                          <td>{{ hasMixedUnits(selectedRecord) ? '—' : formatNumber(detailTotals.plannedQuantity) }}</td>
-                          <td>{{ selectedRecord.actualTotalQuantity == null || hasMixedUnits(selectedRecord) ? '—' : formatNumber(selectedRecord.actualTotalQuantity) }}</td>
+                          <td>{{ independentOrderDetail ? detailQuantityLabel(selectedRecord, 'warehouseReceivedQty') : hasMixedUnits(selectedRecord) ? '—' : formatNumber(detailTotals.plannedQuantity) }}</td>
+                          <td v-if="!independentOrderDetail">{{ selectedRecord.actualTotalQuantity == null || hasMixedUnits(selectedRecord) ? '—' : formatNumber(selectedRecord.actualTotalQuantity) }}</td>
                           <td>{{ hasMixedUnits(selectedRecord) ? '—' : formatNumber(detailTotals.receivedQuantity) }}</td>
-                          <td class="detail-progress-total">—</td>
+                          <td v-if="showItemProgress" class="detail-progress-total">—</td>
                           <td>—</td>
                           <td>¥ {{ formatMoney(detailTotals.amount) }}</td>
                         </template>
@@ -827,7 +829,7 @@
                 </div>
               </section>
 
-              <section v-if="!isInbound && selectedRecord.batches?.length" class="detail-section">
+              <section v-if="selectedRecord.batches?.length" class="detail-section">
                 <div class="section-heading">
                   <h3>入库批次</h3>
                   <span>共 {{ selectedRecord.batches.length }} 批</span>
@@ -860,7 +862,8 @@
                         <td v-if="itemIndex === 0" :rowspan="batch.items?.length || 1">{{ batch.warehouseName || '—' }}</td>
                         <td v-if="itemIndex === 0" :rowspan="batch.items?.length || 1">{{ getBatchStatusLabel(batch.status) }}</td>
                         <td v-if="itemIndex === 0" :rowspan="batch.items?.length || 1">
-                          <button class="document-link" type="button" @click="viewBatch(batch)">查看</button>
+                          <button v-if="isInbound" class="document-link" type="button" @click="viewBatch(batch)">查看</button>
+                          <span v-else>{{ batch.documentNo || '—' }}</span>
                         </td>
                       </tr>
                     </tbody>
@@ -881,27 +884,24 @@
               </button>
               <div class="footer-actions">
                 <button v-if="canAuditRecord(selectedRecord)" class="button button-primary" type="button" @click="auditRecord(selectedRecord)">
-                  {{ selectedRecord.sourceType === 'inbound-application' ? '审核采购申请' : '补充采购信息并审核' }}
+                  {{ auditLabel(selectedRecord) }}
                 </button>
-                <button v-if="!isInbound && ['approved', 'partial'].includes(selectedRecord.status)" class="button button-secondary" type="button" @click="router.push({ name: 'admin-purchase-inbound-create', query: { purchaseOrderId: selectedRecord.id } })">
-                  登记本次收货
-                </button>
-                <button v-if="isInbound" class="button button-secondary" type="button" @click="printRecord(selectedRecord)">
+                <button v-if="canPrintRecord(selectedRecord)" class="button button-secondary" type="button" @click="printRecord(selectedRecord)">
                   <Printer :size="16" aria-hidden="true" />打印单据
                 </button>
                 <button v-if="canCreateInbound(selectedRecord)" class="button button-primary" type="button" @click="editRecord(selectedRecord)">
-                  创建采购入库单
+                  登记本次收货
                 </button>
                 <button v-if="canSupplement(selectedRecord)" class="button button-primary" type="button" @click="supplementRecord(selectedRecord)">
-                  <Plus :size="16" aria-hidden="true" />补充入库
+                  <Plus :size="16" aria-hidden="true" />补充收货
                 </button>
                 <button v-if="canEdit(selectedRecord)" class="button button-primary" type="button" @click="editRecord(selectedRecord)">
                   修改单据
                 </button>
-                <button v-if="hasInvoiceTab && invoiceActionState?.fullyBilled && invoiceActionState.canReverse" class="button button-danger" type="button" :disabled="invoiceActionState.busy || !invoiceActionState.canRevoke" :title="invoiceActionState.reverseUnavailableReason" @click="invoicePanel.requestReverse()">
+                <button v-if="canShowDetailInvoices && invoiceActionState?.fullyBilled && invoiceActionState.canReverse" class="button button-danger" type="button" :disabled="invoiceActionState.busy || !invoiceActionState.canRevoke" :title="invoiceActionState.reverseUnavailableReason" @click="invoicePanel.requestReverse()">
                   <RotateCcw :size="16" aria-hidden="true" />撤销发票
                 </button>
-                <button v-else-if="hasInvoiceTab && invoiceActionState?.canCreate && !invoiceActionState.fullyBilled && invoiceActionState.hasSources" class="button button-primary" type="button" :disabled="invoiceActionState.busy || !invoiceActionState.canRegister" @click="registerInvoiceFromDetail">
+                <button v-else-if="canShowDetailInvoices && invoiceActionState?.canCreate && !invoiceActionState.fullyBilled && invoiceActionState.hasSources" class="button button-primary" type="button" :disabled="invoiceActionState.busy || !invoiceActionState.canRegister" @click="registerInvoiceFromDetail">
                   <FilePlus2 :size="16" aria-hidden="true" />登记发票
                 </button>
               </div>
@@ -944,7 +944,7 @@ import PurchaseInvoicePanel from '@/components/admin/purchase/PurchaseInvoicePan
 import { useUserStore } from '@/stores/user'
 import { ADMIN_PURCHASE_ORDER_PERMISSIONS, filterAccessibleOptions } from '@/utils/accessControl'
 import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
-import { canEditReceivedPurchaseInbound, purchaseReturnStatusLabels } from '@/composables/documents/documentModels'
+import { purchaseReturnStatusLabels } from '@/composables/documents/documentModels'
 import { filterActiveStores } from '@/utils/storeHelper'
 import { invoiceLabels, operationKey, paymentLabels, fulfillmentLabel } from '@/utils/supplierFinance'
 
@@ -1239,6 +1239,8 @@ const currentPage = ref(1)
 const pageSize = 30
 const selectedIds = ref(new Set())
 const selectedRecord = ref(null)
+const independentOrderDetail = computed(() => !isInbound.value && selectedRecord.value?.sourceType === 'warehouse-inbound')
+const showItemProgress = computed(() => isInbound.value ? Boolean(selectedRecord.value?.purchaseOrderId) : !independentOrderDetail.value)
 const detailTaxIncludedAmount = computed(() => {
   const record = selectedRecord.value
   if (!record) return 0
@@ -1264,6 +1266,9 @@ const detailInvoiceId = ref(null)
 const invoicePanel = ref(null)
 const invoiceActionState = computed(() => invoicePanel.value?.actionState)
 const hasInvoiceTab = computed(() => props.mode === 'orders' && userStore.hasPerm('admin.route.purchase.invoices'))
+const canShowDetailInvoices = computed(() => hasInvoiceTab.value && selectedRecord.value
+  && (['approved', 'partial', 'completed'].includes(selectedRecord.value.status)
+    || Number(selectedRecord.value.payableCount) > 0))
 const actionMenuRecord = ref(null)
 const actionMenuElement = ref(null)
 const actionMenuStyle = ref({})
@@ -1297,11 +1302,12 @@ const statusOptions = computed(() => {
   }
   if (isInbound.value) {
     return [
-      { key: 'received_pending_review', label: '已入库待补采购信息', shortLabel: '已入库待补信息' },
+      { key: 'awaiting_receipt', label: '待收货' },
+      { key: 'partial', label: '部分入库' },
       { key: 'pending_review', label: '待审核' },
-      { key: 'reviewed', label: '已审核' },
+      { key: 'received_pending_review', label: '已入库待补采购信息', shortLabel: '历史待补信息', hideWhenEmpty: true },
+      { key: 'reviewed', label: '已入库' },
       { key: 'draft', label: '草稿' },
-      { key: 'posted', label: '已入库', hideWhenEmpty: true },
       { key: 'cancelled', label: '已作废' }
     ]
   }
@@ -1343,6 +1349,9 @@ const matchingRecords = computed(() => {
     if (!query) return true
     const searchable = [
       isReturn.value ? record.documentNo : getRecordNo(record),
+      record.orderNo,
+      record.originInboundNo,
+      ...(record.batches || []).map(batch => batch.documentNo),
       record.supplierName,
       ...(record.supplierNames || []),
       record.storeName,
@@ -1426,9 +1435,12 @@ function getRecordNo(record) {
 
 function documentTypeFor(record) {
   if (isReturn.value) return documentTypes.return
+  if (isInbound.value) {
+    return isApplicationQueue.value ? documentTypes.application
+      : record.purchaseOrderId || record.procurementAuditedAt ? documentTypes.orderInbound : documentTypes.inbound
+  }
   if (record.sourceType === 'inbound-application') return documentTypes.application
-  if (isInbound.value) return record.purchaseOrderId ? documentTypes.orderInbound : documentTypes.inbound
-  if (record.sourceType === 'warehouse-inbound') return documentTypes.inbound
+  if (record.sourceType === 'warehouse-inbound' && !record.procurementAuditedAt) return documentTypes.inbound
   return documentTypes.order
 }
 
@@ -1438,7 +1450,7 @@ function formatDate(value) {
 }
 
 function formatNumber(value) {
-  return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+  return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 }
 
 function detailQuantityLabel(record, field) {
@@ -1466,11 +1478,9 @@ function hasMixedUnits(record) {
   return new Set((record.items || []).map(item => item.unit)).size > 1
 }
 function inboundQuantityLabel(record, field) {
-  if (hasMixedUnits(record)) {
-    return detailQuantityLabel(record, field === 'totalQuantity' && record.purchaseOrderId ? 'expectedQty' : 'receivedQty')
-  }
-  const quantity = field === 'totalQuantity' ? record.totalQuantity ?? record.expectedQuantity : record.receivedQuantity
-  return `${formatNumber(quantity)} ${record.items?.[0]?.unit || ''}`.trim()
+  if (field === 'receivedQuantity') return detailQuantityLabel(record, 'receivedQty')
+  if (!record.purchaseOrderId) return '—'
+  return detailQuantityLabel(record, isApplicationQueue.value ? 'orderedQty' : 'expectedQty')
 }
 function receiptLabel(record) {
   if (isInbound.value && !record.purchaseOrderId) {
@@ -1479,12 +1489,15 @@ function receiptLabel(record) {
   return fulfillmentLabel(record)
 }
 function plannedQuantityLabel(record) {
+  if (record.sourceType === 'warehouse-inbound') return '—'
   if (record.progressBasis === 'lines' || hasMixedUnits(record)) {
     return `${record.totalLineCount || record.itemCount || 0} 行`
   }
   return `${formatNumber(record.requestedTotalQuantity)} ${record.items?.[0]?.unit || ''}`.trim()
 }
 function purchasePaymentLabel(record) {
+  if (['draft', 'pending'].includes(record.status)) return '—'
+  if (record.settlementType === 'none') return '无需结算'
   if (record.purchasePaymentStatus === 'prepaid') return `增加预付 ¥ ${formatMoney(record.prepaidAmount)}`
   if (record.purchasePaymentStatus !== 'paid') return `未付 ¥ ${formatMoney(record.estimatedUnpaidAmount)}`
   return '已结清'
@@ -1512,17 +1525,16 @@ function getBatchStatusLabel(status) {
   return ({
     draft: '草稿',
     pending_review: '待审核',
-    reviewed: '已审核',
+    reviewed: '已入库',
     posted: '已入库',
     cancelled: '已作废'
   })[status] || status
 }
 
 function getStatusClass(status) {
-  if (status === 'pending' || status === 'pending_review' || status === 'received_pending_review' || status === 'draft') return 'pending'
-  if (status === 'approved' || status === 'reviewed') return 'confirmed'
-  if (status === 'partial') return 'processing'
-  if (status === 'completed' || status === 'posted') return 'completed'
+  if (['pending', 'pending_review', 'received_pending_review', 'draft'].includes(status)) return 'unaudited'
+  if (status === 'awaiting_receipt' || (isInbound.value && status === 'partial')) return 'processing'
+  if (['approved', 'partial', 'completed', 'reviewed', 'posted'].includes(status)) return 'completed'
   return 'rejected'
 }
 
@@ -1585,31 +1597,30 @@ async function actReturn() {
 function canEdit(record) {
   if (record.sourceType === 'warehouse-inbound') return false
   if (!isInbound.value) {
-    return userStore.hasPerm(ADMIN_PURCHASE_ORDER_PERMISSIONS.EDIT) && ['draft', 'pending'].includes(record.status)
+    return record.sourceType !== 'inbound-application'
+      && userStore.hasPerm(ADMIN_PURCHASE_ORDER_PERMISSIONS.EDIT) && ['draft', 'pending'].includes(record.status)
   }
-  if (record.procurementAuditedAt || Number(record.payableCount || 0) > 0) return false
-  if (record.sourceType === 'inbound-application' && ['draft', 'pending_review'].includes(record.status)) return true
-  return Boolean(record.editableInboundId) && ['draft', 'pending_review', 'received_pending_review'].includes(record.status)
+  if (!canManageInbound.value || record.procurementAuditedAt) return false
+  if (isApplicationQueue.value) return ['draft', 'pending_review'].includes(record.status)
+  return Boolean(record.editableInboundId)
 }
 
 function canCreateInbound(record) {
-  return isInbound.value && record.status === 'pending' && Boolean(record.purchaseOrderId) && !record.editableInboundId
+  return isInbound.value && canManageInbound.value && record.status === 'awaiting_receipt'
+    && record.remainingQuantity > 0.0000001 && !record.editableInboundId
 }
 
 function canAuditRecord(record) {
-  if (isApplicationQueue.value) {
-    return record.sourceType === 'inbound-application'
-      && record.procurementStatus === 'pending'
-      && canAudit.value
-  }
-  if (isInbound.value) {
-    return record.status === 'received_pending_review' && canAudit.value
-  }
-  return props.mode === 'orders' && record.status === 'pending' && canAudit.value
+  return props.mode === 'orders' && canViewPurchaseOrders.value && record.status === 'pending' && canAudit.value
+}
+
+function auditLabel(record) {
+  if (record.sourceType === 'warehouse-inbound') return '补充采购信息并审核'
+  return record.sourceType === 'inbound-application' ? '审核采购申请' : '审核采购订单'
 }
 
 function hasRowMenuActions(record) {
-  return canEdit(record) || canAuditRecord(record) || canCreateInbound(record) || canSupplement(record)
+  return canEdit(record) || canAuditRecord(record)
 }
 
 function closeActionMenu(restoreFocus = false) {
@@ -1660,8 +1671,6 @@ function runActionMenuAction(action) {
   if (!record) return
   if (action === 'edit' && canEdit(record)) editRecord(record)
   if (action === 'audit') auditRecord(record)
-  if (action === 'create-inbound' && canCreateInbound(record)) editRecord(record)
-  if (action === 'supplement') supplementRecord(record)
 }
 
 function handleActionMenuClickOutside(event) {
@@ -1712,10 +1721,9 @@ async function reverseAuditOrder() {
 }
 
 function canSupplement(record) {
-  return isInbound.value && Boolean(record.purchaseOrderId)
+  return isInbound.value && canManageInbound.value && record.procurementStatus === 'partial'
     && record.remainingQuantity > 0.0000001
     && !record.editableInboundId
-    && record.batches?.some(batch => ['reviewed', 'posted'].includes(batch.status))
 }
 
 function supplementRecord(record) {
@@ -1728,7 +1736,7 @@ function supplementRecord(record) {
 
 function viewBatch(batch) {
   router.push({
-    name: batch.status === 'draft' ? 'admin-purchase-inbound-edit' : 'admin-purchase-inbound-view',
+    name: 'admin-purchase-inbound-view',
     params: { id: batch.id }
   })
 }
@@ -1905,6 +1913,18 @@ async function openLinkedInvoice() {
 
 watch(() => route.query.invoiceId, openLinkedInvoice)
 
+function openNotifiedOrder() {
+  if (isInbound.value || isReturn.value || loading.value || !route.query.documentId) return
+  const warehouseReceipt = route.query.sourceType === 'warehouse-inbound'
+  const id = String(route.query.documentId)
+  const record = orderRecords.value.find(row => warehouseReceipt
+    ? String(row.inboundId || row.originInboundId || '') === id
+    : String(row.id) === id)
+  if (record) openDetail(record)
+}
+
+watch(() => [route.query.documentId, route.query.sourceType], openNotifiedOrder)
+
 function showNotice(message) {
   notice.value = message
   window.clearTimeout(showNotice.timer)
@@ -1935,21 +1955,20 @@ function editRecord(record) {
     else router.push({ name: 'admin-purchase-order-view', params: { id: record.id } })
     return
   }
-  if (record.sourceType === 'inbound-application' && ['draft', 'pending_review'].includes(record.status)) {
+  if (isApplicationQueue.value && canEdit(record)) {
     router.push({ name: 'admin-purchase-inbound-application-edit', params: { id: record.purchaseOrderId } })
     return
   }
-  if (record.status === 'pending' && record.purchaseOrderId) {
+  if (canCreateInbound(record)) {
     router.push({ name: 'admin-purchase-inbound-create', query: { purchaseOrderId: record.purchaseOrderId, productType: record.remainingTypes[0] } })
     return
   }
-  router.push({ name: 'admin-purchase-inbound-edit', params: { id: record.editableInboundId || record.inboundId } })
+  if (canEdit(record)) router.push({ name: 'admin-purchase-inbound-edit', params: { id: record.editableInboundId } })
 }
 
 function auditRecord(record) {
   if (!canAuditRecord(record)) return
   const warehouseInbound = record.sourceType === 'warehouse-inbound'
-    || (isInbound.value && record.status === 'received_pending_review')
   closeDetail()
   router.push({
     name: 'admin-purchase-order-audit',
@@ -1959,16 +1978,20 @@ function auditRecord(record) {
 }
 
 function printRecord(record) {
-  if (!isInbound.value) return
+  if (!canPrintRecord(record)) return
   if (isApplicationQueue.value && record.purchaseOrderId) {
     router.push({ name: 'admin-purchase-inbound-application-view', params: { id: record.purchaseOrderId }, query: { print: '1' } })
     return
   }
   if (record.inboundId) {
     router.push({ name: 'admin-purchase-inbound-view', params: { id: record.inboundId }, query: { print: '1' } })
-  } else if (record.purchaseOrderId) {
-    router.push({ name: 'admin-purchase-inbound-application-view', params: { id: record.purchaseOrderId }, query: { print: '1' } })
   }
+}
+
+function canPrintRecord(record) {
+  return isInbound.value && (isApplicationQueue.value
+    ? Boolean(record.purchaseOrderId)
+    : Boolean(record.inboundId) && ['reviewed', 'posted', 'partial', 'received_pending_review'].includes(record.status))
 }
 
 function exportRecords() {
@@ -2082,14 +2105,14 @@ function normalizeOrder(record) {
 function normalizeInbound(record) {
   const items = (record.items || []).map(item => ({ ...item, goodsName: item.productName || item.goodsName || '', quantity: item.receivedQty || 0, price: item.unitPrice, amount: item.totalAmount }))
   const supplierNames = [...new Set(items.map(item => String(item.supplierName || '').trim()).filter(Boolean))]
-  const status = !record.procurementAuditedAt
-    && !record.purchaseOrderId
-    && record.documentSource === 'other'
-    && ['reviewed', 'posted'].includes(record.status)
-    ? 'received_pending_review'
-    : record.status
+  const independent = !record.purchaseOrderId && record.documentSource === 'other'
+    && record.settlementType === 'pending_supplier'
+  const posted = ['reviewed', 'posted'].includes(record.status)
+  const status = independent && !record.procurementAuditedAt
+    ? (posted ? 'received_pending_review' : record.status === 'draft' ? 'pending_review' : record.status)
+    : posted ? 'reviewed' : record.status
   const editableInboundId = !record.procurementAuditedAt && Number(record.payableCount || 0) === 0
-    && (record.status === 'draft' || canEditReceivedPurchaseInbound(record)) ? record.id : null
+    && record.status === 'draft' ? record.id : null
   return {
     ...record, status, id: record.id, inboundId: record.id, editableInboundId, inboundNo: record.documentNo || '', documentDate: record.documentDate || '', supplierName: record.supplierName || supplierNames.join('、'), supplierNames,
     warehouseName: record.warehouseName || '', inspector: record.inspector || '', qualityNo: record.qualityNo || '', itemSummary: items.map(item => item.goodsName).filter(Boolean).slice(0, 2).join('、') + (items.length > 2 ? ' 等' : ''), itemCount: items.length,
@@ -2107,9 +2130,9 @@ function normalizePurchaseInbound(record, batches) {
     .map(item => ({
       ...item,
       goodsName: item.productName || item.goodsName || '',
-      expectedQty: Number(item.effectivePurchaseQty),
+      expectedQty: Number(item.effectivePurchaseQty ?? item.actualPurchaseQty ?? item.orderedQty ?? 0),
       receivedQty: Number(item.receivedQty || 0),
-      remainingQty: Number(item.remainingQty),
+      remainingQty: Number(item.remainingQty || 0),
       quantity: Number(item.receivedQty || 0),
       price: item.unitPrice,
       amount: item.unitPrice == null ? null : Number((Number(item.receivedQty || 0) * Number(item.unitPrice)).toFixed(2))
@@ -2138,11 +2161,13 @@ function normalizePurchaseInbound(record, batches) {
     remainingQuantity,
     remainingTypes,
     totalAmount: auditedBatches.length ? auditedBatches.reduce((sum, batch) => sum + batch.totalAmount, 0) : order.totalAmount,
-    status: record.status === 'pending'
-      ? 'pending_review'
-      : record.sourceType === 'inbound-application' && record.status === 'draft'
-        ? 'draft'
-        : draft ? 'draft' : auditedBatches.length ? (remainingQuantity > 0.0000001 ? 'partial' : 'reviewed') : 'pending',
+    status: ({
+      pending: 'pending_review',
+      draft: 'draft',
+      approved: draft ? 'draft' : 'awaiting_receipt',
+      partial: draft ? 'draft' : 'partial',
+      completed: 'reviewed'
+    })[order.status] || order.status,
     remark: record.remark || '',
     items,
     batches
@@ -2171,7 +2196,7 @@ async function refreshData(showMessage = true) {
     }
     const inbound = isInbound.value
     const [orderData, inboundData, storeData] = await Promise.all([
-      request.get('/purchase-orders', { params: { excludeWarehouseInbound: 1 } }),
+      request.get('/purchase-orders', inbound ? { params: { excludeWarehouseInbound: 1 } } : undefined),
       inbound ? request.get('/stock-inbounds', { params: { businessType: 'purchase' } }) : null,
       request.get('/stores').catch(() => null)
     ])
@@ -2180,20 +2205,32 @@ async function refreshData(showMessage = true) {
       stores.value = storeData
       validateStoreFilter()
     }
+    const orders = Array.isArray(orderData) ? orderData : []
     if (inbound) {
       const actualRecords = (Array.isArray(inboundData) ? inboundData : []).map(normalizeInbound)
-      applicationRecords.value = (Array.isArray(orderData) ? orderData : [])
+      const batchesByOrder = new Map()
+      for (const record of actualRecords) {
+        if (!record.purchaseOrderId) continue
+        const key = String(record.purchaseOrderId)
+        if (!batchesByOrder.has(key)) batchesByOrder.set(key, [])
+        batchesByOrder.get(key).push(record)
+      }
+      applicationRecords.value = orders
         .filter(order => order.sourceType === 'inbound-application'
           && !order.inboundDeletedAt
           && ['draft', 'pending'].includes(order.status))
         .map(order => normalizePurchaseInbound(order, []))
         .filter(record => record.items.length)
-      inboundRecords.value = actualRecords
+      const receiptOrders = orders
+        .filter(order => !order.inboundDeletedAt && ['approved', 'partial', 'completed', 'confirmed'].includes(order.status))
+        .map(order => normalizePurchaseInbound(order, batchesByOrder.get(String(order.orderId || order.id)) || []))
+      const groupedOrderIds = new Set(receiptOrders.map(row => String(row.purchaseOrderId)))
+      inboundRecords.value = [
+        ...actualRecords.filter(row => !row.purchaseOrderId || !groupedOrderIds.has(String(row.purchaseOrderId))),
+        ...receiptOrders
+      ]
     } else {
-      orderRecords.value = (Array.isArray(orderData) ? orderData : [])
-        .filter(order => order.sourceType !== 'inbound-application'
-          || !['draft', 'pending'].includes(order.status))
-        .map(normalizeOrder)
+      orderRecords.value = orders.map(normalizeOrder)
     }
     const availableIds = new Set(filteredRecords.value
       .filter(canSelectForDeletion)
@@ -2211,7 +2248,10 @@ async function refreshData(showMessage = true) {
     if (isReturn.value) returnError.value = message
     else showNotice(message)
   } finally {
-    if (version === refreshVersion) loading.value = false
+    if (version === refreshVersion) {
+      loading.value = false
+      if (!route.query.invoiceId && !detailModalOpen.value) openNotifiedOrder()
+    }
   }
 }
 
@@ -3529,6 +3569,12 @@ onBeforeUnmount(() => {
   border-color: #f3c887;
 }
 
+.status-unaudited {
+  color: #b4232f;
+  background: #fff1f2;
+  border-color: #f3bec4;
+}
+
 .status-confirmed {
   color: #16647a;
   background: #e7f5f8;
@@ -3657,6 +3703,18 @@ onBeforeUnmount(() => {
   width: 76px !important;
 }
 
+.is-inbound:not(.is-application-queue) .records-table .action-column {
+  width: 128px !important;
+}
+
+.table-action.receipt-action {
+  width: auto;
+  padding: 0 7px;
+  color: var(--accent-dark);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .is-inbound .records-table .quantity-cell {
   justify-content: flex-start;
 }
@@ -3670,6 +3728,7 @@ onBeforeUnmount(() => {
 }
 
 .is-inbound .detail-overview { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.is-inbound .detail-overview.independent-overview { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .is-inbound .inbound-detail-overview > div:last-child {
   width: max-content;
   align-items: flex-start;
@@ -3687,6 +3746,12 @@ onBeforeUnmount(() => {
   gap: 3px;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.is-inbound .receipt-quantity-cell {
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
 }
 
 .is-inbound .quantity-cell span {
@@ -4571,7 +4636,7 @@ onBeforeUnmount(() => {
     grid-template-columns: 1fr 1fr;
   }
 
-.is-inbound .detail-overview { grid-template-columns: 1fr 1fr; }
+.is-inbound .detail-overview, .is-inbound .detail-overview.independent-overview { grid-template-columns: 1fr 1fr; }
 .is-inbound .inbound-detail-overview > div:last-child { grid-column: 1 / -1; }
 
   .page-notice {

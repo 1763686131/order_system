@@ -2,8 +2,10 @@
 
 import threading
 import json
+import sqlite3
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from uuid import uuid4
 
 from flask import Blueprint, jsonify, request
 
@@ -15,7 +17,7 @@ from utils.notifications import create_audit_notifications, complete_audit_notif
 from utils.permission_catalog import ADMIN_PURCHASE_ORDER_PERMISSIONS, ADMIN_ROUTE_BRANCH_PERMISSIONS
 from utils.supplier_ledger import (
     FinanceError, balance, business_date, cents, check_scope, check_version, idempotent_result,
-    inbound_purchase_finance, save_operation, scope_sql, source_summary,
+    inbound_purchase_finance, post_inbound_payables, save_operation, scope_sql, source_summary,
 )
 
 
@@ -569,10 +571,19 @@ def _serialize_order(conn, row, include_items=True):
     order["completedLineCount"] = sum(item["remainingQty"] <= 0.0000001 for item in items)
     order["totalLineCount"] = len(items)
     order["receivedQuantity"] = sum(item["receivedQty"] for item in items)
-    order["inboundCount"] = conn.execute(
-        "SELECT COUNT(*) AS count FROM stock_inbounds WHERE purchase_order_id = ?",
+    receipts = conn.execute(
+        """SELECT COUNT(*) AS count,
+                  MAX(CASE WHEN procurement_audited_at IS NOT NULL THEN id END) AS origin_id,
+                  MAX(CASE WHEN procurement_audited_at IS NOT NULL THEN document_no END) AS origin_no,
+                  MAX(CASE WHEN procurement_audited_at IS NOT NULL THEN settlement_type END) AS settlement_type
+           FROM stock_inbounds WHERE purchase_order_id = ?""",
         (row["id"],),
-    ).fetchone()["count"]
+    ).fetchone()
+    order["inboundCount"] = receipts["count"]
+    if receipts["origin_id"]:
+        order["originInboundId"] = receipts["origin_id"]
+        order["originInboundNo"] = receipts["origin_no"]
+        order["settlementType"] = receipts["settlement_type"]
     order["hasInbound"] = order["inboundCount"] > 0
     order["fulfillmentProgress"] = min(100, round(
         (order["receivedQuantity"] / order["totalQuantity"] if order["progressBasis"] == "quantity" and order["totalQuantity"]
@@ -581,10 +592,11 @@ def _serialize_order(conn, row, include_items=True):
 
 
 def _serialize_received_purchase_order(conn, row):
-    """Expose a received warehouse document in the procurement order queue."""
+    """Show an independent warehouse receipt in the procurement order queue."""
     from routes.stock_inbounds import _serialize_document
 
     inbound = _serialize_document(conn, row)
+    posted = row["status"] in ("reviewed", "posted")
     items = []
     for source in inbound["items"]:
         warehouse = conn.execute(
@@ -595,12 +607,13 @@ def _serialize_received_purchase_order(conn, row):
             **source, "orderItemId": source["id"], "inboundItemId": source["id"],
             "warehouseName": warehouse["name"] if warehouse else "",
             "orderedQty": quantity, "actualPurchaseQty": quantity,
-            "effectivePurchaseQty": quantity, "remainingQty": 0,
-            "fulfillmentProgress": 100,
+            "effectivePurchaseQty": quantity, "warehouseReceivedQty": quantity,
+            "receivedQty": quantity if posted else 0, "remainingQty": 0 if posted else quantity,
+            "fulfillmentProgress": 100 if posted else 0,
             "amount": None if source["unitPrice"] is None else
                 round(source["totalAmount"] - source["taxAmount"], 2),
         })
-    completed = inbound["financialStatus"] in ("payable_confirmed", "not_required")
+    completed = bool(inbound["procurementAuditedAt"])
     finance = inbound_purchase_finance(row)
     payment_amount = finance.get("payment_amount", inbound["totalAmount"])
     other_fees = finance.get("other_fees", 0)
@@ -614,16 +627,17 @@ def _serialize_received_purchase_order(conn, row):
         "sourceType": "warehouse-inbound", "inboundId": row["id"],
         "orderNo": inbound["documentNo"], "orderDate": inbound["documentDate"],
         "status": "completed" if completed else "pending",
+        "auditedAt": inbound["procurementAuditedAt"], "auditedBy": inbound["procurementAuditedBy"],
         "inboundStatus": inbound["status"], "expectedDate": inbound["documentDate"],
         "items": items, "orderItems": items,
         "totalTaxAmount": inbound["totalTax"],
         "totalTaxIncludedAmount": inbound["totalAmount"],
         "requestedTotalQuantity": inbound["totalQuantity"],
         "actualTotalQuantity": inbound["totalQuantity"],
-        "receivedQuantity": inbound["totalQuantity"], "fulfillmentProgress": 100,
+        "receivedQuantity": inbound["totalQuantity"] if posted else 0, "fulfillmentProgress": 100 if posted else 0,
         "progressBasis": "quantity" if len({item["unit"] for item in items}) == 1 else "lines",
-        "completedLineCount": len(items), "totalLineCount": len(items),
-        "inboundCount": 1, "hasInbound": True, "batches": [inbound],
+        "completedLineCount": len(items) if posted else 0, "totalLineCount": len(items),
+        "inboundCount": int(posted), "hasInbound": posted, "batches": [inbound],
         "estimatedAmount": estimated_amount, "paymentAmount": payment_amount,
         "currentPayment": current_payment, "otherFees": other_fees,
         "estimatedUnpaidAmount": max(0, round(estimated_amount - current_payment, 2)),
@@ -770,6 +784,75 @@ def _post_order_bank_payment(conn, order, source_type="purchase_order_payment"):
     )
 
 
+def _convert_independent_receipt(conn, receipt, items, finance):
+    """Create the purchase order and link the original receipt in the audit transaction."""
+    from routes.stock_inbounds import _complete_inbound_audit_notifications, _post_items
+
+    order_items = [{
+        **item,
+        "inbound_item_id": item["id"],
+        "category_id": None,
+        "category_name": "",
+        "ordered_qty": item["received_qty"],
+        "actual_purchase_qty": item["received_qty"],
+        "amount": round(item["total_amount"] - item["tax_amount"], 2),
+    } for item in items]
+    supplier_ids = {item["supplier_id"] for item in order_items}
+    supplier_id = next(iter(supplier_ids)) if len(supplier_ids) == 1 else None
+    audited_at = _now()
+    auditor = current_identity()
+    order_id = conn.execute(
+        """INSERT INTO purchase_orders (
+               order_no, order_date, expected_date, store_id, supplier_id, remark,
+               purchaser, creator, payment_amount, other_fees, settlement_account, current_payment,
+               invoice_required, payment_method, payment_account_id, status, total_quantity, total_amount,
+               audited_by, audited_at, created_by, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            f"TEMP-{uuid4().hex}", receipt["document_date"], receipt["document_date"],
+            receipt["store_id"], supplier_id, finance["remark"], finance["purchaser"], auditor,
+            finance["payment_amount"], finance["other_fees"], finance["settlement_account"],
+            finance["current_payment"], finance["invoice_required"], finance["payment_method"],
+            finance["payment_account_id"], receipt["total_quantity"],
+            round(receipt["total_amount"] - receipt["total_tax"], 2), auditor, audited_at,
+            auditor, receipt["created_at"], audited_at,
+        ),
+    ).lastrowid
+    conn.execute("UPDATE purchase_orders SET order_no = ? WHERE id = ?",
+                 (_make_order_no(receipt["document_date"], order_id), order_id))
+    _insert_items(conn, order_id, order_items)
+    for order_item, inbound_item in zip(order_items, items):
+        inbound_item["purchase_order_item_id"] = order_item["id"]
+        conn.execute(
+            """UPDATE stock_inbound_items SET purchase_order_item_id = ?, expected_qty = received_qty
+               WHERE id = ? AND inbound_id = ?""",
+            (order_item["id"], order_item["inbound_item_id"], receipt["id"]),
+        )
+        if inbound_item["payable_transaction_id"]:
+            conn.execute(
+                """UPDATE supplier_account_transactions SET purchase_order_id = ?, purchase_order_item_id = ?
+                   WHERE source_type = 'stock_inbound' AND source_id = ? AND source_item_id = ?""",
+                (order_id, order_item["id"], receipt["id"], inbound_item["id"]),
+            )
+    conn.execute(
+        """UPDATE stock_inbounds SET purchase_order_id = ?, document_source = 'purchase-order',
+           supplier_id = ?, procurement_finance = ?, procurement_audited_by = ?, procurement_audited_at = ?,
+           status = 'reviewed', posted_at = COALESCE(posted_at, ?),
+           audited_by = CASE WHEN status = 'draft' THEN ? ELSE audited_by END,
+           updated_at = ?, version = version + 1 WHERE id = ?""",
+        (order_id, supplier_id, json.dumps(finance, ensure_ascii=False), auditor, audited_at,
+         audited_at, auditor, audited_at, receipt["id"]),
+    )
+    linked_receipt = conn.execute("SELECT * FROM stock_inbounds WHERE id = ?", (receipt["id"],)).fetchone()
+    if receipt["status"] == "draft":
+        _post_items(conn, linked_receipt, items)
+    order = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (order_id,)).fetchone()
+    _post_order_bank_payment(conn, order)
+    post_inbound_payables(conn, linked_receipt, items)
+    _complete_inbound_audit_notifications(conn, receipt["id"])
+    return order
+
+
 @purchase_orders_bp.route("/purchase-orders", methods=["GET"])
 def list_purchase_orders():
     requested_status = _text(request.args.get("status"))
@@ -792,11 +875,19 @@ def list_purchase_orders():
             if can_read_purchase_orders and request.args.get("excludeWarehouseInbound") != "1":
                 scoped, inbound_params = scope_sql(alias="stock_inbounds")
                 received = conn.execute(
-                    """SELECT * FROM stock_inbounds WHERE purchase_order_id IS NULL
-                       AND document_source = 'other' AND status IN ('reviewed', 'posted')"""
+                    """SELECT * FROM stock_inbounds WHERE purchase_order_id IS NULL AND document_source = 'other'
+                       AND status IN ('draft', 'reviewed', 'posted')
+                       AND (settlement_type = 'pending_supplier' OR procurement_audited_at IS NOT NULL)"""
                     + scoped + " ORDER BY document_date DESC, id DESC", inbound_params,
                 ).fetchall()
                 for row in received:
+                    warehouse_ids = [line["warehouse_id"] or row["warehouse_id"] for line in conn.execute(
+                        "SELECT warehouse_id FROM stock_inbound_items WHERE inbound_id = ?", (row["id"],),
+                    )]
+                    try:
+                        check_scope(row["store_id"], [row["warehouse_id"], *warehouse_ids])
+                    except FinanceError:
+                        continue
                     order = _serialize_received_purchase_order(conn, row)
                     if not requested_status or order["status"] == requested_status:
                         orders.append(order)
@@ -812,14 +903,18 @@ def list_purchase_orders():
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["orders"])
 def get_received_purchase_order(inbound_id):
     from routes.supplier_finance import inbound_row
+    from routes.stock_inbounds import is_independent_purchase
 
-    if not admin_permission_granted(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["orders"]):
-        return jsonify({"success": False, "message": "无权查看采购订单"}), 403
     try:
         with get_db() as conn:
-            row, _ = inbound_row(conn, inbound_id, require_pending=False)
-            if row["status"] not in ("reviewed", "posted"):
-                raise FinanceError("仓库尚未完成入库，不能进入采购审核", 409)
+            row, _ = inbound_row(conn, inbound_id, require_pending=False, allow_converted=True)
+            if row["purchase_order_id"]:
+                order = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (row["purchase_order_id"],)).fetchone()
+                return jsonify(_serialize_order(conn, order))
+            if row["status"] not in ("draft", "reviewed", "posted") or not (
+                is_independent_purchase(row) or row["procurement_audited_at"]
+            ):
+                raise FinanceError("该单据不在采购审核流程中", 409)
             return jsonify(_serialize_received_purchase_order(conn, row))
     except FinanceError as exc:
         return jsonify({"success": False, "message": str(exc)}), exc.status
@@ -829,7 +924,7 @@ def get_received_purchase_order(inbound_id):
 @require_admin_permission(ADMIN_PURCHASE_ORDER_PERMISSIONS["audit"])
 def audit_received_purchase_order(inbound_id):
     from routes.supplier_finance import inbound_row, update_inbound_purchasing
-    from utils.supplier_ledger import post_inbound_payables
+    from routes.stock_inbounds import _document_values, _inbound_has_stock_movements, is_independent_purchase
 
     if not admin_permission_granted(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["orders"]):
         return jsonify({"success": False, "message": "无权查看采购订单"}), 403
@@ -840,17 +935,23 @@ def audit_received_purchase_order(inbound_id):
         with _write_lock:
             with get_db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
-                row, items = inbound_row(conn, inbound_id, require_pending=False)
+                row, items = inbound_row(conn, inbound_id, require_pending=False, allow_converted=True)
                 replay, token = idempotent_result(conn, f"received-purchase:{inbound_id}:audit", data)
                 if replay:
                     return jsonify(replay)
-                if row["status"] not in ("reviewed", "posted"):
-                    raise FinanceError("仓库尚未完成入库，不能进入采购审核", 409)
                 if row["procurement_audited_at"]:
                     raise FinanceError("该入库单已完成采购审核", 409)
+                if not is_independent_purchase(row):
+                    raise FinanceError("该单据不在采购审核流程中", 409)
+                if row["status"] not in ("reviewed", "posted"):
+                    if row["status"] != "draft":
+                        raise FinanceError("该单据不在采购审核流程中", 409)
+                    if _inbound_has_stock_movements(conn, row):
+                        raise FinanceError("待审单据已有库存流水，请检查单据状态", 409)
+                    _document_values(conn, {}, existing=dict(row, _items=items), for_post=True)
                 check_version(data, row)
                 requested = data.get("items")
-                if not isinstance(requested, list) or len(requested) != len(items):
+                if not items or not isinstance(requested, list) or len(requested) != len(items):
                     raise ValueError("采购审核必须提交全部入库明细")
                 by_id = {item["id"]: item for item in items}
                 submitted_ids = set()
@@ -862,7 +963,7 @@ def audit_received_purchase_order(inbound_id):
                     if not source or item_id in submitted_ids:
                         raise ValueError("采购明细必须对应原入库单且不能重复")
                     submitted_ids.add(item_id)
-                    for field in ("orderedQty", "actualPurchaseQty", "receivedQty"):
+                    for field in ("orderedQty", "actualPurchaseQty", "receivedQty", "warehouseReceivedQty"):
                         if field in item and _number(item[field]) != _number(source["received_qty"]):
                             raise ValueError("仓库实收数量不能由采购审核修改")
                     for field, column in (
@@ -877,7 +978,7 @@ def audit_received_purchase_order(inbound_id):
                     raise ValueError("入库门店不能由采购审核修改")
                 if data.get("orderDate") is not None and data["orderDate"] != row["document_date"]:
                     raise ValueError("入库日期不能由采购审核修改")
-                updated = update_inbound_purchasing(conn, row, items, data)
+                updated = update_inbound_purchasing(conn, row, items, data, allow_draft=True)
                 finance = {
                     **_purchase_finance_values(
                         conn, data, {"invoice_required": True, **inbound_purchase_finance(row)},
@@ -886,46 +987,28 @@ def audit_received_purchase_order(inbound_id):
                     "purchaser": _text(data.get("purchaser"), 80),
                     "remark": _text(data.get("remark", row["remark"]), 500),
                 }
-                if updated["settlement_type"] == "none" and finance["current_payment"] > 0:
-                    raise ValueError("无需结算的单据不能填写已付金额")
-                conn.execute(
-                    "UPDATE stock_inbounds SET procurement_finance = ? WHERE id = ?",
-                    (json.dumps(finance, ensure_ascii=False), inbound_id),
-                )
-                updated = conn.execute(
-                    "SELECT * FROM stock_inbounds WHERE id = ?", (inbound_id,),
-                ).fetchone()
-                _post_order_bank_payment(conn, {
-                    **finance, "id": inbound_id, "store_id": row["store_id"],
-                    "order_no": row["document_no"], "order_date": row["document_date"],
-                    "version": updated["version"],
-                }, source_type="purchase_inbound_payment")
+                if updated["settlement_type"] == "none":
+                    if finance["current_payment"] > 0:
+                        raise ValueError("无需结算的单据不能填写已付金额")
+                    finance.update(payment_amount=0, other_fees=0, invoice_required=0,
+                                   payment_method="", payment_account_id=None, settlement_account="")
                 current_items = [dict(item) for item in conn.execute(
                     "SELECT * FROM stock_inbound_items WHERE inbound_id = ? ORDER BY line_no, id",
                     (inbound_id,),
                 ).fetchall()]
-                if updated["settlement_type"] == "pending_supplier" and not all(
-                    item["payable_transaction_id"] for item in current_items
-                ):
-                    post_inbound_payables(conn, updated, current_items)
-                audited_at = _now()
-                conn.execute(
-                    """UPDATE stock_inbounds SET procurement_audited_by = ?,
-                       procurement_audited_at = ?, version = version + 1, updated_at = ?
-                       WHERE id = ?""",
-                    (current_identity(), audited_at, audited_at, inbound_id),
-                )
-                updated = conn.execute(
-                    "SELECT * FROM stock_inbounds WHERE id = ?", (inbound_id,)
-                ).fetchone()
+                order = _convert_independent_receipt(conn, updated, current_items, finance)
                 return jsonify(save_operation(conn, token, {
-                    "success": True, "message": "采购审核完成，库存数量保持不变",
-                    "purchaseOrder": _serialize_received_purchase_order(conn, updated),
+                    "success": True, "message": "采购审核通过，已生成采购订单并完成入库",
+                    "purchaseOrder": _serialize_order(conn, order),
                 }))
     except FinanceError as exc:
         return jsonify({"success": False, "message": str(exc)}), exc.status
     except (ValueError, TypeError) as exc:
         return jsonify({"success": False, "message": str(exc)}), 400
+    except sqlite3.IntegrityError as exc:
+        if "purchase_orders.order_no" in str(exc):
+            return jsonify({"success": False, "message": "采购订单号冲突，审核未完成"}), 409
+        raise
 
 
 @purchase_orders_bp.route("/purchase-orders/<int:order_id>", methods=["GET"])
@@ -944,6 +1027,7 @@ def get_purchase_order(order_id):
 
 
 @purchase_orders_bp.route("/purchase-orders/<int:order_id>/available-inbound", methods=["GET"])
+@require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"])
 def get_available_inbound(order_id):
     with get_db() as conn:
         row = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (order_id,)).fetchone()
@@ -1249,6 +1333,8 @@ def delete_purchase_inbound_application(order_id):
 @purchase_orders_bp.route("/purchase-orders/<int:order_id>/audit", methods=["POST"])
 @require_admin_permission(ADMIN_PURCHASE_ORDER_PERMISSIONS["audit"])
 def audit_purchase_order(order_id):
+    if not admin_permission_granted(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["orders"]):
+        return jsonify({"success": False, "message": "无权审核采购订单"}), 403
     data = request.get_json(silent=True) or {}
     try:
         with _write_lock:

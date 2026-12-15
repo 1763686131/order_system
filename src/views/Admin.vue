@@ -1135,7 +1135,7 @@ const currentMenuLabel = computed(() => {
 const desktopMenuLabel = computed(() => {
   if (route.name === 'admin-finance-debt-details') return `财务/${route.params.type === 'payable' ? '应付' : '应收'}欠款/欠款详情`
   if (currentPath.value.startsWith('/admin/purchase/orders/')) {
-    if (route.query.sourceType === 'warehouse-inbound') return '采购/补齐入库采购信息'
+    if (route.query.sourceType === 'warehouse-inbound') return '采购/审核独立入库'
     const action = {
       'admin-purchase-order-create': '新增', 'admin-purchase-order-edit': '修改',
       'admin-purchase-order-audit': '审核', 'admin-purchase-order-view': '查看'
@@ -1145,6 +1145,10 @@ const desktopMenuLabel = computed(() => {
   if (currentPath.value.startsWith('/admin/purchase/inbound/')) {
     if (route.name === 'admin-purchase-inbound-application-create') return '采购/新增采购申请'
     if (route.name === 'admin-purchase-inbound-application-edit') return '采购/修改采购申请'
+    if (route.name === 'admin-purchase-inbound-create') {
+      if (route.query.supplement === '1') return '采购/补充收货'
+      return route.query.purchaseOrderId ? '采购/采购订单收货' : '采购/新增独立入库'
+    }
     return `采购/${route.name === 'admin-purchase-inbound-create' ? '新增' : route.name === 'admin-purchase-inbound-edit' ? '修改' : '查看'}进货单`
   }
   if (currentPath.value.startsWith('/admin/purchase/returns/')) {
@@ -1249,9 +1253,6 @@ const documentListPath = (type) => {
 }
 
 const handleDocumentClose = () => {
-  if (route.name === 'admin-purchase-order-audit' && route.query.sourceType === 'warehouse-inbound') {
-    return router.push('/admin/purchase/inbound')
-  }
   if (['admin-purchase-inbound-application-create', 'admin-purchase-inbound-application-edit'].includes(route.name)) {
     return router.push({ name: 'admin-purchase-inbound', query: { view: 'applications' } })
   }

@@ -356,8 +356,9 @@ export function usePurchaseOrderDocument(props) {
   const config = computed(() => ({
     ...DOCUMENT_TYPES['purchase-order'],
     printType: applicationMode.value ? 'purchase' : undefined,
-    title: auditMode.value ? '审核采购申请'
-      : warehouseInboundMode.value ? '仓库入库详情'
+    title: auditMode.value ? (warehouseInboundMode.value ? '审核独立入库'
+      : form.value.sourceType === 'inbound-application' ? '审核采购申请' : '审核采购订单')
+      : warehouseInboundMode.value ? '采购审核详情'
         : readOnly.value ? '采购申请详情' : savedDocumentId.value ? '编辑采购申请' : '新增采购申请'
   }))
   const statusLabel = computed(() => ({
@@ -637,11 +638,9 @@ export function usePurchaseOrderDocument(props) {
       requireSupplierAndPrice, validation.showValidationHint
     )
   }
-  const close = () => router.push(warehouseInboundMode.value
-    ? { name: 'admin-purchase-inbound' }
-    : applicationMode.value
-      ? { name: 'admin-purchase-inbound', query: { view: 'applications' } }
-      : { name: 'admin-purchase-orders' })
+  const close = () => router.push(applicationMode.value
+    ? { name: 'admin-purchase-inbound', query: { view: 'applications' } }
+    : { name: 'admin-purchase-orders' })
   const save = async (status = 'pending') => {
     if (saving.value || readOnly.value || loading.value || loadFailed.value || !validateForm()) return false
     const isAudit = auditMode.value
@@ -689,12 +688,10 @@ export function usePurchaseOrderDocument(props) {
       })
       if (!response?.success) throw new Error(response?.message || '保存失败')
       savedSuccessfully = true
-      savedDocumentId.value = warehouseInboundMode.value
-        ? response.purchaseOrder?.inboundId || id
-        : response.id || response.purchaseOrder?.orderId || response.purchaseOrder?.id || id
+      savedDocumentId.value = response.id || response.purchaseOrder?.orderId || response.purchaseOrder?.id || id
       if (response.purchaseOrder) normalize(response.purchaseOrder)
       showNotice(warehouseInboundMode.value
-        ? '采购信息已补齐，入库数量未变'
+        ? '采购审核通过，已生成采购订单并完成入库'
         : isAudit ? '采购申请已审核通过' : status === 'pending' ? '采购申请已提交审核' : '采购申请草稿已保存')
       redirectTimer = window.setTimeout(close, 500)
       return true

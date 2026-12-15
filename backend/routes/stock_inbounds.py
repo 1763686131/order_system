@@ -18,10 +18,12 @@ from utils.purchase_pricing import purchase_line_amounts
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.auth import admin_permission_granted, require_admin_permission, current_identity
 from utils.supplier_ledger import (
-    FinanceError, balance, check_scope, check_version, idempotent_result,
+    FinanceError, balance, business_date, check_scope, check_version, idempotent_result,
     post_inbound_payables, reverse_inbound_payables, save_operation, source_summary,
 )
-from utils.permission_catalog import ADMIN_AUDIT_NOTIFICATION_PERMISSIONS, ADMIN_PURCHASE_ORDER_PERMISSIONS
+from utils.permission_catalog import (
+    ADMIN_AUDIT_NOTIFICATION_PERMISSIONS, ADMIN_PURCHASE_ORDER_PERMISSIONS, ADMIN_ROUTE_BRANCH_PERMISSIONS,
+)
 
 
 stock_inbounds_bp = Blueprint(
@@ -84,7 +86,22 @@ def _status(value):
 
 def _is_audited(status):
     """已审核单据才允许生成库存流水。posted 保留用于兼容旧数据。"""
-    return str(status or '').lower() in ('reviewed', 'posted')
+    return str(status or '').strip().lower() in ('reviewed', 'posted')
+
+
+def is_independent_purchase(row):
+    return (
+        not row['purchase_order_id']
+        and row['document_source'] == 'other'
+        and row['settlement_type'] == 'pending_supplier'
+    )
+
+
+def _check_purchase_execution_permission(values):
+    if (values['purchase_order_id'] or is_independent_purchase(values)) and not admin_permission_granted(
+        ADMIN_ROUTE_BRANCH_PERMISSIONS['purchase']['inbound']
+    ):
+        raise FinanceError('请由有采购执行权限的仓库人员登记收货', 403)
 
 
 def _clean_text(value, max_length=None):
@@ -365,10 +382,22 @@ def _document_values(conn, data, existing=None, for_post=False):
     if purchase_order_id is None and supplier_id is not None:
         raise ValueError('有供应商的原材料请通过采购订单入库')
     settlement_type = _clean_text(data.get('settlementType', data.get('settlement_type', existing.get('settlement_type', 'none'))))
+    # Accept submissions from older clients without letting them post stock on save.
+    legacy_submit = data.get('postOnSave', False)
+    if not isinstance(legacy_submit, bool):
+        raise ValueError('postOnSave 必须为布尔值')
+    if legacy_submit:
+        if purchase_order_id or document_source != 'other':
+            raise ValueError('此提交方式仅用于独立采购入库')
+        settlement_type = 'pending_supplier'
     if settlement_type not in ('none', 'pending_supplier'):
         raise ValueError('结算归属只能为无需结算或待补供应商')
     if purchase_order_id or document_source == 'production':
         settlement_type = 'none'
+    independent_purchase = document_source == 'other' and settlement_type == 'pending_supplier'
+    if independent_purchase:
+        document_date = business_date(document_date)
+    require_valid = require_valid or independent_purchase
     workshop = _clean_text(data.get('workshop', data.get('productionWorkshop', existing.get('workshop', ''))), 80)
     if receipt_type == 'raw-material' and require_valid:
         if supplier_id is not None and not conn.execute("SELECT 1 FROM suppliers WHERE id = ? AND status = 'active'", (supplier_id,)).fetchone():
@@ -394,9 +423,11 @@ def _document_values(conn, data, existing=None, for_post=False):
         _validate_purchase_link(conn, purchase_order_id, supplier_id, items, receipt_type, require_valid=require_valid)
     else:
         if any(item.get('supplier_id') for item in items):
-            raise ValueError('独立入库不能填写明细供应商，请使用财务补录流程')
+            raise ValueError('请在采购订单审核时为独立入库补充供应商')
         for item in items:
             item['supplier_assignment_status'] = 'pending' if settlement_type == 'pending_supplier' else 'not_required'
+            if independent_purchase:
+                item['expected_qty'] = None
     for item in items:
         warehouse = conn.execute('SELECT store_id FROM warehouses WHERE id = ?', (item['warehouse_id'],)).fetchone()
         if not warehouse or warehouse['store_id'] != store_id:
@@ -480,22 +511,17 @@ def _validate_purchase_link(conn, purchase_order_id, supplier_id, items, receipt
         ):
             if not item.get(item_field) and order_item[order_field]:
                 item[item_field] = order_item[order_field]
-        remaining = float(order_item['actual_purchase_qty']) - float(order_item['received_qty'] or 0)
-        if item.get('expected_qty') is None:
-            item['expected_qty'] = max(remaining, 0)
-        if item.get('unit_price') is None and order_item['unit_price'] is not None:
-            item['unit_price'] = order_item['unit_price']
+        ordered = order_item['actual_purchase_qty']
+        if ordered is None:
+            ordered = order_item['ordered_qty']
+        remaining = float(ordered) - float(order_item['received_qty'] or 0)
+        item['expected_qty'] = max(remaining, 0)
         item['tax_rate'] = order_item['tax_rate'] if order['invoice_required'] else 0
-        # The inbound line may omit price because the purchase order already
-        # carries it. Recalculate the derived tax and total fields after that
-        # fallback so stock movement and document totals stay consistent.
+        # Source the price from procurement approval and calculate amounts for this batch.
         received = Decimal(str(item.get('received_qty') or 0))
-        unit_price = Decimal(str(item.get('unit_price') or 0))
         tax_rate = Decimal(str(item.get('tax_rate') or 0))
         included_price = order_item['tax_included_price'] if order['invoice_required'] else None
-        if item.get('unit_price') != order_item['unit_price']:
-            included_price = None
-        pricing = purchase_line_amounts(received, unit_price, tax_rate, included_price)
+        pricing = purchase_line_amounts(received, order_item['unit_price'], tax_rate, included_price)
         for field in ('unit_price', 'tax_included_price', 'tax_amount', 'total_amount'):
             item[field] = pricing[field]
     if require_valid and linked == 0:
@@ -613,6 +639,7 @@ def _serialize_document(conn, row, include_items=True):
             ))
     document['financialStatus'] = (
         'payable_confirmed' if document['payableCount'] else
+        'not_required' if document['procurementAuditedAt'] and document['settlementType'] == 'none' else
         'pending_inbound' if document['purchaseOrderId'] else
         'supplier_assigned' if document['settlementType'] == 'pending_supplier' and
             document.get('items') and all(item['supplierId'] and item['unitPrice'] is not None for item in document['items']) else
@@ -626,6 +653,8 @@ def _post_saved_inbound(conn, row, values):
     inbound_id = row['id']
     if row['status'] != 'draft':
         raise FinanceError('只有待审核单据可以审核', 409)
+    if is_independent_purchase(row):
+        raise FinanceError('请在采购订单中审核独立入库单', 409)
     if _inbound_has_stock_movements(conn, row):
         raise FinanceError('该单据已有库存流水，请先检查数据状态', 409)
     checked = _document_values(conn, values, existing=values, for_post=True)
@@ -671,13 +700,19 @@ def _inbound_has_stock_movements(conn, document_row):
     ).fetchone()
 
 
-def _post_on_save_requested(data):
-    value = data.get('postOnSave', False)
-    if not isinstance(value, bool):
-        raise ValueError('postOnSave 必须为布尔值')
-    if value and not admin_permission_granted(ADMIN_AUDIT_NOTIFICATION_PERMISSIONS['stock_inbound']):
-        raise FinanceError('保存并入库需要入库审核权限', 403)
-    return value
+def _notify_inbound_audit(conn, row, warehouse_ids, event_version='submitted'):
+    procurement = is_independent_purchase(row)
+    recipient_scope = [('store', row['store_id'])]
+    recipient_scope.extend(('warehouse', warehouse_id) for warehouse_id in warehouse_ids)
+    create_audit_notifications(
+        conn, 'purchase_inbound' if procurement else 'stock_inbound', row['id'], row['document_no'],
+        event_version=event_version, recipient_scope=recipient_scope if procurement else None,
+    )
+
+
+def _complete_inbound_audit_notifications(conn, inbound_id):
+    complete_audit_notifications(conn, 'stock_inbound', inbound_id)
+    complete_audit_notifications(conn, 'purchase_inbound', inbound_id)
 
 
 def _post_items(conn, document_row, item_rows):
@@ -820,8 +855,7 @@ def _update_purchase_receipts(conn, purchase_order_id, item_rows, direction=1):
         )
     remaining = conn.execute(
         '''
-        SELECT COALESCE(SUM(CASE WHEN actual_purchase_qty > received_qty
-                                THEN actual_purchase_qty - received_qty ELSE 0 END), 0) AS quantity
+        SELECT COALESCE(SUM(MAX(COALESCE(actual_purchase_qty, ordered_qty) - received_qty, 0)), 0) AS quantity
         FROM purchase_order_items WHERE order_id = ?
         ''',
         (purchase_order_id,),
@@ -873,10 +907,11 @@ def _document_insert(conn, values):
             raise ValueError('入库门店必须与采购订单一致')
         for item in values['items']:
             order_item = conn.execute(
-                'SELECT actual_purchase_qty, received_qty FROM purchase_order_items WHERE id = ?',
+                """SELECT COALESCE(actual_purchase_qty, ordered_qty) AS planned_qty, received_qty
+                   FROM purchase_order_items WHERE id = ?""",
                 (item['purchase_order_item_id'],),
             ).fetchone()
-            if order_item and order_item['received_qty'] >= order_item['actual_purchase_qty']:
+            if order_item and order_item['received_qty'] >= order_item['planned_qty']:
                 raise FinanceError('已完成的采购明细不能补充入库', 409)
         previous = conn.execute(
             'SELECT document_no FROM stock_inbounds WHERE purchase_order_id = ? ORDER BY id LIMIT 1',
@@ -917,15 +952,12 @@ def _document_insert(conn, values):
         generated = f"RK{values['document_date'].replace('-', '')[:8]}{inbound_id:03d}"
         _validate_document_number(conn, generated, purchase_order_id, inbound_id)
         conn.execute('UPDATE stock_inbounds SET document_no = ? WHERE id = ?', (generated, inbound_id))
-    row = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
     _insert_items(conn, inbound_id, values['receipt_type'], values['items'])
     if purchase_order_id:
         conn.execute(
             'UPDATE purchase_orders SET inbound_deleted_at = NULL WHERE id = ?',
             (purchase_order_id,),
         )
-    if _is_audited(values['status']):
-        _post_items(conn, row, [dict(item, id=item.get('id')) for item in values['items']])
     return conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
 
 
@@ -972,7 +1004,9 @@ def list_stock_inbounds():
             sql += ' AND settlement_type = ? AND purchase_order_id IS NULL'
             params.append(settlement_type)
         if business_type == 'purchase':
-            sql += " AND document_source IN ('other', 'purchase-order')"
+            sql += """ AND (document_source = 'purchase-order'
+                OR (document_source = 'other'
+                    AND (settlement_type = 'pending_supplier' OR procurement_audited_at IS NOT NULL)))"""
         elif business_type == 'production':
             sql += " AND receipt_type = 'finished-product' AND document_source = 'production'"
         if receipt_type:
@@ -1006,18 +1040,14 @@ def create_stock_inbound():
     data = request.get_json(silent=True) or {}
     requested_status = str(data.get('status') or 'draft').lower()
     try:
-        post_on_save = _post_on_save_requested(data)
         if _is_audited(requested_status):
             return jsonify({'success': False, 'message': '请先保存待审核单据，再调用审核接口'}), 400
         with _write_lock:
             with get_db() as conn:
                 conn.execute('BEGIN IMMEDIATE')
                 values = _document_values(conn, data)
-                if post_on_save:
-                    if values['purchase_order_id'] or values['document_source'] != 'other':
-                        raise ValueError('保存并入库仅用于独立进货单')
-                    values['settlement_type'] = 'pending_supplier'
-                should_post = post_on_save or bool(values['purchase_order_id'])
+                _check_purchase_execution_permission(values)
+                should_post = values['status'] == 'draft' and bool(values['purchase_order_id'])
                 replay, token = idempotent_result(conn, 'inbound:create', data)
                 if replay:
                     check_scope(replay['stockIn']['storeId'], [
@@ -1028,17 +1058,14 @@ def create_stock_inbound():
                 if should_post:
                     row, saved_values = _existing_values(conn, row['id'])
                     row = _post_saved_inbound(conn, row, saved_values)
-                else:
-                    create_audit_notifications(
-                        conn,
-                        "stock_inbound",
-                        row["id"],
-                        row["document_no"],
-                        f"入库单 {row['document_no']} 已提交，请及时审核。",
-                    )
+                elif row['status'] == 'draft':
+                    _notify_inbound_audit(conn, row, {item['warehouse_id'] for item in values['items']})
+                message = '进货单保存成功，实收数量已入库' if should_post else '入库单保存成功'
+                if is_independent_purchase(row) and row['status'] == 'draft':
+                    message = '已提交采购审核'
                 return jsonify(save_operation(conn, token, {
                     'success': True,
-                    'message': '进货单保存成功，实收数量已入库' if should_post else '入库单保存成功',
+                    'message': message,
                     'stockIn': _serialize_document(conn, row), 'id': row['id'],
                 })), 201
     except FinanceError as exc:
@@ -1054,7 +1081,6 @@ def update_stock_inbound(inbound_id):
     data = request.get_json(silent=True) or {}
     requested_status = str(data.get('status') or '').lower()
     try:
-        post_on_save = _post_on_save_requested(data)
         if _is_audited(requested_status):
             return jsonify({'success': False, 'message': '请通过审核接口变更审核状态'}), 400
         with _write_lock:
@@ -1064,47 +1090,32 @@ def update_stock_inbound(inbound_id):
                 if not old_row:
                     return jsonify({'success': False, 'message': '入库单不存在'}), 404
                 check_scope(old_row['store_id'], [item['warehouse_id'] for item in old_values['_items']])
+                _check_purchase_execution_permission(old_row)
                 replay, token = idempotent_result(conn, f'inbound:{inbound_id}:update', data)
                 if replay:
                     return jsonify(replay)
                 payable_count = source_summary(conn, 'source_id', inbound_id)['payableCount']
                 if old_row['procurement_audited_at'] or payable_count:
                     raise FinanceError('采购已审核或已确认应付的单据不可修改', 409)
-                editable_received = (
-                    _is_audited(old_row['status'])
-                    and not old_row['purchase_order_id']
-                    and old_row['document_source'] == 'other'
-                )
-                if _is_audited(old_row['status']) and not editable_received:
+                if _is_audited(old_row['status']):
                     return jsonify({'success': False, 'message': '已审核单据不可修改'}), 409
-                check_scope(old_row['store_id'])
                 check_version(data, old_row)
-                if editable_received and not post_on_save:
-                    raise FinanceError('已入库未审核单据修改时必须保存并入库', 409)
                 values = _document_values(conn, data, existing=old_values)
-                if post_on_save:
-                    if (old_row['status'] != 'draft' and not editable_received) or values['purchase_order_id'] or values['document_source'] != 'other':
-                        raise ValueError('保存并入库仅用于独立进货草稿')
-                    values['settlement_type'] = 'pending_supplier'
-                    values['status'] = 'draft'
-                should_post = post_on_save or bool(values.get('purchase_order_id'))
+                _check_purchase_execution_permission(values)
                 if values.get('purchase_order_id') != old_row['purchase_order_id']:
                     raise ValueError('不能修改入库批次关联的采购订单')
+                if is_independent_purchase(old_row) and not is_independent_purchase(values):
+                    raise ValueError('独立采购入库须由采购人员审核，不能变更审核流程')
+                should_post = values['status'] == 'draft' and bool(values['purchase_order_id'])
                 now = _now()
                 document_no = old_row['document_no'] if old_row['purchase_order_id'] else values['document_no'] or old_row['document_no']
                 _validate_document_number(conn, document_no, values.get('purchase_order_id'), inbound_id)
-                if editable_received:
-                    reverse_inbound_payables(conn, old_row)
-                    try:
-                        _reverse_posted_items(conn, old_row)
-                    except ValueError as exc:
-                        raise FinanceError('原入库库存不足以回退，不能修改该单据', 409) from exc
                 conn.execute(
                     '''
                     UPDATE stock_inbounds SET document_no = ?, document_date = ?, receipt_type = ?,
                         store_id = ?, warehouse_id = ?, supplier_id = ?, purchase_order_id = ?, document_source = ?, workshop = ?, inspector = ?,
                         quality_no = ?, remark = ?, attachments = ?, status = ?, total_quantity = ?,
-                        total_tax = ?, total_amount = ?, posted_at = ?, updated_at = ?
+                        total_tax = ?, total_amount = ?, posted_at = NULL, updated_at = ?
                     WHERE id = ?
                     ''',
                     (
@@ -1112,7 +1123,7 @@ def update_stock_inbound(inbound_id):
                         values['warehouse_id'], values['supplier_id'], values.get('purchase_order_id'), values['document_source'], values['workshop'], values['inspector'],
                         values['quality_no'], values['remark'], json.dumps(values['attachments'], ensure_ascii=False),
                         values['status'], values['total_quantity'], values['total_tax'], values['total_amount'],
-                        now if _is_audited(values['status']) else None, now, inbound_id,
+                        now, inbound_id,
                     ),
                 )
                 conn.execute('DELETE FROM stock_inbound_items WHERE inbound_id = ?', (inbound_id,))
@@ -1121,13 +1132,15 @@ def update_stock_inbound(inbound_id):
                     (values['settlement_type'], values['settlement_remark'], inbound_id),
                 )
                 _insert_items(conn, inbound_id, values['receipt_type'], values['items'])
-                if _is_audited(values['status']):
-                    new_row = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
-                    _post_items(conn, new_row, [dict(item, id=item.get('id')) for item in values['items']])
                 row = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
                 if should_post:
                     row, saved_values = _existing_values(conn, inbound_id)
                     row = _post_saved_inbound(conn, row, saved_values)
+                elif is_independent_purchase(row):
+                    _complete_inbound_audit_notifications(conn, inbound_id)
+                    if row['status'] == 'draft':
+                        _notify_inbound_audit(conn, row, {item['warehouse_id'] for item in values['items']},
+                                              event_version=f"edit:{row['version']}")
                 return jsonify(save_operation(conn, token, {
                     'success': True,
                     'message': '进货单保存成功，实收数量已入库' if should_post else '入库单更新成功',
@@ -1156,7 +1169,7 @@ def cancel_stock_inbound(inbound_id):
                 if _is_audited(row['status']):
                     return jsonify({'success': False, 'message': '已审核单据不能直接删除，请先反审核'}), 409
                 if row['status'] == 'cancelled':
-                    complete_audit_notifications(conn, "stock_inbound", inbound_id)
+                    _complete_inbound_audit_notifications(conn, inbound_id)
                     conn.execute('DELETE FROM stock_inbound_items WHERE inbound_id = ?', (inbound_id,))
                     conn.execute('DELETE FROM stock_inbounds WHERE id = ?', (inbound_id,))
                     return jsonify({'success': True, 'message': '已红冲入库单已删除', 'deleted': True})
@@ -1164,7 +1177,7 @@ def cancel_stock_inbound(inbound_id):
                     "UPDATE stock_inbounds SET status = 'cancelled', version = version + 1, updated_at = ? WHERE id = ?",
                     (_now(), inbound_id),
                 )
-                complete_audit_notifications(conn, "stock_inbound", inbound_id)
+                _complete_inbound_audit_notifications(conn, inbound_id)
                 return jsonify({'success': True, 'message': '入库单已作废'})
     except FinanceError as exc:
         return jsonify({'success': False, 'message': str(exc)}), exc.status
@@ -1267,7 +1280,7 @@ def delete_purchase_inbounds():
                         reverse_inbound_payables(conn, row)
                         _reverse_posted_items(conn, row)
                         _update_purchase_receipts(conn, row['purchase_order_id'], items, direction=-1)
-                    complete_audit_notifications(conn, 'stock_inbound', row['id'])
+                    _complete_inbound_audit_notifications(conn, row['id'])
                     conn.execute('DELETE FROM stock_inbound_items WHERE inbound_id = ?', (row['id'],))
                     conn.execute('DELETE FROM stock_inbounds WHERE id = ?', (row['id'],))
                 for order in applications:
@@ -1312,12 +1325,11 @@ def restart_stock_inbound(inbound_id):
                     (now, inbound_id),
                 )
                 updated = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
-                create_audit_notifications(
-                    conn,
-                    "stock_inbound",
-                    inbound_id,
-                    updated["document_no"],
-                    f"入库单 {updated['document_no']} 已重新提交，请及时审核。",
+                _notify_inbound_audit(
+                    conn, updated,
+                    {item['warehouse_id'] or updated['warehouse_id'] for item in conn.execute(
+                        'SELECT warehouse_id FROM stock_inbound_items WHERE inbound_id = ?', (inbound_id,),
+                    )},
                     event_version=f"restart:{now}",
                 )
                 return jsonify({
@@ -1348,6 +1360,8 @@ def audit_stock_inbound(inbound_id):
                 data = request.get_json(silent=True) or {}
                 if row['purchase_order_id']:
                     raise FinanceError('关联采购订单的入库已在保存时自动入账，无需重复审核', 409)
+                if is_independent_purchase(row):
+                    raise FinanceError('请在采购订单中审核独立入库单', 409)
                 replay, token = idempotent_result(conn, f'inbound:{inbound_id}:audit', data)
                 if replay:
                     return jsonify(replay)
@@ -1383,6 +1397,8 @@ def reverse_audit_stock_inbound(inbound_id):
                 data = request.get_json(silent=True) or {}
                 if row['purchase_order_id']:
                     raise FinanceError('关联采购订单的入库不使用库存记录反审核', 409)
+                if row['procurement_audited_at']:
+                    raise FinanceError('采购已审核的入库不使用库存记录反审核', 409)
                 replay, token = idempotent_result(conn, f'inbound:{inbound_id}:reverse', data)
                 if replay:
                     return jsonify(replay)
@@ -1411,12 +1427,9 @@ def reverse_audit_stock_inbound(inbound_id):
                     (now, now, inbound_id),
                 )
                 updated = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
-                create_audit_notifications(
-                    conn,
-                    "stock_inbound",
-                    inbound_id,
-                    updated["document_no"],
-                    f"入库单 {updated['document_no']} 已反审核，请重新审核。",
+                _complete_inbound_audit_notifications(conn, inbound_id)
+                _notify_inbound_audit(
+                    conn, updated, {item['warehouse_id'] or row['warehouse_id'] for item in item_rows},
                     event_version=f"reverse:{now}",
                 )
                 return jsonify(save_operation(conn, token, {

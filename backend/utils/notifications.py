@@ -17,6 +17,13 @@ AUDIT_NOTIFICATION_CONFIG = {
         "title": "閲囪喘璁㈠崟寰呭鏍?",
         "route": "admin-purchase-orders",
     },
+    "purchase_inbound": {
+        "permission": ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["purchase_order"],
+        "entry_permission": ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["orders"],
+        "title": "独立入库待采购审核",
+        "route": "admin-purchase-orders",
+        "query": {"sourceType": "warehouse-inbound"},
+    },
     "sales_order": {
         "permission": ADMIN_SALES_ORDER_PERMISSIONS["audit"],
         "title": "销售订单待审核",
@@ -98,6 +105,7 @@ def create_audit_notifications(
         "query": {
             "documentId": str(document_id),
             "documentNo": document_no,
+            **config.get("query", {}),
         },
     }
     notification_content = content or f"单据 {document_no} 已提交，请及时审核。"

@@ -281,12 +281,12 @@ def source_summary(conn, field, value):
 
 def post_inbound_payables(conn, document, items):
     linked = bool(document["purchase_order_id"])
-    if not linked and document["settlement_type"] != "pending_supplier":
+    finance = inbound_purchase_finance(document)
+    if (not linked or finance) and document["settlement_type"] != "pending_supplier":
         return
     order = conn.execute(
         "SELECT * FROM purchase_orders WHERE id = ?", (document["purchase_order_id"],)
     ).fetchone() if linked else None
-    finance = inbound_purchase_finance(document) if not linked else {}
     invoice_required = order["invoice_required"] if order else finance.get("invoice_required", True)
     invoice_status = "unbilled" if invoice_required else "not_required"
     payable_totals = None
@@ -304,6 +304,8 @@ def post_inbound_payables(conn, document, items):
         for index in remainder_order[:target - sum(payable_totals)]:
             payable_totals[index] += 1
     for index, item in enumerate(items):
+        if item.get("payable_transaction_id"):
+            continue
         supplier_id = item.get("supplier_id")
         if not supplier_id:
             raise FinanceError("请先为每条入库明细确认供应商")

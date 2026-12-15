@@ -143,11 +143,11 @@ export const tutorialTopics = [
     routeName: 'admin-purchase-inbound',
     permissions: [permissions.PURCHASE.INBOUND],
     steps: [
-      action('purchase-inbound-add', '打开独立入库单', '在采购执行的「实收入库」页点击「新增独立入库」。采购订单收货请从采购订单详情登记。'),
+      action('purchase-inbound-add', '打开独立入库单', '无采购订单的到货可在采购执行点击「新增独立入库」。有采购订单时，打开「实收入库」中的订单收货记录。'),
       step('document-store', '选择门店和仓库', '按实际到货选择门店、仓库和入库日期。页面提供「入库类型」时，按成品或原材料切换。', inboundForm),
       step('document-product', '选择入库物品', '从明细下拉列表选中物品。需要多条时，可用行首的「＋」添加明细。', inboundForm),
-      step('document-batch', '填写实收数量和批次号', '逐行填写实收数量和批次号。应收数量和货位编码按实际情况填写。', inboundForm),
-      step('document-save', '保存独立入库单', '核对本次实际到货和结算方式后保存。库存及应付记录按单据选择的保存、审核和结算方式处理。', inboundForm)
+      step('document-batch', '填写实收数量和批次号', '逐行填写本次实收数量和批次号，货位编码按实际情况填写。', inboundForm),
+      step('document-save', '提交采购审核', '提交后，采购人员在采购订单中补齐采购信息并审核。审核通过后生成正式订单并入库。', inboundForm)
     ]
   },
   {

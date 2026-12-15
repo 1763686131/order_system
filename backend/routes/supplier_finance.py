@@ -48,7 +48,7 @@ def supplier_row(conn, supplier_id):
     return row
 
 
-def inbound_row(conn, inbound_id, require_pending=True):
+def inbound_row(conn, inbound_id, require_pending=True, *, allow_converted=False):
     row = conn.execute("SELECT * FROM stock_inbounds WHERE id = ?", (inbound_id,)).fetchone()
     if not row:
         raise FinanceError("入库单不存在", 404)
@@ -57,7 +57,9 @@ def inbound_row(conn, inbound_id, require_pending=True):
     items = [dict(item) for item in conn.execute(
         "SELECT * FROM stock_inbound_items WHERE inbound_id = ? ORDER BY line_no, id", (inbound_id,)
     ).fetchall()]
-    check_scope(row["store_id"], [item["warehouse_id"] or row["warehouse_id"] for item in items])
+    check_scope(row["store_id"], [row["warehouse_id"], *(item["warehouse_id"] or row["warehouse_id"] for item in items)])
+    if allow_converted and row["purchase_order_id"] and row["procurement_audited_at"]:
+        return row, items
     if row["purchase_order_id"] or row["document_source"] != "other":
         raise FinanceError("仅独立采购入库可进行采购审核", 409)
     if require_pending and row["settlement_type"] != "pending_supplier":
@@ -79,7 +81,7 @@ def get_settlement(inbound_id):
         return jsonify(serialize_inbound(conn, row))
 
 
-def update_inbound_purchasing(conn, row, items, data):
+def update_inbound_purchasing(conn, row, items, data, *, allow_draft=False):
     """Update procurement fields inside the caller's transaction."""
     from routes.stock_inbounds import _normalize_items
     from utils.supplier_periods import ensure_period_open
@@ -87,7 +89,7 @@ def update_inbound_purchasing(conn, row, items, data):
     inbound_id = row["id"]
     if row["procurement_audited_at"]:
         raise FinanceError("采购信息已审核，不能再次修改", 409)
-    if row["status"] not in ("reviewed", "posted"):
+    if row["status"] not in ("reviewed", "posted") and not (allow_draft and row["status"] == "draft"):
         raise FinanceError("请先完成仓库入库，再补录采购信息", 409)
     settlement_type = data.get("settlementType", row["settlement_type"])
     if settlement_type not in ("none", "pending_supplier"):
@@ -153,7 +155,7 @@ def update_inbound_purchasing(conn, row, items, data):
                  current_identity(), now(), pricing["unit_price"], pricing["tax_included_price"], pricing["tax_rate"],
                  pricing["tax_amount"], pricing["total_amount"], item_id),
             )
-            # Revalue the original movement only; received stock is already posted.
+            # Legacy receipts may already have a movement that needs its price updated.
             conn.execute(
                 """UPDATE stock_movements SET unit_price = ?, tax_rate = ?, total_amount = ?
                    WHERE movement_type = 'in' AND source_document_id = ? AND source_item_id = ?

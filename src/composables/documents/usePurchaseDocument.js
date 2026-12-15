@@ -4,7 +4,7 @@ import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
 import { filterActiveStores } from '@/utils/storeHelper'
 import { operationKey } from '@/utils/supplierFinance'
-import { canEditReceivedPurchaseInbound, DOCUMENT_TYPES, inboundAmounts, isLockedInbound, localDate, money, purchasePayload, validatePurchase } from './documentModels'
+import { DOCUMENT_TYPES, inboundAmounts, isLockedInbound, localDate, money, purchasePayload, validatePurchase } from './documentModels'
 import { useDocumentValidation } from './useDocumentValidation'
 import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
 
@@ -70,7 +70,16 @@ export function usePurchaseDocument(props) {
   const selectedStore = computed(() => allStores.value.find(item => String(item.id) === String(form.value.storeId)))
   const selectedSupplier = computed(() => suppliers.value.find(item => String(item.id) === String(form.value.supplierId)))
   const selectedWarehouse = computed(() => warehouses.value.find(item => String(item.id) === String(form.value.warehouseId)))
-  const documentSource = computed(() => purchaseOrderId.value ? '采购订单' : '其他入库')
+  const documentSource = computed(() => purchaseOrderId.value ? '采购订单' : '独立入库')
+  const config = computed(() => ({
+    ...DOCUMENT_TYPES.purchase,
+    title: props.supplement ? '补充收货' : purchaseOrderId.value ? '采购订单收货' : '独立入库单',
+    dateLabel: '入库日期'
+  }))
+  const statusLabel = computed(() => ({
+    draft: purchaseOrderId.value ? '草稿' : '待采购审核',
+    reviewed: '已入库', posted: '已入库', cancelled: '已作废', 'red-flushed': '已红冲'
+  })[form.value.status])
   const totalPackages = computed(() => form.value.items.reduce((sum, item) => sum + (Number(item.expectedQty) || 0), 0))
   const totalQuantity = computed(() => form.value.items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0))
   const totalAmount = computed(() => form.value.items.reduce((sum, item) => sum + (Number(item.amount) || 0), 0))
@@ -212,7 +221,7 @@ export function usePurchaseDocument(props) {
         taxRate: Number(item.taxRate || 0), amount: Number(item.totalAmount || 0) - Number(item.taxAmount || 0),
         taxAmount: Number(item.taxAmount || 0), taxIncludedAmount: Number(item.totalAmount || 0), batchNo: item.batchNo || '',
         binCode: item.binCode || '', remark: item.remark || ''
-      })).concat(blankRows()).slice(0, Math.max(BLANK_ROWS, (data.items || []).length + 1))
+      })).concat(purchaseOrderId.value ? [] : blankRows()).slice(0, Math.max(BLANK_ROWS, (data.items || []).length + 1))
     }
     form.value.items.filter(item => item.productId).forEach(onItemWarehouseChange)
   }
@@ -240,11 +249,11 @@ export function usePurchaseDocument(props) {
         productId: item.productId ? String(item.productId) : '', productCode: item.productCode || '',
         goodsName: item.productName || '', specification: item.specification || '', unit: item.unit || '',
         warehouseId: item.warehouseId ? String(item.warehouseId) : '', warehouseName: item.warehouseName || '',
-        expectedQty: item.remainingQty, quantity: item.remainingQty,
+        expectedQty: item.remainingQty, quantity: '',
         price: item.unitPrice == null ? '' : Number(Number(item.unitPrice).toFixed(4)), precisePrice: item.unitPrice ?? '',
         priceBasis: item.priceBasis === 'included' ? 'included' : 'exclusive', taxIncludedPrice: item.taxIncludedPrice ?? '',
         taxRate: Number(item.taxRate) || 0, amount: 0
-      })).concat(blankRows()).slice(0, Math.max(BLANK_ROWS, remainingItems.length + 1))
+      }))
     }
     form.value.items.filter(item => item.productId).forEach(item => { item.warehouseId = item.warehouseId || form.value.warehouseId; onItemWarehouseChange(item); calculateRow(item) })
   }
@@ -269,10 +278,8 @@ export function usePurchaseDocument(props) {
     }
     if (purchaseOrderId.value) await loadData()
     normalizeInbound(data)
-    readOnly.value = props.action === 'view' || Boolean(data.procurementAuditedAt) || Number(data.payableCount || 0) > 0 || (
-      isLockedInbound(form.value.status)
-      && !(props.action === 'edit' && canEditReceivedPurchaseInbound(data))
-    )
+    readOnly.value = props.action === 'view' || Boolean(data.procurementAuditedAt)
+      || Number(data.payableCount || 0) > 0 || isLockedInbound(form.value.status)
   }
   const restoreDraft = async draft => {
     if (!props.documentId && draft?.savedDocumentId) {
@@ -351,9 +358,9 @@ export function usePurchaseDocument(props) {
       savedDocumentId.value = response.id || saved.id || id
       normalizeInbound(saved)
       pendingSave = null
-      readOnly.value = isLockedInbound(saved.status)
+      readOnly.value = true
       showNotice(response.message || '进货单保存成功')
-      openPrint()
+      if (!saved.purchaseOrderId) await close()
       return true
     } catch (error) {
       showNotice(error?.response?.data?.message || error.message || '进货单保存失败', 'error')
@@ -361,8 +368,13 @@ export function usePurchaseDocument(props) {
   }
   const clearForm = () => {
     if (readOnly.value) return
-    purchaseOrderId.value = null
-    purchaseOrder.value = null
+    if (purchaseOrderId.value) {
+      for (const item of form.value.items) {
+        Object.assign(item, { quantity: '', batchNo: '', binCode: '', remark: '' })
+        calculateRow(item)
+      }
+      return
+    }
     form.value = { ...form.value, type: inboundType.value, storeId: '', supplierId: '', supplierName: '', warehouseId: '', purchaseOrderId: null, documentDate: localDate(), items: blankRows(), taxEnabled: false, inspector: '', qualityNo: '', remark: '', settlementType: 'none', settlementRemark: '' }
     if (!props.documentId) { savedDocumentId.value = null; form.value.documentNo = ''; form.value.attachments = [] }
   }
@@ -374,8 +386,8 @@ export function usePurchaseDocument(props) {
 
   return {
     ...validation, validateForm, restoreDraft,
-    config: { ...DOCUMENT_TYPES.purchase, title: props.supplement ? '补充入库' : '进货单', dateLabel: '入库日期' }, inboundType, inboundTypes, changeInboundType, form, stores, suppliers: filteredSuppliers, filteredWarehouses, products: productOptions, productsForItem, units, getProductStock,
-    currentCreatorName, selectedStore, selectedSupplier, selectedWarehouse, documentSource, savedDocumentId, purchaseOrderId, purchaseOrder, saving, loading, loadFailed, readOnly, notice,
+    config, inboundType, inboundTypes, changeInboundType, form, stores, suppliers: filteredSuppliers, filteredWarehouses, products: productOptions, productsForItem, units, getProductStock,
+    currentCreatorName, selectedStore, selectedSupplier, selectedWarehouse, documentSource, savedDocumentId, purchaseOrderId, purchaseOrder, saving, loading, loadFailed, readOnly, statusLabel, notice,
     taxEnabled: computed({ get: () => form.value.taxEnabled, set: value => { form.value.taxEnabled = value; form.value.items.forEach(item => { item.taxRate = value ? Number(item.taxRate) || 13 : 0; calculateRow(item) }) } }),
     totalPackages, totalQuantity, totalAmount, totalTaxAmount, totalIncludedAmount, money,
     addRow, removeRow, calculateRow, onProductChange, onStoreChange, onWarehouseChange, onItemWarehouseChange, save, clearForm, close, showNotice,

@@ -18,6 +18,12 @@ from routes.stock_inbounds import (
 )
 from routes.purchase_orders import purchase_orders_bp
 from routes.purchase_returns import purchase_returns_bp
+from routes.supplier_finance import supplier_finance_bp
+from utils.permission_catalog import (
+    ADMIN_AUDIT_NOTIFICATION_PERMISSIONS,
+    ADMIN_PURCHASE_ORDER_PERMISSIONS,
+    ADMIN_ROUTE_BRANCH_PERMISSIONS,
+)
 from utils.base_schema import initialize_base_schema
 import utils.db as db_module
 
@@ -205,20 +211,24 @@ class StockInboundApiFlowTests(unittest.TestCase):
 
         app = Flask(__name__)
         app.config["TESTING"] = True
+        self.principal = {
+            "id": 1, "displayName": "Test purchaser", "isSuperAdmin": True, "canAccessAdmin": True,
+        }
 
         @app.before_request
         def set_current_user():
-            g.current_user = {
-                "id": 1,
-                "displayName": "Test purchaser",
-                "isSuperAdmin": True,
-                "canAccessAdmin": True,
-            }
+            g.current_user = self.principal
 
         app.register_blueprint(stock_inbounds_bp)
         app.register_blueprint(purchase_orders_bp)
         app.register_blueprint(purchase_returns_bp)
+        app.register_blueprint(supplier_finance_bp)
         self.client = app.test_client()
+
+    def set_role(self, *permissions):
+        self.principal.update(
+            isSuperAdmin=False, permissions=permissions, storeIds=[1], warehouseIds=[1],
+        )
 
     def test_other_inbound_audit_and_reverse_preserve_same_id_return(self):
         payload = {
@@ -305,8 +315,8 @@ class StockInboundApiFlowTests(unittest.TestCase):
                 "productId": 9,
                 "productName": "Test material",
                 "warehouseId": 1,
-                "orderedQty": 10,
-                "actualPurchaseQty": 10,
+                "orderedQty": 1000,
+                "actualPurchaseQty": 1000,
                 "supplierId": 1,
                 "unitPrice": 4,
                 "unit": "kg",
@@ -318,6 +328,8 @@ class StockInboundApiFlowTests(unittest.TestCase):
         audit_order = self.client.post(f"/api/purchase-orders/{order_id}/audit", json={})
         self.assertEqual(audit_order.status_code, 200, audit_order.get_json())
         self.assertEqual(audit_order.get_json()["purchaseOrder"]["status"], "approved")
+        initial_remaining = self.client.get(f"/api/purchase-orders/{order_id}/available-inbound").get_json()
+        self.assertEqual(initial_remaining["items"][0]["remainingQty"], 1000)
         with db_module.get_db() as conn:
             purchase_item_id = conn.execute(
                 "SELECT id FROM purchase_order_items WHERE order_id = ?", (order_id,)
@@ -350,11 +362,15 @@ class StockInboundApiFlowTests(unittest.TestCase):
             self.assertEqual(response.status_code, expected_status, response.get_json())
             return response
 
-        first = create_batch("First receipt", 6, "B-1", "purchase-inbound-first")
+        self.set_role(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["orders"], ADMIN_PURCHASE_ORDER_PERMISSIONS["audit"])
+        self.assertEqual(self.client.get(f"/api/purchase-orders/{order_id}/available-inbound").status_code, 403)
+        create_batch("First receipt", 500, "B-1", "purchase-inbound-first", expected_status=403)
+        self.set_role(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"])
+        first = create_batch("First receipt", 500, "B-1", "purchase-inbound-first")
         first_inbound_id = first.get_json()["id"]
         self.assertEqual(first.get_json()["stockIn"]["status"], "reviewed")
         replay = create_batch(
-            "First receipt", 6, "B-1", "purchase-inbound-first", expected_status=200
+            "First receipt", 500, "B-1", "purchase-inbound-first", expected_status=200
         )
         self.assertEqual(replay.get_json()["id"], first_inbound_id)
         with db_module.get_db() as conn:
@@ -372,17 +388,24 @@ class StockInboundApiFlowTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM supplier_account_transactions WHERE source_type = 'stock_inbound'"
             ).fetchone()[0]
         self.assertEqual(order_state, "partial")
-        self.assertEqual(received, 6)
+        self.assertEqual(received, 500)
         self.assertEqual(movement_count, 1)
         self.assertEqual(payable_count, 1)
 
+        second_receipt = self.client.get(f"/api/purchase-orders/{order_id}/available-inbound").get_json()
+        self.assertEqual(second_receipt["status"], "partial")
+        self.assertEqual(second_receipt["items"][0]["remainingQty"], 500)
+        self.assertEqual(second_receipt["inboundDocumentNo"], first.get_json()["stockIn"]["documentNo"])
+        self.set_role(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"],
+                      ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["stock_inbound"])
         duplicate_audit = self.client.post(
             f"/api/stock-inbounds/{first_inbound_id}/audit", json={}
         )
         self.assertEqual(duplicate_audit.status_code, 409, duplicate_audit.get_json())
 
-        second = create_batch("Second receipt", 4, "B-2", "purchase-inbound-second")
+        second = create_batch("Second receipt", 500, "B-2", "purchase-inbound-second")
         self.assertEqual(second.get_json()["stockIn"]["status"], "reviewed")
+        self.assertEqual(self.client.get(f"/api/purchase-orders/{order_id}/available-inbound").status_code, 409)
         with db_module.get_db() as conn:
             order_state = conn.execute(
                 "SELECT status FROM purchase_orders WHERE id = ?", (order_id,)
@@ -402,11 +425,12 @@ class StockInboundApiFlowTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM supplier_account_transactions WHERE source_type = 'stock_inbound'"
             ).fetchone()[0]
         self.assertEqual(order_state, "completed")
-        self.assertEqual(received, 10)
-        self.assertEqual(stock, 10)
+        self.assertEqual(received, 1000)
+        self.assertEqual(stock, 1000)
         self.assertEqual(movement_count, 2)
         self.assertEqual(payable_count, 2)
 
+        self.principal["isSuperAdmin"] = True
         with db_module.get_db() as conn:
             first_inbound_item_id = conn.execute(
                 "SELECT id FROM stock_inbound_items WHERE inbound_id = ?",
@@ -448,7 +472,7 @@ class StockInboundApiFlowTests(unittest.TestCase):
                 "WHERE source_type = 'purchase_return' AND source_id = ?",
                 (return_id,),
             ).fetchone()[0]
-        self.assertEqual(stock_after_return, 8)
+        self.assertEqual(stock_after_return, 998)
         self.assertEqual(
             return_movements,
             [("purchase_return", "out", "purchase-return", 2)],
@@ -472,7 +496,7 @@ class StockInboundApiFlowTests(unittest.TestCase):
                 "FROM stock_movements "
                 "WHERE source_type = 'purchase_return' ORDER BY id"
             )]
-        self.assertEqual(restored_stock, 10)
+        self.assertEqual(restored_stock, 1000)
         self.assertEqual(
             reversal_movements,
             [
@@ -481,7 +505,7 @@ class StockInboundApiFlowTests(unittest.TestCase):
             ],
         )
 
-    def test_independent_inbound_posts_stock_then_procurement_audit_posts_payable(self):
+    def create_independent_inbound(self, **overrides):
         response = self.client.post("/api/stock-inbounds", json={
             "documentNo": "TEST-INDEPENDENT-001",
             "documentDate": "2026-12-14",
@@ -496,27 +520,51 @@ class StockInboundApiFlowTests(unittest.TestCase):
                 "productName": "Test material",
                 "productType": "raw-material",
                 "warehouseId": 1,
+                "expectedQty": 1000,
                 "receivedQty": 5,
                 "unitPrice": 4,
                 "batchNo": "B-1",
                 "unit": "kg",
             }],
+            **overrides,
         })
         self.assertEqual(response.status_code, 201, response.get_json())
-        inbound = response.get_json()["stockIn"]
-        self.assertEqual(inbound["status"], "reviewed")
+        return response.get_json()["stockIn"]
+
+    def test_independent_inbound_posts_only_after_procurement_audit_and_becomes_order(self):
+        self.set_role(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"],
+                      ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["stock_inbound"])
+        inbound = self.create_independent_inbound()
+        self.assertEqual(inbound["status"], "draft")
         self.assertEqual(inbound["financialStatus"], "pending_supplier")
         item = inbound["items"][0]
+        self.assertIsNone(item["expectedQty"])
+        inbound_id = inbound["id"]
+        audit_url = f"/api/purchase-orders/inbound/{inbound_id}/audit"
+        self.assertEqual(self.client.post(audit_url, json={}).status_code, 403)
+        self.assertEqual(self.client.post(f"/api/stock-inbounds/{inbound_id}/audit", json={}).status_code, 409)
+        self.assertEqual(self.client.put(f"/api/stock-inbounds/{inbound_id}", json={
+            "version": inbound["version"], "settlementType": "none",
+        }).status_code, 400)
 
         with db_module.get_db() as conn:
             stock_before_procurement = conn.execute(
-                "SELECT SUM(quantity) FROM stock_balances WHERE product_type = 'raw-material'"
+                "SELECT COALESCE(SUM(quantity), 0) FROM stock_balances WHERE product_type = 'raw-material'"
             ).fetchone()[0]
             payable_before_procurement = conn.execute(
                 "SELECT COUNT(*) FROM supplier_account_transactions WHERE source_type = 'stock_inbound'"
             ).fetchone()[0]
-        self.assertEqual(stock_before_procurement, 5)
+        self.assertEqual(stock_before_procurement, 0)
         self.assertEqual(payable_before_procurement, 0)
+
+        self.set_role(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["orders"], ADMIN_PURCHASE_ORDER_PERMISSIONS["audit"])
+        listed = self.client.get("/api/purchase-orders?status=pending").get_json()
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0]["inboundId"], inbound_id)
+        self.assertEqual(listed[0]["status"], "pending")
+        self.assertEqual(listed[0]["receivedQuantity"], 0)
+        self.assertFalse(listed[0]["hasInbound"])
+        self.assertEqual(listed[0]["items"][0]["warehouseReceivedQty"], 5)
 
         payload = {
             "version": inbound["version"],
@@ -528,31 +576,139 @@ class StockInboundApiFlowTests(unittest.TestCase):
                 "taxRate": 0,
             }],
         }
+        self.assertEqual(self.client.post(audit_url, json={
+            **payload, "items": [{**payload["items"][0], "receivedQty": 6}],
+        }).status_code, 400)
         audited = self.client.post(
-            f"/api/purchase-orders/inbound/{inbound['id']}/audit",
+            audit_url,
             headers={"Idempotency-Key": "independent-procurement-audit"},
             json=payload,
         )
         self.assertEqual(audited.status_code, 200, audited.get_json())
-        self.assertIsNotNone(audited.get_json()["purchaseOrder"]["procurementAuditedAt"])
-        self.assertEqual(audited.get_json()["purchaseOrder"]["confirmedPayable"], 20)
+        order = audited.get_json()["purchaseOrder"]
+        self.assertIsNotNone(order["auditedAt"])
+        self.assertEqual(order["status"], "completed")
+        self.assertEqual(order["sourceType"], "purchase-order")
+        self.assertEqual(order["confirmedPayable"], 20)
+        self.assertEqual(order["originInboundNo"], inbound["documentNo"])
+        self.assertEqual(order["receivedQuantity"], 5)
+        self.assertEqual(order["items"][0]["remainingQty"], 0)
+        self.assertEqual(self.client.get("/api/purchase-orders").get_json()[0]["orderId"], order["orderId"])
+        self.assertEqual(self.client.get(f"/api/purchase-orders/inbound/{inbound_id}").get_json()["orderId"], order["orderId"])
+        linked = self.client.get(f"/api/stock-inbounds/{inbound_id}").get_json()
+        self.assertEqual(linked["purchaseOrderId"], order["orderId"])
+        self.assertEqual(linked["documentSource"], "purchase-order")
+        self.assertEqual(linked["status"], "reviewed")
+        self.assertEqual(linked["items"][0]["purchaseOrderItemId"], order["items"][0]["orderItemId"])
 
         replay = self.client.post(
-            f"/api/purchase-orders/inbound/{inbound['id']}/audit",
+            audit_url,
             headers={"Idempotency-Key": "independent-procurement-audit"},
             json=payload,
         )
         self.assertEqual(replay.status_code, 200, replay.get_json())
+        self.assertEqual(replay.get_json()["purchaseOrder"]["orderId"], order["orderId"])
+        self.assertEqual(self.client.post(audit_url, json=payload).status_code, 409)
         with db_module.get_db() as conn:
             stock_after_procurement = conn.execute(
                 "SELECT SUM(quantity) FROM stock_balances WHERE product_type = 'raw-material'"
             ).fetchone()[0]
-            payable_count = conn.execute(
-                "SELECT COUNT(*) FROM supplier_account_transactions "
+            payable_links = [tuple(row) for row in conn.execute(
+                "SELECT purchase_order_id, purchase_order_item_id FROM supplier_account_transactions "
                 "WHERE source_type = 'stock_inbound'"
-            ).fetchone()[0]
+            )]
         self.assertEqual(stock_after_procurement, 5)
-        self.assertEqual(payable_count, 1)
+        self.assertEqual(payable_links, [(order["orderId"], order["items"][0]["orderItemId"])])
+
+    def test_legacy_posted_independent_receipt_can_convert_without_posting_again(self):
+        inbound = self.create_independent_inbound()
+        with db_module.get_db() as conn:
+            receipt = conn.execute("SELECT * FROM stock_inbounds WHERE id = ?", (inbound["id"],)).fetchone()
+            items = [dict(row) for row in conn.execute(
+                "SELECT * FROM stock_inbound_items WHERE inbound_id = ?", (inbound["id"],),
+            )]
+            _post_items(conn, receipt, items)
+            conn.execute("UPDATE stock_inbounds SET status = 'posted', posted_at = '2026-12-14' WHERE id = ?",
+                         (inbound["id"],))
+        self.assertEqual(self.client.get("/api/purchase-orders?status=pending").get_json()[0]["status"], "pending")
+        result = self.client.post(f"/api/purchase-orders/inbound/{inbound['id']}/audit", json={
+            "version": inbound["version"], "settlementType": "none",
+            "items": [{"inboundItemId": inbound["items"][0]["id"]}],
+        })
+        self.assertEqual(result.status_code, 200, result.get_json())
+        self.assertEqual(result.get_json()["purchaseOrder"]["estimatedAmount"], 0)
+        self.assertEqual(result.get_json()["purchaseOrder"]["payableCount"], 0)
+        with db_module.get_db() as conn:
+            self.assertEqual(conn.execute("SELECT SUM(quantity) FROM stock_balances").fetchone()[0], 5)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM stock_movements").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT posted_at FROM stock_inbounds WHERE id = ?",
+                                          (inbound["id"],)).fetchone()[0], "2026-12-14")
+
+    def test_warehouse_application_appears_in_order_queue_and_waits_for_receipt_after_audit(self):
+        self.set_role(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"])
+        created = self.client.post("/api/purchase-inbound-applications", json={
+            "orderDate": "2026-12-14", "storeId": 1, "status": "pending",
+            "items": [{"productId": 9, "productType": "raw-material", "orderedQty": 1000, "warehouseId": 1}],
+        })
+        self.assertEqual(created.status_code, 201, created.get_json())
+        application = created.get_json()["purchaseOrder"]
+        order_id = application["orderId"]
+        item_id = application["items"][0]["orderItemId"]
+        self.assertEqual(self.client.get(f"/api/purchase-orders/{order_id}/available-inbound").status_code, 409)
+
+        self.set_role(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["orders"], ADMIN_PURCHASE_ORDER_PERMISSIONS["audit"])
+        orders = self.client.get("/api/purchase-orders").get_json()
+        self.assertEqual([(order["orderId"], order["sourceType"], order["status"]) for order in orders],
+                         [(order_id, "inbound-application", "pending")])
+        audited = self.client.post(f"/api/purchase-orders/{order_id}/audit", json={
+            "version": application["version"],
+            "items": [{
+                "orderItemId": item_id, "productId": 9, "productType": "raw-material",
+                "warehouseId": 1, "orderedQty": 1000, "actualPurchaseQty": 1000,
+                "supplierId": 1, "unitPrice": 4,
+            }],
+        })
+        self.assertEqual(audited.status_code, 200, audited.get_json())
+        self.assertEqual(audited.get_json()["purchaseOrder"]["status"], "approved")
+        self.assertEqual(audited.get_json()["purchaseOrder"]["receivedQuantity"], 0)
+        self.set_role(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"])
+        available = self.client.get(f"/api/purchase-orders/{order_id}/available-inbound").get_json()
+        self.assertEqual(available["items"][0]["remainingQty"], 1000)
+
+    def test_independent_procurement_audit_rolls_back_if_payment_fails(self):
+        inbound = self.create_independent_inbound(postOnSave=False)
+        with db_module.get_db() as conn:
+            account_id = conn.execute(
+                """INSERT INTO bank_accounts (store_id, account_name, account_number, bank_name, balance)
+                   VALUES (1, 'Test account', '123', 'Test bank', 2)""",
+            ).lastrowid
+        url = f"/api/purchase-orders/inbound/{inbound['id']}/audit"
+        payload = {
+            "version": inbound["version"], "currentPayment": 5, "paymentMethod": "bank_transfer",
+            "paymentAccountId": account_id, "paymentAmount": 15, "otherFees": 1,
+            "items": [{"inboundItemId": inbound["items"][0]["id"], "supplierId": 1, "unitPrice": 4, "taxRate": 0}],
+        }
+        headers = {"Idempotency-Key": "procurement-audit-rollback"}
+        failed = self.client.post(url, json=payload, headers=headers)
+        self.assertEqual(failed.status_code, 409, failed.get_json())
+        with db_module.get_db() as conn:
+            for table in ("purchase_orders", "stock_movements", "stock_balances", "supplier_account_transactions",
+                          "bank_account_transactions", "supplier_finance_operations"):
+                self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0, table)
+            untouched = conn.execute("SELECT status, purchase_order_id, version FROM stock_inbounds").fetchone()
+            self.assertEqual(tuple(untouched), ("draft", None, inbound["version"]))
+            conn.execute("UPDATE bank_accounts SET balance = 10 WHERE id = ?", (account_id,))
+        success = self.client.post(url, json=payload, headers=headers)
+        self.assertEqual(success.status_code, 200, success.get_json())
+        order = success.get_json()["purchaseOrder"]
+        self.assertEqual(order["confirmedPayable"], 16)
+        self.assertEqual(order["allocatedAmount"], 5)
+        self.assertEqual(order["unpaidAmount"], 11)
+        with db_module.get_db() as conn:
+            payment = conn.execute(
+                "SELECT source_type, source_id, delta_cents FROM bank_account_transactions",
+            ).fetchone()
+            self.assertEqual(tuple(payment), ("purchase_order_payment", order["orderId"], -500))
 
 
 if __name__ == "__main__":

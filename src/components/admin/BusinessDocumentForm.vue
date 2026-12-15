@@ -23,16 +23,11 @@
           </label>
           <label v-if="!isPurchaseOrder && (!isPurchase || ui.purchaseOrderId)" class="info-group" :data-tutorial-target="isTutorialCreate && isSale ? 'document-customer' : undefined">
             <span>{{ ui.config.partyLabel }}<b v-if="isPurchaseReturn"> *</b></span>
-            <input v-if="isPurchase && ui.purchaseOrderId" type="text" :value="ui.form.supplierName || '供应商详见采购申请明细'" readonly />
+            <input v-if="isPurchase && ui.purchaseOrderId" type="text" :value="ui.form.supplierName || '供应商详见采购订单'" readonly />
             <select v-else-if="isPurchaseReturn" :value="ui.form.supplierId" :disabled="fieldsDisabled || ui.partyLocked" :ref="element => setFieldRef('supplierId', element)" required @change="handleSupplierSelectChange">
               <option value="">请选择供应商</option>
               <option v-if="ui.form.supplierId && !ui.suppliers.some(supplier => String(supplier.id) === String(ui.form.supplierId))" :value="ui.form.supplierId">{{ ui.form.supplierName || '历史供应商' }}</option>
               <option v-for="supplier in ui.suppliers" :key="supplier.id" :value="String(supplier.id)">{{ supplier.supplierName }}</option>
-              <option class="create-select-option" value="__create_supplier__">+新增供应商</option>
-            </select>
-            <select v-else-if="isPurchase" :value="ui.form.supplierId" :disabled="fieldsDisabled" :required="!ui.purchaseOrderId && isMaterial" :ref="element => setFieldRef('supplierId', element)" @change="handleSupplierSelectChange">
-              <option value="">请选择供应商</option>
-              <option v-for="supplier in ui.suppliers" :key="supplier.id" :value="String(supplier.id)">{{ supplier.supplierName || supplier.name }}</option>
               <option class="create-select-option" value="__create_supplier__">+新增供应商</option>
             </select>
             <input v-else type="text" autocomplete="off" :ref="setCustomerInputRef" :value="ui.customerDropdownOpen ? ui.customerSearch : ui.selectedCustomerName" placeholder="请选择客户" @focus="ui.openCustomerDropdown" @input="ui.handleCustomerSearchInput" @keydown.escape.prevent="ui.closeCustomerDropdown" />
@@ -42,7 +37,7 @@
             <select :value="ui.form.warehouseId" :ref="element => setFieldRef('warehouseId', element)" @change="handleHeaderWarehouseChange">
               <option value="">请选择仓库</option>
               <option v-for="warehouse in ui.filteredWarehouses" :key="warehouse.id" :value="isSale ? warehouse.id : String(warehouse.id)">{{ warehouse.name }}</option>
-              <option class="create-select-option" value="__create_warehouse__">+新增仓库</option>
+              <option v-if="!isPurchase || !ui.purchaseOrderId" class="create-select-option" value="__create_warehouse__">+新增仓库</option>
             </select>
           </label>
           <label class="info-group"><span>{{ ui.config.dateLabel || '单据日期' }}<b v-if="isPurchaseOrder || isPurchaseReturn"> *</b></span><input v-model="ui.form[ui.config.dateField]" :disabled="isWarehouseInboundAudit && ui.lockRequestedItems" :ref="element => setFieldRef('documentDate', element)" type="date" :required="isPurchaseReturn" @change="ui.onDateChange?.($event.target.value); dismissHint('documentDate')" /></label>
@@ -61,11 +56,12 @@
           <button type="button" class="btn close-button" :disabled="ui.saving" title="关闭" aria-label="关闭" @click="requestClose"><X :size="18" :stroke-width="1.6" aria-hidden="true" /></button>
         </div>
       </div>
-      <aside v-if="isPurchase || isPurchaseApplication" class="purchase-flow-callout" role="note">
+      <aside v-if="isPurchaseApplication || ((isWarehouseInboundAudit || isPurchase) && !ui.readOnly)" class="purchase-flow-callout" role="note">
         <strong>{{ isPurchaseApplication ? '仓库采购申请' : ui.purchaseOrderId ? '采购订单收货' : '独立入库' }}</strong>
-        <p v-if="isPurchaseApplication">申请只登记采购需求，不会改变库存或生成应付。采购审核通过后会进入采购订单，之后可按批次登记实际收货。</p>
-        <p v-else-if="ui.purchaseOrderId">本批关联采购订单。保存后会登记实收、更新库存及订单履约和应付，不需要再重复审核入库单。</p>
-        <p v-else>此单不关联采购订单。保存时登记库存；如需确认供应商应付，请在入库单详情中补齐采购信息并审核。选择无需结算时不会产生应付。</p>
+        <p v-if="isPurchaseApplication">提交后由采购人员在采购订单中审核，仓库随后在采购执行中按批次收货。</p>
+        <p v-else-if="isWarehouseInboundAudit">采购人员补齐结算信息并审核后，系统生成正式采购订单并确认入库。仓库登记的数量和批次已锁定。</p>
+        <p v-else-if="ui.purchaseOrderId">按本批到货填写实收数量。未到货的行可留空，后续在采购执行补充收货。</p>
+        <p v-else>登记实收数量和批次，提交到采购订单待审。采购审核通过后库存才会增加。</p>
       </aside>
       <fieldset :disabled="fieldsDisabled">
         <div v-if="isSale || isPurchase" class="contact-info-bar">
@@ -143,7 +139,7 @@
               <col v-if="isPurchaseApplication" style="width: 120px" />
               <col v-if="isPurchaseOrder" :style="{ width: isPurchaseApplication ? '90px' : '68px' }" />
               <col :style="{ width: isPurchaseApplication ? '150px' : isPurchaseOrder ? '88px' : '105px' }" /><col :style="{ width: isPurchaseApplication ? '70px' : isPurchaseOrder ? '44px' : '55px' }" />
-              <template v-if="!isPurchaseOrder"><col style="width: 130px" /><col style="width: 95px" /><col style="width: 90px" /></template>
+              <template v-if="!isPurchaseOrder"><col style="width: 130px" /><col style="width: 95px" /><col v-if="showInboundExpectedQty" style="width: 90px" /></template>
               <col :style="{ width: isPurchaseApplication ? '80px' : isPurchaseOrder ? '72px' : '88px' }" /><col v-if="isPurchaseOrder && !isPurchaseApplication" style="width: 94px" /><col v-if="isPurchaseOrder && !isPurchaseApplication" style="width: 100px" /><col v-if="showLineAmounts" :style="{ width: isPurchaseOrder ? '98px' : '100px' }" />
               <template v-if="showTaxColumns && isPurchaseOrder"><col style="width: 98px" /><col style="width: 60px" /><col style="width: 106px" /></template>
               <template v-else-if="showTaxColumns"><col style="width: 80px" /><col style="width: 110px" /></template>
@@ -154,8 +150,8 @@
             </colgroup>
             <thead><tr>
               <th>序号</th><th>操作</th><th v-if="isPurchaseOrder">所属仓库</th><th v-if="isPurchaseOrder">分类</th><th>{{ isPurchaseOrder ? '商品信息' : isMaterial ? '物料信息' : '商品信息' }}<b v-if="isPurchaseOrder"> *</b></th><th v-if="isPurchaseApplication">当前库存</th><th v-if="isPurchaseOrder">编码</th><th>规格型号</th><th>单位</th>
-              <template v-if="!isPurchaseOrder"><th>所属仓库</th><th>当前库存</th><th>{{ isPurchase ? '应收数量' : '件数' }}</th></template>
-              <th :class="{ right: isPurchaseOrder && !isPurchaseApplication }">{{ isPurchaseOrder ? '申请数量' : isPurchase ? '实收数量' : '数量' }}<b v-if="isPurchaseOrder"> *</b></th>
+              <template v-if="!isPurchaseOrder"><th>所属仓库</th><th>当前库存</th><th v-if="showInboundExpectedQty">{{ isPurchase ? (ui.readOnly ? '应收数量' : '剩余待收') : '件数' }}</th></template>
+              <th :class="{ right: isPurchaseOrder && !isPurchaseApplication }">{{ isWarehouseInboundAudit ? '仓库实收数量' : isPurchaseOrder ? '申请数量' : isPurchase ? '实收数量' : '数量' }}<b v-if="isPurchaseOrder"> *</b></th>
               <th v-if="isPurchaseOrder && !isPurchaseApplication" class="right">实际采购数量<b v-if="ui.auditMode"> *</b></th>
               <th v-if="isPurchaseOrder && !isPurchaseApplication">采购供应商<b v-if="ui.auditMode && (!isWarehouseInboundAudit || ui.form.settlementType !== 'none')"> *</b></th><th v-if="showLineAmounts" :class="{ right: isPurchaseOrder }">{{ isPurchaseOrder ? '采购单价 (元)' : '单价 (元)' }}<b v-if="isPurchaseOrder && ui.auditMode && (!isWarehouseInboundAudit || ui.form.settlementType !== 'none')"> *</b></th>
               <template v-if="showTaxColumns && isPurchaseOrder"><th class="right">含税单价 (元)<b v-if="ui.invoiceAmountsRequired"> *</b></th><th class="right">税点 (%)</th><th class="right">含税金额 (元)<b v-if="ui.invoiceAmountsRequired"> *</b></th></template>
@@ -166,7 +162,7 @@
             <tbody>
               <tr v-for="(item, index) in ui.form.items" :key="item.key ?? index" :class="{ 'row-focused': ui.focusedRow === index }">
                 <td class="center">{{ index + 1 }}</td>
-                <td class="center" :class="{ 'row-action-cell': isPurchaseOrder }"><span v-if="!isPurchaseOrder || (!ui.readOnly && !ui.lockRequestedItems)" :class="{ 'row-actions': isPurchaseOrder }"><button class="btn-icon" type="button" title="在下方插入一行" aria-label="在下方插入一行" @click="ui.addRow(index)"><Plus :size="16" aria-hidden="true" /></button><button class="btn-icon remove" type="button" title="删除此行" aria-label="删除此行" :disabled="isPurchaseOrder && ui.form.items.length === 1" @click="ui.removeRow(index)"><Trash2 :size="15" aria-hidden="true" /></button></span></td>
+                <td class="center" :class="{ 'row-action-cell': isPurchaseOrder }"><span v-if="!ui.readOnly && !ui.lockRequestedItems && !(isPurchase && ui.purchaseOrderId)" :class="{ 'row-actions': isPurchaseOrder }"><button class="btn-icon" type="button" title="在下方插入一行" aria-label="在下方插入一行" @click="ui.addRow(index)"><Plus :size="16" aria-hidden="true" /></button><button class="btn-icon remove" type="button" title="删除此行" aria-label="删除此行" :disabled="isPurchaseOrder && ui.form.items.length === 1" @click="ui.removeRow(index)"><Trash2 :size="15" aria-hidden="true" /></button></span></td>
                 <td v-if="isPurchaseOrder" :data-tutorial-target="isTutorialCreate && index === 0 ? 'document-item-warehouse' : undefined">
                   <select :value="item.warehouseId" :disabled="ui.lockRequestedItems" class="purchase-cell-select" :ref="element => setFieldRef(`item-warehouse-${index}`, element)" aria-label="所属仓库" @focus="activatePurchaseCell(item, 'warehouse')" @blur="activePurchaseCell = ''" @change="handleItemWarehouseChange(item, $event, `item-warehouse-${index}`)">
                     <option value="">{{ purchaseCellPlaceholder(item, 'warehouse', ui.form.storeId ? '请选择仓库' : '请先选择门店') }}</option>
@@ -185,6 +181,7 @@
                 </td>
                 <td :data-tutorial-target="isTutorialCreate && index === 0 ? 'document-product' : undefined">
                   <input v-if="isPurchaseOrder" v-model="item.goodsName" :readonly="ui.lockRequestedItems" class="purchase-cell-input" :ref="element => setProductInputRef(index, element)" type="text" autocomplete="off" aria-label="商品" :placeholder="purchaseProductPlaceholder(item)" @focus="activatePurchaseCell(item, 'product'); ui.showProductDropdown(index)" @blur="activePurchaseCell = ''; ui.hideProductDropdown(index)" @input="ui.onProductInput(index); dismissHint(`item-product-${index}`)" @keydown.escape.prevent="ui.closeProductDropdown?.()" />
+                  <input v-else-if="isPurchase && ui.purchaseOrderId" :value="item.goodsName" type="text" readonly aria-label="订单物料" />
                   <select v-else-if="isPurchase" :value="item.productId" class="purchase-cell-select" :ref="element => setProductInputRef(index, element)" :aria-label="isMaterial ? '物料' : '商品'" @focus="activatePurchaseCell(item, 'product')" @blur="activePurchaseCell = ''" @change="handleProductSelectChange(item, $event, `item-product-${index}`)">
                     <option value="">{{ purchaseCellPlaceholder(item, 'product', ui.form.storeId ? `请选择${isMaterial ? '物料' : '商品'}` : '请先选择门店') }}</option>
                     <option v-if="item.productId && !ui.products.some(product => String(product.id) === String(item.productId))" :value="item.productId">{{ item.goodsName }}</option>
@@ -200,9 +197,9 @@
                 <template v-if="!isPurchaseOrder">
                   <td><select v-if="item.productId" :value="item.warehouseId" class="purchase-cell-select" :ref="element => setFieldRef(`item-warehouse-${index}`, element)" aria-label="所属仓库" @focus="activatePurchaseCell(item, 'warehouse')" @blur="activePurchaseCell = ''" @change="handleItemWarehouseChange(item, $event, `item-warehouse-${index}`)"><option value="">{{ purchaseCellPlaceholder(item, 'warehouse', ui.form.storeId ? '请选择仓库' : '请先选择门店') }}</option><option v-for="warehouse in ui.filteredWarehouses" :key="warehouse.id" :value="String(warehouse.id)">{{ warehouse.name }}</option><option class="create-select-option" value="__create_warehouse__">+新增仓库</option></select></td>
                   <td class="right">{{ item.productId ? money(item.currentStock) : '' }}</td>
-                  <td><input v-if="isPurchase" v-model.number="item.expectedQty" :readonly="Boolean(ui.purchaseOrderId)" :ref="element => setFieldRef(`item-expected-${index}`, element)" aria-label="应收数量" type="number" min="0" step="0.0001" /><input v-else v-model.number="item.packages" aria-label="件数" type="number" min="0" step="0.01" @input="ui.onPackagesInput(index)" /></td>
+                  <td v-if="showInboundExpectedQty"><input v-if="isPurchase" :value="item.expectedQty" readonly :aria-label="ui.readOnly ? '应收数量' : '剩余待收'" type="number" /><input v-else v-model.number="item.packages" aria-label="件数" type="number" min="0" step="0.01" @input="ui.onPackagesInput(index)" /></td>
                 </template>
-                <td><input v-if="!isPurchaseOrder || item.productId" v-model.number="item.quantity" :readonly="isPurchaseOrder && ui.lockRequestedItems" :ref="element => setFieldRef(`item-quantity-${index}`, element)" :aria-label="isPurchaseOrder ? '申请数量' : '数量'" type="number" :min="isPurchaseOrder ? '0.0001' : '0'" step="0.0001" :required="isPurchaseOrder" @input="ui.onQuantityInput(index); dismissHint(`item-quantity-${index}`); dismissHint(`item-included-amount-${index}`)" /><span v-else class="blank-cell"></span></td>
+                <td><input v-if="!isPurchaseOrder || item.productId" v-model.number="item.quantity" :readonly="isPurchaseOrder && ui.lockRequestedItems" :ref="element => setFieldRef(`item-quantity-${index}`, element)" :aria-label="isWarehouseInboundAudit || isPurchase ? '实收数量' : isPurchaseOrder ? '申请数量' : '数量'" type="number" :min="isPurchaseOrder ? '0.0001' : '0'" step="0.0001" :required="isPurchaseOrder" @input="ui.onQuantityInput(index); dismissHint(`item-quantity-${index}`); dismissHint(`item-included-amount-${index}`)" /><span v-else class="blank-cell"></span></td>
                 <td v-if="isPurchaseOrder && !isPurchaseApplication"><input v-if="item.productId" v-model.number="item.actualQuantity" :readonly="isWarehouseInboundAudit" :ref="element => setFieldRef(`item-actual-quantity-${index}`, element)" aria-label="实际采购数量" type="number" min="0.0001" step="0.0001" :required="ui.auditMode" @input="ui.onActualQuantityInput(index); dismissHint(`item-actual-quantity-${index}`); dismissHint(`item-included-amount-${index}`)" /><span v-else class="blank-cell"></span></td>
                 <td v-if="isPurchaseOrder && !isPurchaseApplication">
                   <input v-if="item.productId" :value="ui.supplierDropdownOpen && ui.focusedSupplierRow === index ? ui.supplierSearch : item.supplierName" :disabled="isWarehouseInboundAudit && ui.form.settlementType === 'none'" class="purchase-cell-input" :ref="element => setSupplierInputRef(index, element)" type="text" autocomplete="off" :required="ui.auditMode && (!isWarehouseInboundAudit || ui.form.settlementType !== 'none')" aria-label="采购供应商" :placeholder="purchaseCellPlaceholder(item, 'supplier', ui.auditMode ? '请选择采购供应商' : '暂不指定（选填）')" @focus="activatePurchaseCell(item, 'supplier'); ui.openSupplierDropdown(index)" @blur="activePurchaseCell = ''; ui.hideSupplierDropdown(index)" @input="ui.handleSupplierSearchInput(index, $event); dismissHint(`item-supplier-${index}`)" @keydown.escape.prevent="ui.closeSupplierDropdown?.()" />
@@ -225,7 +222,7 @@
               </tr>
               <tr class="total-row">
                 <td :colspan="isPurchaseOrder ? (isPurchaseApplication ? 9 : 8) : 7" :class="{ center: !isPurchaseApplication }">合计</td>
-                <td v-if="!isPurchaseOrder" class="right"><input v-if="isSale" v-model.number="ui.totalPackages" aria-label="总件数" type="number" min="0" @input="ui.onTotalPackagesManualInput" /><span v-else>{{ money(ui.totalPackages) }}</span></td>
+                <td v-if="!isPurchaseOrder && showInboundExpectedQty" class="right"><input v-if="isSale" v-model.number="ui.totalPackages" aria-label="总件数" type="number" min="0" @input="ui.onTotalPackagesManualInput" /><span v-else>{{ money(ui.totalPackages) }}</span></td>
                 <td :class="{ right: !isPurchaseApplication }">{{ isPurchaseOrder && !hasPurchaseOrderItems ? '' : money(ui.totalQuantity) }}</td>
                 <td v-if="isPurchaseOrder && !isPurchaseApplication" class="right">{{ hasPurchaseOrderItems ? money(ui.totalActualQuantity) : '' }}</td>
                 <td v-if="showLineAmounts" :colspan="isPurchaseOrder ? 2 : showTaxColumns ? 3 : 1"></td>
@@ -324,7 +321,7 @@
               <template v-if="ui.form.status === 'audited'"><span>冲减应付 <strong>{{ formatMoney(ui.totalAppliedPayable) }}</strong></span><span>形成贷项 <strong>{{ formatMoney(ui.totalCreditAmount) }}</strong></span></template>
               <span v-if="ui.form.lockedAt" class="red">已锁期</span>
             </template>
-            <template v-else><span>入库数量 <strong>{{ money(ui.totalQuantity) }}</strong></span><span>入库金额 <strong>{{ money(ui.totalAmount) }}</strong></span><span v-if="ui.taxEnabled">税额 <strong>{{ money(ui.totalTaxAmount) }}</strong></span><span>价税合计 <strong>{{ money(ui.totalIncludedAmount) }}</strong></span></template>
+            <template v-else><span>实收数量 <strong>{{ money(ui.totalQuantity) }}</strong></span><template v-if="showLineAmounts"><span>入库金额 <strong>{{ money(ui.totalAmount) }}</strong></span><span v-if="ui.taxEnabled">税额 <strong>{{ money(ui.totalTaxAmount) }}</strong></span><span>价税合计 <strong>{{ money(ui.totalIncludedAmount) }}</strong></span></template></template>
             <div v-if="isPurchaseOrder && !ui.readOnly" class="document-actions" :data-tutorial-target="isTutorialCreate ? 'document-order-actions' : undefined">
               <button class="btn" type="button" @click="requestClose">取消</button>
               <button v-if="!ui.auditMode" class="btn btn-secondary" type="button" @click="submitDocument($event, 'draft')"><Save :size="16" aria-hidden="true" />保存草稿</button>
@@ -334,7 +331,7 @@
               <button class="btn" type="button" @click="requestClose">取消</button>
               <button class="btn btn-primary" type="submit"><Save :size="16" aria-hidden="true" />{{ ui.saving ? '保存中...' : '保存草稿' }}</button>
             </div>
-            <button v-else-if="!isPurchaseOrder && !isPurchaseReturn" class="btn btn-primary save-button" type="submit" :data-tutorial-target="isTutorialCreate ? 'document-save' : undefined">{{ ui.saving ? '保存中...' : '保存并打印' }}</button>
+            <button v-else-if="!isPurchaseOrder && !isPurchaseReturn && !ui.readOnly" class="btn btn-primary save-button" type="submit" :data-tutorial-target="isTutorialCreate ? 'document-save' : undefined">{{ ui.saving ? '保存中...' : isPurchase ? (ui.purchaseOrderId ? '保存并入库' : '提交采购审核') : '保存并打印' }}</button>
           </div>
         </div>
       </fieldset>
@@ -345,8 +342,8 @@
           <button v-if="ui.canAudit" class="btn btn-primary" type="button" :disabled="ui.saving" @click="confirmation = 'audit'"><Check :size="16" aria-hidden="true" />审核退货</button>
           <button v-if="ui.canReverseAudit" class="btn btn-danger" type="button" :disabled="ui.saving" @click="confirmation = 'reverse-audit'"><RotateCcw :size="16" aria-hidden="true" />反审核</button>
         </template>
-        <button v-if="isPurchaseOrder || isPurchaseReturn" class="btn" type="button" :disabled="ui.saving" @click="requestClose">返回列表</button>
-        <button v-if="ui.config.printType && ui.readOnly && !ui.loading && !ui.loadFailed" class="btn" type="button" @click="ui.openPrint?.()">打印</button>
+        <button v-if="isPurchaseOrder || isPurchaseReturn || (isPurchase && ui.readOnly)" class="btn" type="button" :disabled="ui.saving" @click="requestClose">返回列表</button>
+        <button v-if="ui.config.printType && ui.readOnly && !ui.loading && !ui.loadFailed && (!isPurchase || ui.form.status !== 'draft')" class="btn" type="button" @click="ui.openPrint?.()">打印</button>
       </footer>
     </form>
 
@@ -459,11 +456,12 @@ const isPurchaseApplication = computed(() => isPurchaseOrder.value && props.appl
 const isTutorialCreate = computed(() => props.action === 'create' && !props.applicationMode && !props.purchaseOrderId)
 const isWarehouseInboundAudit = computed(() => isPurchaseOrder.value && ui.warehouseInboundMode)
 const isPurchaseReturn = computed(() => props.documentType === 'purchase-return')
-const hidePurchaseAmounts = computed(() => isPurchase.value && !ui.readOnly && (props.action === 'create' || !ui.purchaseOrderId))
+const showInboundExpectedQty = computed(() => !isPurchase.value || Boolean(ui.purchaseOrderId))
+const hidePurchaseAmounts = computed(() => isPurchase.value && !ui.readOnly)
 const showLineAmounts = computed(() => !isPurchaseApplication.value && !hidePurchaseAmounts.value)
 const showTaxColumns = computed(() => showLineAmounts.value && (isPurchaseOrder.value ? ui.form.invoiceRequired : ui.taxEnabled))
 const tableResizeOptions = computed(() => ({
-  storageKey: `business-document-${props.documentType}${isPurchaseApplication.value ? '-application' : ''}${hidePurchaseAmounts.value ? '-entry' : ''}`,
+  storageKey: `business-document-${props.documentType}${isPurchaseApplication.value ? '-application' : ''}${hidePurchaseAmounts.value ? '-entry' : ''}${isPurchase.value && !showInboundExpectedQty.value ? '-independent' : ''}`,
   minWidth: 40,
   resizeMode: 'fit'
 }))
@@ -891,11 +889,10 @@ fieldset:disabled .save-button, fieldset:disabled .btn-icon, fieldset:disabled .
 .btn-icon { display: inline-flex; align-items: center; justify-content: center; padding: 0; vertical-align: middle; }
 .document-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .document-status { display: inline-flex; align-items: center; min-height: 25px; padding: 3px 9px; border-radius: 999px; background: #f1f2f4; color: #596579; font-size: 12px; font-weight: 600; }
-.document-status.status-pending, .document-status.status-partial { background: #fff3df; color: #a4510b; }
-.document-status.status-approved { background: #e7f5f8; color: #16647a; }
+.business-document-form[data-document-type="purchase-order"] .document-status:is(.status-pending, .status-draft) { background: #fff1f2; color: #b4232f; }
+.document-status:is(.status-approved, .status-partial, .status-completed) { background: #eaf8f1; color: #13734f; }
 .document-status.status-audited { background: #e7f5f8; color: #16647a; }
 .document-status.status-reversed { background: #fff3df; color: #a4510b; }
-.document-status.status-completed { background: #eaf8f1; color: #13734f; }
 .document-status.status-cancelled { color: #b4232f; }
 .page-notice.purchase-order-notice { top: 24px; display: flex; align-items: center; gap: 9px; min-height: 44px; max-width: min(520px, calc(100vw - 32px)); color: #172033; background: #fff; border-color: #dfe5ec; border-radius: 6px; font-size: 13px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; box-shadow: 0 10px 30px #0f172a29; }
 .purchase-order-notice svg { flex: none; color: #0f9f78; }

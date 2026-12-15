@@ -17,12 +17,6 @@ export const localDate = () => {
 }
 export const money = value => Number(value || 0).toFixed(2)
 export const isLockedInbound = status => ['reviewed', 'posted', 'cancelled', 'red-flushed'].includes(status)
-export const canEditReceivedPurchaseInbound = document => document.documentSource === 'other'
-  && !document.purchaseOrderId
-  && !document.procurementAuditedAt
-  && Number(document.payableCount || 0) === 0
-  && ['reviewed', 'posted'].includes(document.status)
-
 // Keep inbound wire fields separate from sales/return fields, even where labels match.
 export function purchasePayload(form) {
   const type = form.type === 'finished-product' ? 'finished-product' : 'raw-material'
@@ -33,7 +27,6 @@ export function purchasePayload(form) {
     documentSource: form.purchaseOrderId ? 'purchase-order' : 'other',
     settlementType: form.purchaseOrderId ? 'none' : 'pending_supplier',
     settlementRemark: form.settlementRemark || '',
-    postOnSave: !form.purchaseOrderId,
     ...(form.version ? { version: form.version } : {}),
     storeId: Number(form.storeId),
     supplierId: form.purchaseOrderId && type === 'raw-material' && form.supplierId ? Number(form.supplierId) : null,
@@ -44,7 +37,7 @@ export function purchasePayload(form) {
     remark: form.remark,
     attachments: form.attachments || [],
     status: 'draft',
-    items: form.items.filter(item => item.productId).map(item => ({
+    items: form.items.filter(item => item.productId && (!form.purchaseOrderId || Number(item.quantity) > 0)).map(item => ({
       productId: Number(item.productId),
       productType: item.productType || type,
       purchaseOrderItemId: item.purchaseOrderItemId ? Number(item.purchaseOrderItemId) : null,
@@ -53,7 +46,7 @@ export function purchasePayload(form) {
       name: item.goodsName,
       specification: item.specification,
       unit: item.unit,
-      expectedQty: item.expectedQty === '' || item.expectedQty == null ? null : Number(item.expectedQty),
+      ...(form.purchaseOrderId ? { expectedQty: Number(item.expectedQty) } : {}),
       receivedQty: Number(item.quantity),
       unitPrice: item.precisePrice !== '' && item.precisePrice != null
         ? Number(item.precisePrice)
@@ -77,14 +70,19 @@ export function validatePurchase(form, onInvalid = () => {}) {
   if (!form.documentDate) return invalid('documentDate', '请选择单据日期。')
   const items = form.items.filter(item => item.productId)
   if (!items.length) return invalid('item-product-0', `请至少选择一条${itemLabel}。`)
+  const linked = Boolean(form.purchaseOrderId)
   for (const [index, item] of form.items.entries()) {
     if (!item.productId) continue
-    if (!Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0) return invalid(`item-quantity-${index}`, '实收数量必须大于 0。')
+    const quantity = Number(item.quantity)
+    if (!Number.isFinite(quantity) || quantity < 0 || (!linked && quantity === 0)) {
+      return invalid(`item-quantity-${index}`, '请填写有效的实收数量。')
+    }
+    if (linked && quantity === 0) continue
     if (!item.batchNo?.trim()) return invalid(`item-batch-${index}`, `请填写${itemLabel}的批次号。`)
     if (form.purchaseOrderId && (!Number.isFinite(Number(item.price)) || Number(item.price) < 0)) return invalid(`item-price-${index}`, '单价必须为非负数。')
-    if (!Number.isFinite(Number(item.expectedQty || 0)) || Number(item.expectedQty || 0) < 0) return invalid(`item-expected-${index}`, '应收数量必须为非负数。')
     if (form.taxEnabled && (!Number.isFinite(Number(item.taxRate)) || Number(item.taxRate) < 0 || Number(item.taxRate) > 100)) return invalid(`item-tax-${index}`, '税率必须在 0 到 100 之间。')
   }
+  if (linked && !items.some(item => Number(item.quantity) > 0)) return invalid('item-quantity-0', '请至少填写一项本次实收数量。')
   const unmatchedIndex = form.items.findIndex(item => item.goodsName && !item.productId)
   if (unmatchedIndex !== -1) return invalid(`item-product-${unmatchedIndex}`, `请从${itemLabel}列表选择有效${itemLabel}。`)
   return ''
