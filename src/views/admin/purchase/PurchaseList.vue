@@ -210,7 +210,7 @@
               <col style="width: 10%">
               <col style="width: 7%">
               <col style="width: 9%">
-              <col style="width: 9%">
+              <col style="width: 136px">
             </colgroup>
             <thead>
               <tr>
@@ -224,7 +224,7 @@
                 <th>确认退货金额</th>
                 <th>状态</th>
                 <th>制单 / 审核</th>
-                <th class="action-column" data-column-fixed="end" data-resizable="false">操作</th>
+                <th class="table-action-column" data-column-fixed="end" data-resizable="false">操作</th>
               </tr>
             </thead>
             <tbody v-if="loading">
@@ -264,24 +264,21 @@
                   <div class="primary-cell">{{ record.createdBy || '-' }}</div>
                   <div class="secondary-cell">{{ record.auditedBy || '-' }}</div>
                 </td>
-                <td class="action-column" @click.stop>
-                  <div class="row-actions">
-                    <button class="table-action" type="button" title="查看详情" @click="openReturnDetail(record)">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"></path>
-                        <circle cx="12" cy="12" r="2.5"></circle>
-                      </svg>
+                <td class="table-action-column" @click.stop @keydown.stop>
+                  <div class="table-row-actions">
+                    <button class="table-action-button" type="button" title="查看详情" :aria-label="`查看${record.documentNo}详情`" @click="openReturnDetail(record)">
+                      <Eye :size="15" aria-hidden="true" />
                     </button>
-                    <button v-if="record.status === 'draft' && !record.lockedAt && canReturn('edit')" class="table-action" type="button" title="编辑草稿" @click="editReturn(record)">
+                    <button v-if="record.status === 'draft' && !record.lockedAt && canReturn('edit')" class="table-action-button" type="button" title="编辑草稿" :aria-label="`编辑草稿${record.documentNo}`" @click="editReturn(record)">
                       <Pencil :size="15" aria-hidden="true" />
                     </button>
-                    <button v-if="['draft', 'reversed'].includes(record.status) && !record.lockedAt && canReturn('audit')" class="table-action audit-action" type="button" title="审核退货" @click="confirmReturnAction(record, 'audit')">
+                    <button v-if="['draft', 'reversed'].includes(record.status) && !record.lockedAt && canReturn('audit')" class="table-action-button" type="button" title="审核退货" :aria-label="`审核退货${record.documentNo}`" @click="confirmReturnAction(record, 'audit')">
                       <Check :size="15" aria-hidden="true" />
                     </button>
-                    <button v-if="record.status === 'audited' && !record.lockedAt && canReturn('reverse_audit')" class="table-action" type="button" title="反审核" @click="confirmReturnAction(record, 'reverse-audit')">
+                    <button v-if="record.status === 'audited' && !record.lockedAt && canReturn('reverse_audit')" class="table-action-button is-danger" type="button" title="反审核" :aria-label="`反审核${record.documentNo}`" @click="confirmReturnAction(record, 'reverse-audit')">
                       <RotateCcw :size="15" aria-hidden="true" />
                     </button>
-                    <button v-if="record.status === 'draft' && !record.lockedAt && canReturn('delete')" class="table-action danger" type="button" title="删除草稿" @click="confirmReturnAction(record, 'delete')">
+                    <button v-if="record.status === 'draft' && !record.lockedAt && canReturn('delete')" class="table-action-button is-danger" type="button" title="删除草稿" :aria-label="`删除草稿${record.documentNo}`" @click="confirmReturnAction(record, 'delete')">
                       <Trash2 :size="15" aria-hidden="true" />
                     </button>
                   </div>
@@ -345,11 +342,11 @@
             <col style="width: 140px">
             <col style="width: 170px">
             <col style="width: 110px">
-            <col style="width: 110px">
+            <col :style="{ width: isApplicationQueue ? '110px' : '186px' }">
             <col v-if="isApplicationQueue" style="width: 90px">
             <col style="width: 115px">
             <col>
-            <col :style="{ width: isApplicationQueue ? '76px' : '128px' }">
+            <col :style="{ width: isApplicationQueue ? '106px' : '160px' }">
           </colgroup>
           <colgroup v-else-if="!isReturn">
             <col style="width: 30px">
@@ -366,7 +363,7 @@
             <col style="width: 84px">
             <col style="width: 78px">
             <col>
-            <col style="width: 54px">
+            <col style="width: 136px">
           </colgroup>
           <thead>
             <tr>
@@ -388,7 +385,7 @@
               <th>供应商</th>
               <th data-column-key="products">物料摘要</th>
               <th data-column-key="purchase-quantity">{{ isApplicationQueue ? '计划采购数量' : isInbound ? '应收数量' : '计划采购数量' }}</th>
-              <th v-if="isInbound">{{ isApplicationQueue ? '已收数量' : '实收数量' }}</th>
+              <th v-if="isInbound" :data-min-width="isApplicationQueue ? 76 : 136">{{ isApplicationQueue ? '已收数量' : '实收数量' }}</th>
               <th v-if="isApplicationQueue">收货进度</th>
               <th v-if="!isInbound">应付金额</th>
               <template v-if="!isInbound">
@@ -398,12 +395,25 @@
               <th data-column-key="status">{{ isApplicationQueue ? '申请状态' : isInbound ? '入库状态' : '单据状态' }}</th>
               <th v-if="!isInbound" class="finance-column">开票状态</th>
               <th>备注</th>
-              <th class="action-column" data-column-fixed="end" data-resizable="false">操作</th>
+              <th class="table-action-column" data-column-fixed="end" data-resizable="false">操作</th>
             </tr>
           </thead>
           <tbody v-if="loading">
             <tr v-for="index in 6" :key="`skeleton-${index}`" class="skeleton-row">
               <td v-for="column in recordTableColumnCount" :key="column"><span></span></td>
+            </tr>
+          </tbody>
+          <tbody v-else-if="listLoadError">
+            <tr>
+              <td :colspan="recordTableColumnCount" class="empty-cell">
+                <div class="empty-state" role="alert">
+                  <strong>采购列表加载失败</strong>
+                  <span>{{ listLoadError }}</span>
+                  <button class="button button-secondary" type="button" @click="refreshData(false)">
+                    <RefreshCw :size="15" aria-hidden="true" />重新加载
+                  </button>
+                </div>
+              </td>
             </tr>
           </tbody>
           <tbody v-else-if="paginatedRecords.length">
@@ -416,13 +426,12 @@
               @click="openDetail(record)"
               @keydown.enter.self.prevent="openDetail(record)"
             >
-              <td class="checkbox-column">
+              <td class="checkbox-column" @click.stop @keydown.stop>
                 <input
                   type="checkbox"
                   :checked="isSelected(record.id)"
                   :disabled="!canSelectForDeletion(record)"
                   :aria-label="`选择${getRecordNo(record)}`"
-                  @click.stop
                   @change="toggleSelection(record)"
                 />
               </td>
@@ -462,11 +471,28 @@
                 </div>
               </td>
               <td v-if="isInbound">
-                <div class="quantity-cell" :class="{ 'receipt-quantity-cell': !isApplicationQueue && record.remainingQuantity > 0.0000001 }">
+                <div class="quantity-cell receipt-quantity-cell">
                   <strong>{{ inboundQuantityLabel(record, 'receivedQuantity') }}</strong>
-                  <small v-if="!isApplicationQueue && record.remainingQuantity > 0.0000001" class="secondary-cell">
+                  <small v-if="!isApplicationQueue && record.remainingQuantity > 0.0000001">
                     待收 {{ detailQuantityLabel(record, 'remainingQty') }}
                   </small>
+                  <small v-if="!isApplicationQueue && record.hasOverReceipt" class="over-received">
+                    超收 {{ detailQuantityLabel(record, 'overReceivedQty') }}
+                  </small>
+                </div>
+                <div
+                  v-if="!isApplicationQueue && record.receiptProgress"
+                  class="receipt-progress"
+                  :class="{ complete: record.receiptProgress.percent === 100 }"
+                  role="progressbar"
+                  :aria-label="`${getRecordNo(record)}收货进度`"
+                  :aria-valuenow="record.receiptProgress.percent"
+                  :aria-valuetext="receiptProgressLabel(record)"
+                  :title="receiptProgressLabel(record)"
+                >
+                  <span class="progress-track"><i :style="{ width: `${record.receiptProgress.percent}%` }"></i></span>
+                  <small v-if="record.receiptProgress.byLine">{{ record.receiptProgress.completedLines }}/{{ record.receiptProgress.totalLines }} 行</small>
+                  <strong>{{ record.receiptProgress.percent }}%</strong>
                 </div>
               </td>
               <td v-if="isApplicationQueue" class="progress-column">
@@ -492,15 +518,39 @@
               </td>
               <td v-if="!isInbound" class="finance-column">{{ invoiceLabels[record.invoiceStatus] || '无需开票' }}</td>
               <td class="remark-cell" :title="record.remark || ''">{{ record.remark || '' }}</td>
-              <td class="action-column" @click.stop>
-                <div class="row-actions">
-                  <button v-if="canCreateInbound(record)" class="table-action receipt-action" type="button" @click="editRecord(record)">登记收货</button>
-                  <button v-if="canSupplement(record)" class="table-action receipt-action" type="button" @click="supplementRecord(record)">补充收货</button>
+              <td class="table-action-column" @click.stop @keydown.stop>
+                <div class="table-row-actions">
+                  <button v-if="canCreateInbound(record)" class="table-action-button primary-row-action" type="button" @click="editRecord(record)">
+                    <PackageCheck :size="15" aria-hidden="true" />登记收货
+                  </button>
+                  <button v-else-if="canSupplement(record)" class="table-action-button primary-row-action" type="button" @click="supplementRecord(record)">
+                    <PackageCheck :size="15" aria-hidden="true" />补充收货
+                  </button>
+                  <button
+                    v-if="canAuditRecord(record)"
+                    class="table-action-button primary-row-action"
+                    type="button"
+                    :title="auditLabel(record)"
+                    :aria-label="`${auditLabel(record)}${getRecordNo(record)}`"
+                    @click="auditRecord(record)"
+                  >
+                    <Check :size="15" aria-hidden="true" />{{ record.sourceType === 'warehouse-inbound' ? '补录审核' : '审核' }}
+                  </button>
+                  <button
+                    v-if="canEdit(record)"
+                    class="table-action-button"
+                    type="button"
+                    title="修改单据"
+                    :aria-label="`修改${getRecordNo(record)}`"
+                    @click="editRecord(record)"
+                  >
+                    <Pencil :size="15" aria-hidden="true" />
+                  </button>
                   <button
                     v-if="canPrintRecord(record)"
-                    class="table-action"
+                    class="table-action-button"
                     type="button"
-                    title="打印单据"
+                    :title="record.batches?.length > 1 ? '打印最近一批入库单' : '打印单据'"
                     :aria-label="`打印${getRecordNo(record)}`"
                     @click="printRecord(record)"
                   >
@@ -508,7 +558,7 @@
                   </button>
                   <button
                     v-if="canReverseAudit(record)"
-                    class="table-action reverse-audit-action"
+                    class="table-action-button is-danger"
                     type="button"
                     title="反审核采购订单"
                     :aria-label="`反审核采购订单${getRecordNo(record)}`"
@@ -517,18 +567,8 @@
                   >
                     <RotateCcw :size="15" aria-hidden="true" />
                   </button>
-                  <button
-                    v-if="hasRowMenuActions(record)"
-                    class="table-action purchase-menu-trigger"
-                    type="button"
-                    title="更多操作"
-                    :aria-label="`${getRecordNo(record)}更多操作`"
-                    aria-haspopup="menu"
-                    :aria-expanded="actionMenuRecord?.id === record.id"
-                    @click="toggleActionMenu(record, $event)"
-                    @keydown.down.prevent="openActionMenu(record, $event)"
-                  >
-                    <EllipsisVertical :size="16" aria-hidden="true" />
+                  <button class="table-action-button" type="button" title="查看详情" :aria-label="`查看${getRecordNo(record)}详情`" @click="openDetail(record)">
+                    <Eye :size="15" aria-hidden="true" />
                   </button>
                 </div>
               </td>
@@ -575,29 +615,6 @@
       </div>
     </section>
 
-    <Teleport to="body">
-      <div
-        v-if="actionMenuRecord"
-        ref="actionMenuElement"
-        class="purchase-row-menu"
-        role="menu"
-        :aria-label="`${getRecordNo(actionMenuRecord)}操作`"
-        :style="actionMenuStyle"
-        @keydown.esc.prevent="closeActionMenu(true)"
-        @keydown.down.prevent="moveActionMenuFocus(1)"
-        @keydown.up.prevent="moveActionMenuFocus(-1)"
-        @keydown.home.prevent="focusActionMenuItem(0)"
-        @keydown.end.prevent="focusActionMenuItem(-1)"
-        @keydown.tab="closeActionMenu()"
-      >
-        <button v-if="canEdit(actionMenuRecord)" type="button" role="menuitem" @click="runActionMenuAction('edit')">
-          <Pencil :size="15" aria-hidden="true" />修改单据
-        </button>
-        <button v-if="canAuditRecord(actionMenuRecord)" type="button" role="menuitem" @click="runActionMenuAction('audit')">
-          <Check :size="15" aria-hidden="true" />{{ auditLabel(actionMenuRecord) }}
-        </button>
-      </div>
-    </Teleport>
     <Teleport to="body">
       <Transition name="detail-modal">
         <div v-if="detailModalOpen && selectedRecord" class="detail-modal-layer" @click.self="closeDetail">
@@ -793,7 +810,7 @@
                         <td v-if="showItemProgress">
                           <div class="detail-item-progress">
                             <span class="progress-track">
-                              <i :style="{ width: `${Math.min(100, itemProgress(item))}%` }"></i>
+                              <i :style="{ width: `${itemProgress(item)}%` }"></i>
                             </span>
                             <small>{{ itemProgress(item) }}%</small>
                           </div>
@@ -810,7 +827,12 @@
                           <td v-if="selectedRecord.purchaseOrderId">{{ detailQuantityLabel(selectedRecord, isApplicationQueue ? 'orderedQty' : 'expectedQty') }}</td>
                           <td v-if="selectedRecord.purchaseOrderId">{{ detailQuantityLabel(selectedRecord, 'remainingQty') }}</td>
                           <td>{{ detailQuantityLabel(selectedRecord, 'receivedQty') }}</td>
-                          <td v-if="selectedRecord.purchaseOrderId" class="detail-progress-total">—</td>
+                          <td v-if="selectedRecord.purchaseOrderId" class="detail-progress-total">
+                            <span v-if="!isApplicationQueue && selectedRecord.receiptProgress" :title="receiptProgressLabel(selectedRecord)">
+                              {{ selectedRecord.receiptProgress.percent }}%
+                            </span>
+                            <template v-else>—</template>
+                          </td>
                           <td></td>
                         </template>
                         <template v-else>
@@ -935,7 +957,8 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
-import { Check, ChevronDown, CircleHelp, ClipboardList, Download, EllipsisVertical, FilePlus2, FileText, PackageCheck, PackageX, Pencil, Plus, Printer, RefreshCw, RotateCcw, ShoppingCart, Trash2 } from '@lucide/vue'
+import { Check, ChevronDown, CircleHelp, ClipboardList, Download, Eye, FilePlus2, FileText, PackageCheck, PackageX, Pencil, Plus, Printer, RefreshCw, RotateCcw, ShoppingCart, Trash2 } from '@lucide/vue'
+import { getReceiptProgress, receiptPercentage } from '@/utils/purchaseReceiptProgress'
 import request from '@/api/request'
 import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
 import { DATA_STYLE, HEADER_STYLE, exportToExcel } from '@/utils/excelExport'
@@ -1004,202 +1027,9 @@ const canReverseAuditPermission = computed(() => userStore.hasPerm(ADMIN_PURCHAS
 const canReturn = action => userStore.hasPerm(`admin.purchase.return.${action}`)
 const returnStatusLabels = purchaseReturnStatusLabels
 
-const mockOrders = [
-  {
-    id: 1,
-    orderNo: 'CG20261003001',
-    purchaseDate: '2026-10-03',
-    expectedDate: '2026-10-08',
-    supplierName: '华中原料供应有限公司',
-    warehouseName: '一号原料仓',
-    contact: '李强',
-    itemSummary: '环氧树脂 E-51 等 3 项',
-    itemCount: 3,
-    totalQuantity: 340,
-    receivedQuantity: 340,
-    totalAmount: 28650,
-    status: 'completed',
-    remark: '按生产计划分批到货',
-    items: [
-      { productCode: 'RM-001', goodsName: '环氧树脂 E-51', specification: '工业级，20kg/桶', unit: '桶', quantity: 120, price: 128, amount: 15360 },
-      { productCode: 'RM-014', goodsName: '促进剂 DMP-30', specification: '25kg/箱', unit: '箱', quantity: 80, price: 86, amount: 6880 },
-      { productCode: 'RM-021', goodsName: '玻璃纤维短切毡', specification: '450g/㎡', unit: '卷', quantity: 140, price: 45.07, amount: 6310 }
-    ]
-  },
-  {
-    id: 2,
-    orderNo: 'CG20261002003',
-    purchaseDate: '2026-10-02',
-    expectedDate: '2026-10-10',
-    supplierName: '东莞新材科技有限公司',
-    warehouseName: '二号辅料仓',
-    contact: '周敏',
-    itemSummary: '无碱玻璃纤维布等 2 项',
-    itemCount: 2,
-    totalQuantity: 520,
-    receivedQuantity: 220,
-    totalAmount: 19840,
-    status: 'partial',
-    remark: '首批已到货，余量待供应商确认',
-    items: [
-      { productCode: 'RM-033', goodsName: '无碱玻璃纤维布', specification: '200g/㎡，1m宽', unit: '卷', quantity: 320, price: 31.5, amount: 10080 },
-      { productCode: 'RM-041', goodsName: '聚酯薄膜', specification: '0.18mm，透明', unit: '卷', quantity: 200, price: 48.8, amount: 9760 }
-    ]
-  },
-  {
-    id: 3,
-    orderNo: 'CG20261001006',
-    purchaseDate: '2026-10-01',
-    expectedDate: '2026-10-06',
-    supplierName: '江南化工原料厂',
-    warehouseName: '一号原料仓',
-    contact: '陈杰',
-    itemSummary: '不饱和聚酯树脂 191 等 2 项',
-    itemCount: 2,
-    totalQuantity: 260,
-    receivedQuantity: 0,
-    totalAmount: 22400,
-    status: 'confirmed',
-    remark: '请提前一天预约送货',
-    items: [
-      { productCode: 'RM-005', goodsName: '不饱和聚酯树脂 191', specification: '200kg/桶', unit: '桶', quantity: 100, price: 186, amount: 18600 },
-      { productCode: 'RM-012', goodsName: '固化剂 MEKP', specification: '20kg/桶', unit: '桶', quantity: 160, price: 23.75, amount: 3800 }
-    ]
-  },
-  {
-    id: 4,
-    orderNo: 'CG20260929002',
-    purchaseDate: '2026-09-29',
-    expectedDate: '2026-10-05',
-    supplierName: '华南包装材料有限公司',
-    warehouseName: '包装材料仓',
-    contact: '赵琳',
-    itemSummary: '缠绕膜、纸护角等 4 项',
-    itemCount: 4,
-    totalQuantity: 960,
-    receivedQuantity: 0,
-    totalAmount: 12960,
-    status: 'pending',
-    remark: '',
-    items: [
-      { productCode: 'PK-001', goodsName: 'PE 缠绕膜', specification: '50cm×300m', unit: '卷', quantity: 400, price: 18, amount: 7200 },
-      { productCode: 'PK-008', goodsName: '纸护角', specification: '50×50×5mm', unit: '根', quantity: 400, price: 6.2, amount: 2480 },
-      { productCode: 'PK-011', goodsName: '打包带', specification: 'PET，16mm', unit: '卷', quantity: 80, price: 28, amount: 2240 },
-      { productCode: 'PK-013', goodsName: '打包扣', specification: '16mm', unit: '包', quantity: 80, price: 13, amount: 1040 }
-    ]
-  },
-  {
-    id: 5,
-    orderNo: 'CG20260927004',
-    purchaseDate: '2026-09-27',
-    expectedDate: '2026-10-02',
-    supplierName: '华中原料供应有限公司',
-    warehouseName: '一号原料仓',
-    contact: '李强',
-    itemSummary: '碳酸钙填料等 2 项',
-    itemCount: 2,
-    totalQuantity: 680,
-    receivedQuantity: 0,
-    totalAmount: 8640,
-    status: 'cancelled',
-    remark: '因配方调整取消',
-    items: [
-      { productCode: 'RM-067', goodsName: '活性碳酸钙', specification: '1250目，25kg/袋', unit: '袋', quantity: 480, price: 12, amount: 5760 },
-      { productCode: 'RM-071', goodsName: '氢氧化铝', specification: '1250目，25kg/袋', unit: '袋', quantity: 200, price: 14.4, amount: 2880 }
-    ]
-  }
-]
-
-const mockInbounds = [
-  {
-    id: 101,
-    inboundNo: 'RK20261003001',
-    documentDate: '2026-10-03',
-    supplierName: '华中原料供应有限公司',
-    warehouseName: '一号原料仓',
-    inspector: '王海',
-    qualityNo: 'QC20261003008',
-    itemSummary: '环氧树脂 E-51 等 3 项',
-    itemCount: 3,
-    expectedQuantity: 340,
-    receivedQuantity: 340,
-    totalAmount: 28650,
-    status: 'posted',
-    remark: '外观及批次核对无误',
-    items: [
-      { productCode: 'RM-001', goodsName: '环氧树脂 E-51', specification: '工业级，20kg/桶', unit: '桶', expectedQty: 120, receivedQty: 120, price: 128, amount: 15360, batchNo: 'E510610A', binCode: 'A-01-02' },
-      { productCode: 'RM-014', goodsName: '促进剂 DMP-30', specification: '25kg/箱', unit: '箱', expectedQty: 80, receivedQty: 80, price: 86, amount: 6880, batchNo: 'DMP0610', binCode: 'A-02-01' },
-      { productCode: 'RM-021', goodsName: '玻璃纤维短切毡', specification: '450g/㎡', unit: '卷', expectedQty: 140, receivedQty: 140, price: 45.07, amount: 6310, batchNo: 'GF1003', binCode: 'B-01-03' }
-    ]
-  },
-  {
-    id: 102,
-    inboundNo: 'RK20261002002',
-    documentDate: '2026-10-02',
-    supplierName: '东莞新材科技有限公司',
-    warehouseName: '二号辅料仓',
-    inspector: '王海',
-    qualityNo: 'QC20261002006',
-    itemSummary: '无碱玻璃纤维布等 2 项',
-    itemCount: 2,
-    expectedQuantity: 220,
-    receivedQuantity: 220,
-    totalAmount: 10080,
-    status: 'reviewed',
-    remark: '已完成质检，等待过账',
-    items: [
-      { productCode: 'RM-033', goodsName: '无碱玻璃纤维布', specification: '200g/㎡，1m宽', unit: '卷', expectedQty: 160, receivedQty: 160, price: 31.5, amount: 5040, batchNo: 'GF1002A', binCode: 'C-01-01' },
-      { productCode: 'RM-041', goodsName: '聚酯薄膜', specification: '0.18mm，透明', unit: '卷', expectedQty: 60, receivedQty: 60, price: 84, amount: 5040, batchNo: 'PET1002', binCode: 'C-01-02' }
-    ]
-  },
-  {
-    id: 103,
-    inboundNo: 'RK20261002001',
-    documentDate: '2026-10-02',
-    supplierName: '华南包装材料有限公司',
-    warehouseName: '包装材料仓',
-    inspector: '刘芳',
-    qualityNo: '',
-    itemSummary: 'PE 缠绕膜等 2 项',
-    itemCount: 2,
-    expectedQuantity: 260,
-    receivedQuantity: 240,
-    totalAmount: 7520,
-    status: 'draft',
-    remark: '其中 20 卷外包装破损，待确认',
-    items: [
-      { productCode: 'PK-001', goodsName: 'PE 缠绕膜', specification: '50cm×300m', unit: '卷', expectedQty: 200, receivedQty: 190, price: 18, amount: 3420, batchNo: 'FM1002', binCode: 'D-01-01' },
-      { productCode: 'PK-008', goodsName: '纸护角', specification: '50×50×5mm', unit: '根', expectedQty: 60, receivedQty: 50, price: 82, amount: 4100, batchNo: 'PC1002', binCode: 'D-02-01' }
-    ]
-  },
-  {
-    id: 104,
-    inboundNo: 'RK20260930003',
-    documentDate: '2026-09-30',
-    supplierName: '江南化工原料厂',
-    warehouseName: '一号原料仓',
-    inspector: '刘芳',
-    qualityNo: 'QC20260930009',
-    itemSummary: '不饱和聚酯树脂 191',
-    itemCount: 1,
-    expectedQuantity: 100,
-    receivedQuantity: 100,
-    totalAmount: 18600,
-    status: 'cancelled',
-    remark: '批次标签不符合要求，已退回',
-    items: [
-      { productCode: 'RM-005', goodsName: '不饱和聚酯树脂 191', specification: '200kg/桶', unit: '桶', expectedQty: 100, receivedQty: 100, price: 186, amount: 18600, batchNo: 'RES0930', binCode: '—' }
-    ]
-  }
-]
-
-const cloneRecords = records => records.map(record => ({
-  ...record,
-  items: (record.items || []).map(item => ({ ...item }))
-}))
-
-const orderRecords = ref(cloneRecords(mockOrders))
-const inboundRecords = ref(cloneRecords(mockInbounds))
+const orderRecords = ref([])
+const inboundRecords = ref([])
+const listLoadError = ref('')
 const applicationRecords = ref([])
 const emptyFilters = () => ({ storeId: '', keyword: '', status: 'all', startDate: '', endDate: '', invoiceStatus: '', paymentStatus: '', supplierId: '' })
 const filters = ref(emptyFilters())
@@ -1269,10 +1099,6 @@ const hasInvoiceTab = computed(() => props.mode === 'orders' && userStore.hasPer
 const canShowDetailInvoices = computed(() => hasInvoiceTab.value && selectedRecord.value
   && (['approved', 'partial', 'completed'].includes(selectedRecord.value.status)
     || Number(selectedRecord.value.payableCount) > 0))
-const actionMenuRecord = ref(null)
-const actionMenuElement = ref(null)
-const actionMenuStyle = ref({})
-let actionMenuTrigger = null
 const notice = ref('')
 const deleting = ref(false)
 const orderReverseAuditTarget = ref(null)
@@ -1418,8 +1244,6 @@ watch(totalPages, value => {
   if (currentPage.value > value) currentPage.value = value
 })
 
-watch([currentPage, () => Object.values(filters.value)], () => closeActionMenu())
-
 function recordDate(record) {
   return (isReturn.value ? record.businessDate : isInbound.value ? record.documentDate : record.purchaseDate) || ''
 }
@@ -1460,18 +1284,23 @@ function detailQuantityLabel(record, field) {
       ? item.orderedQty ?? item.expectedQty
       : item[field]
     if (value == null || value === '') continue
+    if (['remainingQty', 'overReceivedQty'].includes(field) && Number(value) <= 0.0000001) continue
     const unit = String(item.unit || '').trim()
     totals.set(unit, (totals.get(unit) || 0) + Number(value || 0))
   }
   return [...totals]
     .map(([unit, value]) => `${formatNumber(value)}${unit ? ` ${unit}` : ''}`)
-    .join(' / ') || '—'
+    .join(' / ') || (field === 'remainingQty' ? '0' : '—')
 }
 
 function itemProgress(item) {
-  const planned = Number(item.expectedQty ?? item.quantity ?? 0)
-  const received = Number(item.receivedQty ?? 0)
-  return planned > 0 ? Math.min(100, Math.round((received / planned) * 100)) : 0
+  return receiptPercentage(Number(item.receivedQty || 0), Number(item.expectedQty ?? item.quantity ?? 0))
+}
+
+function receiptProgressLabel(record) {
+  const { byLine, completedLines, totalLines, percent } = record.receiptProgress
+  const basis = byLine ? `按收齐的物料行计算，已收齐 ${completedLines}/${totalLines} 行` : '按各物料应收数量计算'
+  return `${basis}，进度 ${percent}%，应收 ${inboundQuantityLabel(record, 'totalQuantity')}，实收 ${inboundQuantityLabel(record, 'receivedQuantity')}`
 }
 
 function hasMixedUnits(record) {
@@ -1617,69 +1446,6 @@ function canAuditRecord(record) {
 function auditLabel(record) {
   if (record.sourceType === 'warehouse-inbound') return '补充采购信息并审核'
   return record.sourceType === 'inbound-application' ? '审核采购申请' : '审核采购订单'
-}
-
-function hasRowMenuActions(record) {
-  return canEdit(record) || canAuditRecord(record)
-}
-
-function closeActionMenu(restoreFocus = false) {
-  const trigger = actionMenuTrigger
-  actionMenuRecord.value = null
-  actionMenuTrigger = null
-  if (restoreFocus && trigger?.isConnected) nextTick(() => trigger.focus({ preventScroll: true }))
-}
-
-function openActionMenu(record, event) {
-  if (loading.value || !hasRowMenuActions(record)) return
-  const trigger = event.currentTarget
-  const rect = trigger.getBoundingClientRect()
-  const width = 200
-  const height = [
-    canEdit(record), canAuditRecord(record), canCreateInbound(record), canSupplement(record)
-  ].filter(Boolean).length * 36 + 12
-  actionMenuTrigger = trigger
-  actionMenuStyle.value = {
-    left: `${Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))}px`,
-    top: `${rect.bottom + height + 8 > window.innerHeight
-      ? Math.max(8, rect.top - height - 6) : rect.bottom + 6}px`
-  }
-  actionMenuRecord.value = record
-  nextTick(() => focusActionMenuItem(0))
-}
-
-function toggleActionMenu(record, event) {
-  if (actionMenuRecord.value?.id === record.id) closeActionMenu(true)
-  else openActionMenu(record, event)
-}
-
-function focusActionMenuItem(index) {
-  const items = actionMenuElement.value?.querySelectorAll('[role="menuitem"]')
-  if (items?.length) items[index < 0 ? items.length - 1 : index]?.focus({ preventScroll: true })
-}
-
-function moveActionMenuFocus(direction) {
-  const items = actionMenuElement.value?.querySelectorAll('[role="menuitem"]')
-  if (!items?.length) return
-  const current = Array.from(items).indexOf(document.activeElement)
-  items[(current + direction + items.length) % items.length]?.focus({ preventScroll: true })
-}
-
-function runActionMenuAction(action) {
-  const record = actionMenuRecord.value
-  closeActionMenu(true)
-  if (!record) return
-  if (action === 'edit' && canEdit(record)) editRecord(record)
-  if (action === 'audit') auditRecord(record)
-}
-
-function handleActionMenuClickOutside(event) {
-  if (!event.target.closest?.('.purchase-row-menu, .purchase-menu-trigger')) closeActionMenu()
-}
-
-function handleActionMenuViewportChange(event) {
-  if (event.type === 'scroll' && actionMenuElement.value?.contains(event.target)) return
-  closeActionMenu()
 }
 
 function canReverseAudit(record) {
@@ -1848,7 +1614,6 @@ async function deleteSelected() {
 }
 
 function openDetail(record) {
-  closeActionMenu()
   detailTab.value = 'document'
   detailInvoiceId.value = null
   selectedRecord.value = record
@@ -1879,7 +1644,6 @@ async function registerInvoiceFromDetail() {
 
 async function closeDetail() {
   if (!await canLeaveInvoice()) return
-  closeActionMenu()
   detailModalOpen.value = false
   selectedRecord.value = null
   detailInvoiceId.value = null
@@ -2133,6 +1897,7 @@ function normalizePurchaseInbound(record, batches) {
       expectedQty: Number(item.effectivePurchaseQty ?? item.actualPurchaseQty ?? item.orderedQty ?? 0),
       receivedQty: Number(item.receivedQty || 0),
       remainingQty: Number(item.remainingQty || 0),
+      overReceivedQty: Number(item.overReceivedQty || 0),
       quantity: Number(item.receivedQty || 0),
       price: item.unitPrice,
       amount: item.unitPrice == null ? null : Number((Number(item.receivedQty || 0) * Number(item.unitPrice)).toFixed(2))
@@ -2160,6 +1925,8 @@ function normalizePurchaseInbound(record, batches) {
     receivedQuantity: items.reduce((sum, item) => sum + item.receivedQty, 0),
     remainingQuantity,
     remainingTypes,
+    receiptProgress: getReceiptProgress(items),
+    hasOverReceipt: items.some(item => item.overReceivedQty > 0.0000001),
     totalAmount: auditedBatches.length ? auditedBatches.reduce((sum, batch) => sum + batch.totalAmount, 0) : order.totalAmount,
     status: ({
       pending: 'pending_review',
@@ -2178,7 +1945,6 @@ let refreshVersion = 0
 
 async function refreshData(showMessage = true) {
   const version = ++refreshVersion
-  closeActionMenu()
   loading.value = true
   try {
     if (isReturn.value) {
@@ -2205,9 +1971,13 @@ async function refreshData(showMessage = true) {
       stores.value = storeData
       validateStoreFilter()
     }
-    const orders = Array.isArray(orderData) ? orderData : []
+    if (!Array.isArray(orderData) || (inbound && !Array.isArray(inboundData))) {
+      throw new Error('未获取到完整的采购数据，请重试。')
+    }
+    listLoadError.value = ''
+    const orders = orderData
     if (inbound) {
-      const actualRecords = (Array.isArray(inboundData) ? inboundData : []).map(normalizeInbound)
+      const actualRecords = inboundData.map(normalizeInbound)
       const batchesByOrder = new Map()
       for (const record of actualRecords) {
         if (!record.purchaseOrderId) continue
@@ -2245,8 +2015,15 @@ async function refreshData(showMessage = true) {
   } catch (error) {
     if (version !== refreshVersion) return
     const message = error?.response?.data?.message || error.message || '列表加载失败'
-    if (isReturn.value) returnError.value = message
-    else showNotice(message)
+    if (isReturn.value) {
+      returnError.value = message
+    } else {
+      listLoadError.value = message
+      orderRecords.value = []
+      inboundRecords.value = []
+      applicationRecords.value = []
+      selectedIds.value = new Set()
+    }
   } finally {
     if (version === refreshVersion) {
       loading.value = false
@@ -2256,21 +2033,16 @@ async function refreshData(showMessage = true) {
 }
 
 onMounted(() => {
-  document.addEventListener('click', handleActionMenuClickOutside)
-  window.addEventListener('resize', handleActionMenuViewportChange)
-  window.addEventListener('scroll', handleActionMenuViewportChange, true)
   refreshData(false).then(openLinkedInvoice)
 })
 
 onBeforeUnmount(() => {
   refreshVersion += 1
-  document.removeEventListener('click', handleActionMenuClickOutside)
-  window.removeEventListener('resize', handleActionMenuViewportChange)
-  window.removeEventListener('scroll', handleActionMenuViewportChange, true)
   window.clearTimeout(showNotice.timer)
 })
 </script>
 
+<style scoped src="@/assets/styles/table-row-actions.css"></style>
 <style scoped>
 :global(body) {
   background: #f4f6f8;
@@ -2302,9 +2074,6 @@ onBeforeUnmount(() => {
   width: 130px !important;
   text-align: left !important;
 }
-.records-table .action-column {
-  width: 170px !important;
-}
 .records-panel {
   width: 100%;
   background: var(--panel);
@@ -2314,7 +2083,6 @@ onBeforeUnmount(() => {
 
 .button,
 .icon-button,
-.table-action,
 .modal-close,
 .document-link,
 .pagination button,
@@ -2337,8 +2105,7 @@ onBeforeUnmount(() => {
 }
 
 .button svg,
-.icon-button svg,
-.table-action svg {
+.icon-button svg {
   width: 16px;
   height: 16px;
   fill: none;
@@ -2463,12 +2230,6 @@ onBeforeUnmount(() => {
   background: #fbfcfd;
 }
 
-.records-table th:is([data-layout-column-index="1"], :not([data-layout-column-index]):nth-child(1)),
-.records-table td:is([data-layout-column-index="1"], :not([data-layout-column-index]):nth-child(1)) {
-  width: 42px;
-  padding-left: 22px;
-}
-
 .records-table th:is([data-layout-column-index="2"], :not([data-layout-column-index]):nth-child(2)),
 .records-table td:is([data-layout-column-index="2"], :not([data-layout-column-index]):nth-child(2)) {
   width: 145px;
@@ -2517,13 +2278,6 @@ onBeforeUnmount(() => {
 .records-table th:is([data-layout-column-index="11"], :not([data-layout-column-index]):nth-child(11)),
 .records-table td:is([data-layout-column-index="11"], :not([data-layout-column-index]):nth-child(11)) {
   width: 92px;
-}
-
-.records-table input[type='checkbox'] {
-  width: 14px;
-  height: 14px;
-  accent-color: var(--accent);
-  cursor: pointer;
 }
 
 .document-link {
@@ -2682,32 +2436,6 @@ onBeforeUnmount(() => {
   color: #8c98a2 !important;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.action-column {
-  text-align: right !important;
-}
-
-.row-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.table-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 29px;
-  height: 29px;
-  border-radius: 4px;
-  background: transparent;
-  color: #81909b;
-}
-
-.table-action:hover {
-  background: #eef5f6;
-  color: var(--accent-dark);
 }
 
 .empty-cell {
@@ -2997,8 +2725,7 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
-.records-table.resizable-columns-table th,
-.records-table.resizable-columns-table td,
+.records-table.resizable-columns-table :is(th, td):not(.checkbox-column, .table-action-column),
 .detail-items-table.resizable-columns-table th,
 .detail-items-table.resizable-columns-table td {
   overflow: hidden;
@@ -3346,13 +3073,6 @@ onBeforeUnmount(() => {
   border-bottom: 0;
 }
 
-.records-table th:is([data-layout-column-index="1"], :not([data-layout-column-index]):nth-child(1)),
-.records-table td:is([data-layout-column-index="1"], :not([data-layout-column-index]):nth-child(1)) {
-  width: 50px;
-  padding: 0 16px;
-  text-align: center;
-}
-
 .records-table th:is([data-layout-column-index="2"], :not([data-layout-column-index]):nth-child(2)),
 .records-table td:is([data-layout-column-index="2"], :not([data-layout-column-index]):nth-child(2)) {
   width: 140px;
@@ -3406,12 +3126,17 @@ onBeforeUnmount(() => {
   text-align: center !important;
 }
 
-.records-table input[type='checkbox'] {
+.records-table .checkbox-column input {
+  display: block;
   width: 18px;
   height: 18px;
-  margin: 0;
-  vertical-align: middle;
+  margin: 0 auto;
   accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.records-table .checkbox-column input:disabled {
+  cursor: not-allowed;
 }
 
 .record-row {
@@ -3599,75 +3324,29 @@ onBeforeUnmount(() => {
   border-color: #d8dce2;
 }
 
-.row-actions {
-  justify-content: center;
-  gap: 6px;
-}
-
-.table-action {
-  width: 29px;
-  height: 29px;
-  color: #667085;
-  background: #fff;
-  border: 1px solid #d9e0e8;
-  border-radius: 4px;
-}
-
-.table-action:hover {
-  color: var(--accent-dark);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-}
-
-.table-action.danger { color: #b4232f; }
-.table-action.danger:hover { color: #9f1c27; background: #fff1f2; border-color: #f0b9bf; }
-
-.purchase-menu-trigger[aria-expanded="true"] {
-  color: var(--accent-dark);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-}
-
-.purchase-row-menu {
-  position: fixed;
-  z-index: 2147481800;
-  display: grid;
-  width: 200px;
-  max-width: calc(100vw - 16px);
-  padding: 5px;
-  box-sizing: border-box;
-  color: #344054;
-  background: #fff;
-  border: 1px solid #d9e0e8;
-  border-radius: 5px;
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
-}
-
-.purchase-row-menu button {
-  display: flex;
+.table-row-actions {
   align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 7px 10px;
-  color: inherit;
-  background: transparent;
-  border: 0;
-  border-radius: 3px;
-  font-size: 13px;
+}
+
+.table-action-button.primary-row-action {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
   font-family: inherit;
-  text-align: left;
-  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
-.purchase-row-menu button:hover,
-.purchase-row-menu button:focus-visible {
-  color: #087f8c;
-  background: #eaf7f8;
-  outline: none;
-}
-
-.purchase-row-menu svg {
-  flex-shrink: 0;
+.table-action-button.primary-row-action:hover:not(:disabled) {
+  color: #fff;
+  background: var(--accent-dark);
+  border-color: var(--accent-dark);
 }
 
 .is-inbound .records-table {
@@ -3686,33 +3365,6 @@ onBeforeUnmount(() => {
   width: auto;
   height: 54px;
   text-align: left !important;
-}
-
-.is-inbound .records-table th:is([data-layout-column-index="12"], :not([data-layout-column-index]):nth-child(12)),
-.is-inbound .records-table td:is([data-layout-column-index="12"], :not([data-layout-column-index]):nth-child(12)) {
-  width: auto !important;
-  text-align: left !important;
-}
-
-.is-inbound .records-table .checkbox-column,
-.is-inbound .records-table .action-column {
-  text-align: center !important;
-}
-
-.is-inbound .records-table .action-column {
-  width: 76px !important;
-}
-
-.is-inbound:not(.is-application-queue) .records-table .action-column {
-  width: 128px !important;
-}
-
-.table-action.receipt-action {
-  width: auto;
-  padding: 0 7px;
-  color: var(--accent-dark);
-  font-size: 12px;
-  white-space: nowrap;
 }
 
 .is-inbound .records-table .quantity-cell {
@@ -3749,9 +3401,49 @@ onBeforeUnmount(() => {
 }
 
 .is-inbound .receipt-quantity-cell {
-  flex-direction: column;
-  align-items: flex-start;
-  text-align: left;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.receipt-quantity-cell small {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.receipt-quantity-cell .over-received {
+  color: #a4510b;
+}
+
+.receipt-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  color: #2563b5;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.receipt-progress.complete {
+  color: var(--accent-dark);
+}
+
+.receipt-progress .progress-track {
+  flex: 1 1 auto;
+  min-width: 20px;
+  height: 6px;
+  background: #e6edf4;
+}
+
+.receipt-progress .progress-track i {
+  background: currentColor;
+}
+
+.receipt-progress small {
+  color: var(--text-secondary);
+  font-size: inherit;
 }
 
 .is-inbound .quantity-cell span {
@@ -4437,51 +4129,29 @@ onBeforeUnmount(() => {
   width: 9%;
 }
 
-.is-return .return-records-table th:is([data-layout-column-index="11"], :not([data-layout-column-index]):nth-child(11)),
-.is-return .return-records-table td:is([data-layout-column-index="11"], :not([data-layout-column-index]):nth-child(11)) {
-  width: 9%;
-}
-
-.is-return .return-records-table .action-column {
-  width: 9% !important;
-  text-align: center;
-}
-
 .is-return .return-records-table .primary-cell {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.is-return .return-records-table .audit-action {
-  color: var(--accent-dark);
-}
-
-.records-table th.action-column,
-.records-table td.action-column,
 .records-table .skeleton-row td:last-child {
   position: sticky;
   right: 0;
-  background-clip: padding-box;
-  box-shadow: -8px 0 12px -10px rgba(15, 23, 42, 0.42);
-}
-
-.records-table th.action-column {
-  z-index: 4;
-  background-color: #f8fafc;
-}
-
-.records-table td.action-column,
-.records-table .skeleton-row td:last-child {
   z-index: 2;
+  background: #fff;
 }
 
-.records-table td.action-column {
-  background-color: transparent !important;
+.records-table td.table-action-column {
+  background-color: var(--panel-bg);
 }
 
-.records-table .skeleton-row td:last-child {
-  background-color: #fff;
+.records-table .record-row.selected td.table-action-column {
+  background-color: #e2f4ef;
+}
+
+.records-table .record-row:hover td.table-action-column {
+  background-color: #d4eee7;
 }
 
 .purchase-list-page .button {
@@ -4496,35 +4166,29 @@ onBeforeUnmount(() => {
   padding-left: 5px;
 }
 
-.purchase-list-page .records-table .checkbox-column {
-  width: 38px;
-  padding-right: 5px;
-  padding-left: 5px;
-}
-
-.purchase-list-page .row-actions {
-  gap: 3px;
-}
-
-.purchase-list-page .table-action {
-  width: 27px;
-}
-
 .purchase-list-page:not(.is-inbound):not(.is-return) .records-table {
   min-width: 1480px !important;
 }
 
-.purchase-list-page:not(.is-inbound):not(.is-return) .records-table th,
-.purchase-list-page:not(.is-inbound):not(.is-return) .records-table td {
+.purchase-list-page:not(.is-inbound):not(.is-return) .records-table :is(th, td):not(.checkbox-column, .table-action-column) {
   width: auto !important;
   padding-right: 4px;
   padding-left: 4px;
   text-align: left !important;
 }
 
-.purchase-list-page:not(.is-inbound):not(.is-return) .records-table .checkbox-column,
-.purchase-list-page:not(.is-inbound):not(.is-return) .records-table .action-column {
+.purchase-list-page .records-table :is(th, td).checkbox-column {
+  padding: 0;
   text-align: center !important;
+  text-overflow: clip;
+  cursor: default;
+}
+
+.purchase-list-page .records-table :is(th, td).table-action-column {
+  padding-inline: 6px;
+  text-align: right !important;
+  text-overflow: clip;
+  cursor: default;
 }
 
 .purchase-list-page:not(.is-inbound):not(.is-return) .records-table .payment-status-cell {
