@@ -150,12 +150,19 @@
           <button
             v-for="tab in statusTabs"
             :key="tab.key"
-            :class="['slider-tab', { active: filters.status === tab.key }]"
+            :class="['slider-tab', `status-tone-${tab.tone}`, {
+              active: filters.status === tab.key,
+              'is-empty': tab.count === 0,
+              'has-divider': tab.dividerBefore
+            }]"
+            :data-status="tab.key"
+            :title="tab.label"
             type="button"
             :aria-pressed="filters.status === tab.key"
             @click="setStatusFilter(tab.key)"
           >
-            {{ tab.shortLabel || tab.label }} <span class="count-badge">{{ tab.count }}</span>
+            <span>{{ tab.shortLabel || tab.label }}</span>
+            <span class="count-badge">{{ tab.count }}</span>
           </button>
         </nav>
         <div class="purchase-search-result">
@@ -345,8 +352,8 @@
             <col style="width: 120px">
             <col style="width: 140px">
             <col style="width: 170px">
-            <col style="width: 110px">
-            <col :style="{ width: isApplicationQueue ? '110px' : '186px' }">
+            <col v-if="isApplicationQueue" style="width: 110px">
+            <col :style="{ width: isApplicationQueue ? '110px' : '260px' }">
             <col v-if="isApplicationQueue" style="width: 90px">
             <col style="width: 115px">
             <col>
@@ -387,8 +394,13 @@
               <th v-else>门店</th>
               <th>{{ isApplicationQueue ? '申请人' : '供应商' }}</th>
               <th data-column-key="products">物料摘要</th>
-              <th data-column-key="purchase-quantity">{{ isApplicationQueue ? '计划采购数量' : isInbound ? '应收数量' : '计划采购数量' }}</th>
-              <th v-if="isInbound" :data-min-width="isApplicationQueue ? 76 : 136">{{ isApplicationQueue ? '期望到货日' : '实收数量' }}</th>
+              <th v-if="!isReceiptQueue" data-column-key="purchase-quantity">计划采购数量</th>
+              <th
+                v-if="isInbound"
+                :class="{ 'receipt-progress-column': isReceiptQueue }"
+                :data-column-key="isReceiptQueue ? 'receipt-progress' : 'expected-date'"
+                :data-min-width="isApplicationQueue ? 76 : 234"
+              >{{ isApplicationQueue ? '期望到货日' : '收货进度 / 实收' }}</th>
               <th v-if="isApplicationQueue">等待时长</th>
               <th v-if="!isInbound">应付金额</th>
               <template v-if="!isInbound">
@@ -475,35 +487,52 @@
                 </div>
                 <div v-else class="primary-cell item-summary">{{ itemNamesFor(record)[0] || '—' }}</div>
               </td>
-              <td>
+              <td v-if="!isReceiptQueue">
                 <div class="quantity-cell">
                   <strong>{{ isInbound ? inboundQuantityLabel(record, 'totalQuantity') : plannedQuantityLabel(record) }}</strong>
                 </div>
               </td>
               <td v-if="isApplicationQueue">{{ formatDate(record.expectedDate) }}</td>
-              <td v-else-if="isInbound">
-                <div class="quantity-cell receipt-quantity-cell">
-                  <strong>{{ inboundQuantityLabel(record, 'receivedQuantity') }}</strong>
-                  <small v-if="!isApplicationQueue && record.remainingQuantity > 0.0000001">
-                    {{ record.shortClosure?.status === 'closed' ? '短收' : '待收' }} {{ detailQuantityLabel(record, 'remainingQty') }}
-                  </small>
-                  <small v-if="!isApplicationQueue && record.hasOverReceipt" class="over-received">
-                    超收 {{ detailQuantityLabel(record, 'overReceivedQty') }}
-                  </small>
-                </div>
-                <div
-                  v-if="!isApplicationQueue && record.receiptProgress"
-                  class="receipt-progress"
-                  :class="{ complete: record.receiptProgress.percent === 100 }"
-                  role="progressbar"
-                  :aria-label="`${getRecordNo(record)}收货进度`"
-                  :aria-valuenow="record.receiptProgress.percent"
-                  :aria-valuetext="receiptProgressLabel(record)"
-                  :title="receiptProgressLabel(record)"
-                >
-                  <span class="progress-track"><i :style="{ width: `${record.receiptProgress.percent}%` }"></i></span>
-                  <small v-if="record.receiptProgress.byLine">{{ record.receiptProgress.completedLines }}/{{ record.receiptProgress.totalLines }} 行</small>
-                  <strong>{{ record.receiptProgress.percent }}%</strong>
+              <td v-else-if="isReceiptQueue" class="receipt-progress-column">
+                <div class="receipt-summary">
+                  <div class="receipt-summary-line">
+                    <div class="receipt-quantities">
+                      <span v-for="quantity in receiptQuantityGroups(record)" :key="quantity.unit" class="receipt-quantity-pair">
+                        <strong>{{ formatNumber(quantity.received) }}</strong>
+                        <span class="receipt-expected">
+                          <template v-if="record.receiptProgress">/ {{ formatNumber(quantity.expected) }}</template>
+                          {{ quantity.unit }}
+                        </span>
+                      </span>
+                    </div>
+                    <span v-if="record.hasOverReceipt" class="receipt-indicator is-over">超收 +{{ receiptDifferenceLabel(record, 'overReceivedQty') }}</span>
+                    <template v-else-if="record.receiptProgress">
+                      <span
+                        v-if="record.receiptProgress.percent === 0 && record.remainingQuantity > 0.0000001 && record.shortClosure?.status !== 'closed'"
+                        class="receipt-indicator is-waiting"
+                      >待收 {{ receiptDifferenceLabel(record, 'remainingQty') }}</span>
+                      <span v-else class="receipt-percent">{{ record.receiptProgress.percent }}%</span>
+                    </template>
+                  </div>
+                  <div
+                    v-if="record.receiptProgress"
+                    class="receipt-progress"
+                    :class="{ complete: record.receiptProgress.percent === 100 }"
+                    role="progressbar"
+                    :aria-label="`${getRecordNo(record)}收货进度`"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    :aria-valuenow="record.receiptProgress.percent"
+                    :aria-valuetext="receiptProgressLabel(record)"
+                    :title="receiptProgressLabel(record)"
+                  >
+                    <span class="progress-track"><i :style="{ width: `${record.receiptProgress.percent}%` }"></i></span>
+                  </div>
+                  <div v-if="!record.purchaseOrderId" class="receipt-caption">独立入库</div>
+                  <div v-if="record.receiptProgress?.byLine" class="receipt-caption">已收齐 {{ record.receiptProgress.completedLines }}/{{ record.receiptProgress.totalLines }} 行</div>
+                  <div v-if="record.shortClosure?.status === 'closed' && record.remainingQuantity > 0.0000001" class="receipt-caption">
+                    短收 {{ detailQuantityLabel(record, 'remainingQty') }}
+                  </div>
                 </div>
               </td>
               <td v-if="isApplicationQueue">{{ waitingTime(record) }}</td>
@@ -517,9 +546,13 @@
                 </td>
                 <td class="finance-column payment-status-cell">{{ purchasePaymentLabel(record) }}</td>
               </template>
-              <td>
-                <span class="status-tag" :class="`status-${getStatusClass(queueStatus(record))}`">
-                  <i></i>{{ getStatusLabel(queueStatus(record)) }}
+              <td :class="{ 'receipt-status-cell': isReceiptQueue }">
+                <span
+                  class="status-tag"
+                  :class="isReceiptQueue ? ['receipt-status-tag', `receipt-status-${statusTabTones[queueStatus(record)] || 'neutral'}`] : `status-${getStatusClass(queueStatus(record))}`"
+                  :title="getStatusLabel(queueStatus(record))"
+                >
+                  <i aria-hidden="true"></i>{{ getStatusLabel(queueStatus(record), isReceiptQueue) }}
                 </span>
                 <div v-if="record.status === 'rejected'" class="secondary-cell workflow-warning" :title="record.reviewHistory?.at(-1)?.reason">{{ record.reviewHistory?.at(-1)?.reason }}</div>
                 <div v-else-if="isPendingIndependent(record)" class="secondary-cell">尚未计入库存</div>
@@ -626,10 +659,10 @@
 
     <Teleport to="body">
       <Transition name="detail-modal">
-        <div v-if="detailModalOpen && selectedRecord" class="detail-modal-layer" @click.self="closeDetail">
+        <div v-if="detailModalOpen && selectedRecord" class="detail-modal-layer" :class="{ 'receipt-detail-layer': isReceiptOrderDetail }" @click.self="closeDetail">
           <article
-            class="detail-modal"
-            :class="{ 'is-inbound': isInbound, 'is-orders': !isInbound }"
+            class="detail-modal is-purchase-detail"
+            :class="{ 'is-inbound': isInbound, 'is-orders': !isInbound, 'is-purchase-receipt': isReceiptOrderDetail }"
             role="dialog"
             aria-modal="true"
             :aria-label="`${documentTypeFor(selectedRecord).label}详情`"
@@ -647,14 +680,30 @@
                   </svg>
                 </span>
                 <div>
-                  <span v-if="isInbound" class="modal-kicker">{{ isApplicationQueue ? 'PURCHASE REQUEST' : 'PURCHASE INBOUND' }}</span>
+                  <span v-if="isInbound && !isReceiptOrderDetail" class="modal-kicker">{{ isApplicationQueue ? 'PURCHASE REQUEST' : 'PURCHASE INBOUND' }}</span>
                   <div class="detail-title-line">
                     <h2>{{ documentTypeFor(selectedRecord).label }}详情</h2>
-                    <span v-if="!isInbound" class="status-tag" :class="`status-${getStatusClass(queueStatus(selectedRecord))}`">
-                      <i></i>{{ getStatusLabel(queueStatus(selectedRecord)) }}
+                    <span
+                      v-if="!isInbound || isReceiptOrderDetail"
+                      class="status-tag"
+                      :class="isReceiptOrderDetail ? ['receipt-status-tag', `receipt-status-${statusTabTones[queueStatus(selectedRecord)] || 'neutral'}`] : `status-${getStatusClass(queueStatus(selectedRecord))}`"
+                      :title="getStatusLabel(queueStatus(selectedRecord))"
+                    >
+                      <i aria-hidden="true"></i>{{ getStatusLabel(queueStatus(selectedRecord), isReceiptOrderDetail) }}
                     </span>
                   </div>
-                  <div class="modal-document-no">{{ getRecordNo(selectedRecord) }}</div>
+                  <div v-if="isReceiptOrderDetail" class="receipt-document-subline">
+                    <span class="receipt-document-id">
+                      <span class="modal-document-no">{{ receiptDetailOrderNo }}</span>
+                      <button class="receipt-copy-number" type="button" title="复制单号" :aria-label="`复制单号 ${receiptDetailOrderNo}`" @click="copyDetailDocumentNo">
+                        <Copy :size="13" aria-hidden="true" />
+                      </button>
+                    </span>
+                    <span class="receipt-header-meta">供应商：{{ selectedRecord.supplierName || '—' }}</span>
+                    <span class="receipt-header-meta">常规采购入库</span>
+                    <span v-if="receiptCopyStatus" class="receipt-copy-status" role="status">{{ receiptCopyStatus }}</span>
+                  </div>
+                  <div v-else class="modal-document-no">{{ getRecordNo(selectedRecord) }}</div>
                 </div>
               </div>
               <button class="modal-close" type="button" title="关闭" aria-label="关闭详情" @click="closeDetail">
@@ -678,8 +727,23 @@
                 @updated="refreshData(false)"
                 @error="showNotice"
               />
-              <div v-show="detailTab === 'document'">
-              <div v-if="isInbound" class="detail-overview inbound-detail-overview" :class="{ 'independent-overview': !selectedRecord.purchaseOrderId }">
+              <div v-show="detailTab === 'document'" class="purchase-detail-document">
+              <div v-if="isReceiptOrderDetail" class="detail-overview receipt-order-overview">
+                <div>
+                  <span class="detail-label">预计到货</span>
+                  <strong>{{ formatDate(selectedRecord.expectedDate) }}</strong>
+                </div>
+                <div v-for="field in receiptDetailFields" :key="field.key">
+                  <span class="detail-label">{{ field.label }}</span>
+                  <span class="receipt-detail-totals">
+                    <span v-for="quantity in receiptDetailQuantities" :key="quantity.unit" class="receipt-detail-quantity" :class="{ 'is-zero': quantity[field.key] === 0 }">
+                      <strong>{{ formatNumber(quantity[field.key]) }}</strong><small v-if="quantity.unit">{{ quantity.unit }}</small>
+                    </span>
+                    <span v-if="!receiptDetailQuantities.length">—</span>
+                  </span>
+                </div>
+              </div>
+              <div v-else-if="isInbound" class="detail-overview inbound-detail-overview" :class="{ 'independent-overview': !selectedRecord.purchaseOrderId }">
                 <div>
                   <span class="detail-label">{{ isApplicationQueue ? '申请日期' : dateCaption(selectedRecord) }}</span>
                   <strong>{{ formatDate(recordDate(selectedRecord)) }}</strong>
@@ -758,6 +822,20 @@
                 </section>
               </template>
 
+              <div v-if="returnHistoryRecords.length" class="purchase-latest-return" role="note">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 22 20H2L12 3.5Z"></path><path d="M12 9v4.5M12 17h.01"></path></svg>
+                <span :title="returnHistoryRecords[0].reason">最近一次退回：<strong>{{ returnHistoryRecords[0].by || '采购人员' }}</strong> 于 {{ formatReturnTime(returnHistoryRecords[0].at) }} 因「{{ returnHistoryRecords[0].reason || '未填写原因' }}」退回</span>
+                <button type="button" @click="switchPurchaseDetailTab('returns', true)">查看全部 {{ returnHistoryRecords.length }} 条 <span aria-hidden="true">→</span></button>
+              </div>
+              <nav v-if="showPurchaseDetailTabs" class="purchase-detail-tabs" role="tablist" aria-label="采购详情内容">
+                <button id="purchase-detail-items-tab" type="button" role="tab" :aria-selected="purchaseDetailTab === 'items'" aria-controls="purchase-detail-items-panel" :tabindex="purchaseDetailTab === 'items' ? 0 : -1" @click="switchPurchaseDetailTab('items')" @keydown.right.prevent="switchPurchaseDetailTab('returns', true)">
+                  采购物料明细 <span>{{ selectedRecord.itemCount }}</span>
+                </button>
+                <button id="purchase-detail-returns-tab" type="button" role="tab" :aria-selected="purchaseDetailTab === 'returns'" aria-controls="purchase-detail-returns-panel" :tabindex="purchaseDetailTab === 'returns' ? 0 : -1" @click="switchPurchaseDetailTab('returns')" @keydown.left.prevent="switchPurchaseDetailTab('items', true)">
+                  退回记录 <span>{{ returnHistoryRecords.length }}</span>
+                </button>
+              </nav>
+              <div id="purchase-detail-items-panel" class="purchase-detail-items-panel" v-show="!showPurchaseDetailTabs || purchaseDetailTab === 'items'" :role="showPurchaseDetailTabs ? 'tabpanel' : undefined" :aria-labelledby="showPurchaseDetailTabs ? 'purchase-detail-items-tab' : undefined">
               <section v-if="selectedRecord.shortClosure" class="workflow-note">
                 <strong>{{ closureLabels[selectedRecord.shortClosure.status] }}</strong>
                 <p>{{ selectedRecord.shortClosure.requestedBy }} · {{ selectedRecord.shortClosure.requestedAt }} · {{ selectedRecord.shortClosure.reason }}</p>
@@ -770,23 +848,79 @@
                   </div>
                 </details>
               </section>
-              <section v-for="review in selectedRecord.reviewHistory" :key="review.version" class="workflow-note">
-                <strong>退回记录 · {{ review.by }} · {{ review.at }}</strong>
-                <p>{{ review.reason }}</p>
-                <details>
-                  <summary>查看退回前明细</summary>
-                  <p v-for="line in review.lines" :key="line.number" :class="{ 'workflow-warning': line.flagged }">
-                    {{ line.flagged ? '需修改 · ' : '' }}第 {{ line.number }} 行 {{ line.productName }} · {{ line.quantity }}{{ line.unit }} {{ line.batchNo }}
-                  </p>
-                </details>
-              </section>
               <section class="detail-section">
                 <div class="section-heading">
                   <h3>采购物料明细</h3>
                   <span>{{ isInbound || independentOrderDetail ? `共 ${selectedRecord.itemCount} 项物料` : `共 ${selectedRecord.itemCount} 项 · ${selectedRecord.progressBasis === 'lines' ? '已完成 / 总行数' : '实收 / 采购'} ${receiptLabel(selectedRecord)}` }}</span>
                 </div>
                 <div class="detail-items-scroll">
-                  <table v-table-layout="{ storageKey: `purchase-${isApplicationQueue ? 'applications' : mode}-detail-items${independentOrderDetail || (isInbound && !selectedRecord.purchaseOrderId) ? '-independent' : ''}`, resizeMode: 'fit' }" class="detail-items-table" :class="{ 'inbound-items-table': isInbound }">
+                  <table
+                    v-if="isReceiptOrderDetail"
+                    v-table-layout="receiptDetailLayoutOptions"
+                    class="detail-items-table receipt-order-items-table"
+                  >
+                    <colgroup>
+                      <col style="width: 32%">
+                      <col style="width: 14%">
+                      <col style="width: 14%">
+                      <col style="width: 14%">
+                      <col style="width: 16%">
+                      <col>
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        <th scope="col">物料信息</th>
+                        <th v-for="field in receiptDetailFields" :key="field.key" scope="col" class="receipt-number-cell" :data-column-key="field.key">{{ field.label }}</th>
+                        <th scope="col" class="receipt-item-progress" data-min-width="104">履约进度</th>
+                        <th scope="col" class="receipt-item-remark">备注</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="(item, index) in selectedRecord.items" :key="item.id ?? index">
+                        <td class="receipt-product-cell">
+                          <strong>{{ item.goodsName }}</strong>
+                          <div class="receipt-product-meta">
+                            <span v-if="item.productCode">{{ item.productCode }}</span>
+                            <span v-if="item.specification" class="receipt-product-spec">{{ item.specification }}</span>
+                          </div>
+                        </td>
+                        <td v-for="field in receiptDetailFields" :key="field.key" class="receipt-number-cell">
+                          <span class="receipt-detail-quantity" :class="{ 'is-zero': item[field.key] === 0 }">
+                            <strong>{{ formatNumber(item[field.key]) }}</strong><small v-if="item.unit">{{ item.unit }}</small>
+                          </span>
+                          <small v-if="field.key === 'receivedQty' && item.overReceivedQty > 0.0000001" class="receipt-detail-over">超收 +{{ formatNumber(item.overReceivedQty) }}</small>
+                        </td>
+                        <td class="receipt-item-progress">
+                          <div class="detail-item-progress" :class="{ complete: itemProgress(item) === 100 }">
+                            <span class="progress-track" aria-hidden="true"><i :style="{ width: `${itemProgress(item)}%` }"></i></span>
+                            <small>{{ itemProgress(item) }}%</small>
+                          </div>
+                        </td>
+                        <td class="receipt-item-remark" :title="item.remark || undefined">{{ item.remark || '—' }}</td>
+                      </tr>
+                    </tbody>
+                    <tfoot>
+                      <tr>
+                        <td class="detail-total-label">合计</td>
+                        <td v-for="field in receiptDetailFields" :key="field.key" class="receipt-number-cell">
+                          <div class="receipt-detail-totals">
+                            <span v-for="quantity in receiptDetailQuantities" :key="quantity.unit" class="receipt-detail-quantity" :class="{ 'is-zero': quantity[field.key] === 0 }">
+                              <strong>{{ formatNumber(quantity[field.key]) }}</strong><small v-if="quantity.unit">{{ quantity.unit }}</small>
+                            </span>
+                          </div>
+                        </td>
+                        <td class="receipt-item-progress">
+                          <div v-if="selectedRecord.receiptProgress" class="detail-item-progress" :class="{ complete: selectedRecord.receiptProgress.percent === 100 }" :title="receiptProgressLabel(selectedRecord)">
+                            <span class="progress-track" aria-hidden="true"><i :style="{ width: `${selectedRecord.receiptProgress.percent}%` }"></i></span>
+                            <small>{{ selectedRecord.receiptProgress.percent }}%</small>
+                          </div>
+                          <template v-else>—</template>
+                        </td>
+                        <td class="receipt-item-remark">—</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                  <table v-else v-table-layout="{ storageKey: `purchase-${isApplicationQueue ? 'applications' : mode}-detail-items${independentOrderDetail || (isInbound && !selectedRecord.purchaseOrderId) ? '-independent' : ''}`, resizeMode: 'fit' }" class="detail-items-table" :class="{ 'inbound-items-table': isInbound }">
                     <colgroup v-if="isInbound">
                       <col style="width: 115px">
                       <col style="width: 130px">
@@ -927,18 +1061,69 @@
                 </div>
               </section>
 
-              <section v-if="isInbound || selectedRecord.remark?.trim()" class="detail-section remark-section">
+              <section v-if="isReceiptOrderDetail" class="receipt-order-remark">
+                <h3>订单备注</h3>
+                <p :class="{ 'is-empty': !selectedRecord.remark?.trim() }">{{ selectedRecord.remark?.trim() || '暂无备注' }}</p>
+              </section>
+              <section v-else-if="isInbound || selectedRecord.remark?.trim()" class="detail-section remark-section">
                 <div class="section-heading"><h3>备注</h3></div>
                 <p>{{ selectedRecord.remark || '' }}</p>
               </section>
               </div>
+              <section
+                id="purchase-detail-returns-panel"
+                v-if="showPurchaseDetailTabs"
+                v-show="purchaseDetailTab === 'returns'"
+                class="purchase-return-history"
+                role="tabpanel"
+                aria-labelledby="purchase-detail-returns-tab"
+              >
+                <header class="purchase-return-history-header">
+                  <strong>退回历史时间轴</strong>
+                  <span>按时间倒序 · 共 {{ returnHistoryRecords.length }} 条</span>
+                </header>
+                <div v-if="returnHistoryRecords.length" class="purchase-return-timeline">
+                  <article
+                    v-for="(review, index) in returnHistoryRecords"
+                    :key="review.version ?? review.at ?? index"
+                    class="purchase-return-event"
+                    :class="{ latest: index === 0 }"
+                  >
+                    <span class="purchase-return-marker" aria-hidden="true"></span>
+                    <div class="purchase-return-event-main">
+                      <div class="purchase-return-event-meta">
+                        <span v-if="index === 0" class="purchase-return-latest">最新</span>
+                        <strong>{{ review.by || '采购人员' }}</strong>
+                        <time :datetime="review.at?.replace(' ', 'T')">{{ formatReturnTime(review.at, true) }}</time>
+                      </div>
+                      <p>{{ review.reason || '未填写退回原因' }}</p>
+                      <details class="purchase-return-before-details">
+                        <summary>查看退回前明细 <ChevronDown :size="14" aria-hidden="true" /></summary>
+                        <div v-if="review.lines?.length" class="purchase-return-lines">
+                          <p v-for="line in review.lines" :key="line.number" :class="{ 'workflow-warning': line.flagged }">
+                            {{ line.flagged ? '需修改 · ' : '' }}第 {{ line.number }} 行 {{ line.productName }} · {{ line.quantity }}{{ line.unit }}<template v-if="line.batchNo"> · {{ line.batchNo }}</template>
+                          </p>
+                        </div>
+                        <p v-else class="purchase-return-lines">此版本未保存物料明细。</p>
+                      </details>
+                    </div>
+                  </article>
+                </div>
+                <div v-else class="purchase-return-empty">暂无退回记录</div>
+              </section>
+              </div>
             </div>
 
-            <footer v-if="detailTab === 'document'" class="detail-modal-footer">
+            <footer v-if="detailTab === 'document'" class="detail-modal-footer" :class="{ 'purchase-receipt-detail-footer': isReceiptOrderDetail }">
+              <span v-if="isReceiptOrderDetail" class="receipt-detail-footer-summary">
+                <template v-if="remainingReceiptLineCount">{{ receiptShortClosed ? '短收' : '待收' }} {{ remainingReceiptLineCount }} 项物料，合计 {{ detailQuantityLabel(selectedRecord, 'remainingQty') }}</template>
+                <template v-else>共 {{ selectedRecord.itemCount }} 项物料</template>
+              </span>
               <button v-if="canReverseAudit(selectedRecord)" class="button button-secondary footer-secondary-action" type="button" @click="confirmOrderReverseAudit(selectedRecord)">
                 <RotateCcw :size="16" aria-hidden="true" />反审核采购订单
               </button>
               <div class="footer-actions">
+                <button v-if="isReceiptOrderDetail" class="button button-secondary" type="button" @click="closeDetail">关闭</button>
                 <button v-if="canReject(selectedRecord)" class="button button-secondary" type="button" @click="startWorkflow('reject')">退回修改</button>
                 <button v-if="canSupplement(selectedRecord)" class="button button-secondary" type="button" @click="startWorkflow('request')">申请短收结案</button>
                 <template v-if="canReviewShort(selectedRecord)">
@@ -1009,7 +1194,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
-import { Check, ChevronDown, CircleHelp, ClipboardList, Download, Eye, FilePlus2, FileText, PackageCheck, PackageX, Pencil, Plus, Printer, RefreshCw, RotateCcw, ShoppingCart, Trash2 } from '@lucide/vue'
+import { Check, ChevronDown, CircleHelp, ClipboardList, Copy, Download, Eye, FilePlus2, FileText, PackageCheck, PackageX, Pencil, Plus, Printer, RefreshCw, RotateCcw, ShoppingCart, Trash2 } from '@lucide/vue'
 import { getReceiptProgress, receiptPercentage } from '@/utils/purchaseReceiptProgress'
 import request from '@/api/request'
 import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
@@ -1023,6 +1208,7 @@ import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
 import { purchaseReturnStatusLabels } from '@/composables/documents/documentModels'
 import { filterActiveStores } from '@/utils/storeHelper'
 import { invoiceLabels, operationKey, paymentLabels, fulfillmentLabel } from '@/utils/supplierFinance'
+import { copyToClipboard } from '@/utils/tools'
 
 const props = defineProps({
   mode: {
@@ -1123,13 +1309,45 @@ const returnActionMessage = computed(() => ({
 const loading = ref(true)
 const showSelection = computed(() => isInbound.value && canManageInbound.value && canDelete.value)
 const recordTableColumnCount = computed(() => isReturn.value ? 11 : isInbound.value
-  ? (isApplicationQueue.value ? 12 : 11) + Number(showSelection.value) : 14)
+  ? (isApplicationQueue.value ? 12 : 10) + Number(showSelection.value) : 14)
 const currentPage = ref(1)
 const pageSize = 30
 const selectedIds = ref(new Set())
 const selectedRecord = ref(null)
 const independentOrderDetail = computed(() => !isInbound.value && selectedRecord.value?.sourceType === 'warehouse-inbound')
 const showItemProgress = computed(() => isInbound.value ? !isApplicationQueue.value && Boolean(selectedRecord.value?.purchaseOrderId) : !independentOrderDetail.value)
+const isReceiptOrderDetail = computed(() => isReceiptQueue.value && Boolean(selectedRecord.value?.procurementStatus))
+const purchaseDetailTab = ref('items')
+const receiptCopyStatus = ref('')
+const returnHistoryRecords = computed(() => [...(selectedRecord.value?.reviewHistory || [])]
+  .sort((a, b) => (b.at || '').localeCompare(a.at || '') || Number(b.version || 0) - Number(a.version || 0)))
+const showPurchaseDetailTabs = computed(() => isReceiptOrderDetail.value || returnHistoryRecords.value.length > 0)
+const receiptDetailOrderNo = computed(() => selectedRecord.value?.orderNo || selectedRecord.value?.inboundNo || '')
+const receiptShortClosed = computed(() => selectedRecord.value?.shortClosure?.status === 'closed')
+const receiptDetailFields = computed(() => [
+  { key: 'expectedQty', label: '应收数量' },
+  { key: 'receivedQty', label: '累计实收' },
+  { key: 'remainingQty', label: receiptShortClosed.value ? '短收数量' : '剩余待收' }
+])
+const receiptDetailQuantities = computed(() => {
+  const totals = new Map()
+  for (const item of selectedRecord.value?.items || []) {
+    const unit = String(item.unit || '').trim()
+    const group = totals.get(unit) || { unit, expectedQty: 0, receivedQty: 0, remainingQty: 0 }
+    group.expectedQty += Number(item.expectedQty || 0)
+    group.receivedQty += Number(item.receivedQty || 0)
+    group.remainingQty += Number(item.remainingQty || 0)
+    totals.set(unit, group)
+  }
+  return [...totals.values()]
+})
+const receiptDetailLayoutOptions = computed(() => ({
+  storageKey: 'purchase-receipt-order-detail-items',
+  resizeMode: 'fit',
+  structureKey: selectedRecord.value
+}))
+const remainingReceiptLineCount = computed(() => (selectedRecord.value?.items || [])
+  .filter(item => Number(item.remainingQty || 0) > 0.0000001).length)
 const detailTaxIncludedAmount = computed(() => {
   const record = selectedRecord.value
   if (!record) return 0
@@ -1205,7 +1423,7 @@ const statusOptions = computed(() => {
       ...closureOptions,
       { key: 'pending_review', label: '待审核' },
       { key: 'rejected', label: '待修改', hideWhenEmpty: true },
-      { key: 'received_pending_review', label: '已入库待补采购信息', shortLabel: '历史待补信息', hideWhenEmpty: true },
+      { key: 'received_pending_review', label: '已入库待补采购信息', shortLabel: '待补信息', hideWhenEmpty: true },
       { key: 'reviewed', label: '已入库' },
       { key: 'draft', label: '草稿' },
       { key: 'cancelled', label: '已作废' }
@@ -1223,6 +1441,12 @@ const statusOptions = computed(() => {
   ]
 })
 
+const statusTabTones = {
+  outstanding: 'progress', awaiting_receipt: 'progress', partial: 'progress',
+  pending: 'warning', pending_review: 'warning', short_pending: 'warning',
+  received_pending_review: 'attention', rejected: 'attention', reversed: 'attention',
+  approved: 'success', reviewed: 'success', completed: 'success', audited: 'success', short_closed: 'success'
+}
 const statusTabs = computed(() => {
   const counts = new Map()
   for (const record of matchingRecords.value) {
@@ -1230,12 +1454,17 @@ const statusTabs = computed(() => {
     counts.set(status, (counts.get(status) || 0) + 1)
     if (isReceiptQueue.value && outstanding(record)) counts.set('outstanding', (counts.get('outstanding') || 0) + 1)
   }
-  return [
+  const tabs = [
     { key: 'all', label: '全部', count: matchingRecords.value.length },
     ...statusOptions.value
       .map(tab => ({ ...tab, count: counts.get(tab.key) || 0 }))
       .filter(tab => !tab.hideWhenEmpty || tab.count > 0 || tab.key === filters.value.status)
   ]
+  return tabs.map((tab, index) => ({
+    ...tab,
+    tone: statusTabTones[tab.key] || 'neutral',
+    dividerBefore: index === 1 || (index > 1 && ['reviewed', 'audited', 'draft'].includes(tab.key))
+  }))
 })
 
 // Build the text once per data change. Date, store and keyword edits reuse the same index.
@@ -1425,6 +1654,23 @@ function receiptProgressLabel(record) {
   return `${basis}，进度 ${percent}%，应收 ${inboundQuantityLabel(record, 'totalQuantity')}，实收 ${inboundQuantityLabel(record, 'receivedQuantity')}`
 }
 
+function receiptQuantityGroups(record) {
+  const groups = new Map()
+  for (const item of record.items || []) {
+    const unit = String(item.unit || '').trim()
+    const group = groups.get(unit) || { unit, received: 0, expected: 0 }
+    group.received += Number(item.receivedQty || 0)
+    group.expected += Number(item.expectedQty || 0)
+    groups.set(unit, group)
+  }
+  return groups.size ? [...groups.values()] : [{ unit: '', received: 0, expected: 0 }]
+}
+
+function receiptDifferenceLabel(record, field) {
+  if (hasMixedUnits(record)) return detailQuantityLabel(record, field)
+  return formatNumber((record.items || []).reduce((sum, item) => sum + Number(item[field] || 0), 0))
+}
+
 function hasMixedUnits(record) {
   return new Set((record.items || []).map(item => item.unit)).size > 1
 }
@@ -1463,9 +1709,9 @@ function getInboundTypeLabel(type) {
   return '—'
 }
 
-function getStatusLabel(status) {
+function getStatusLabel(status, compact = false) {
   const tab = statusOptions.value.find(item => item.key === status)
-  return tab?.label || status
+  return (compact && tab?.shortLabel) || tab?.label || status
 }
 
 function getBatchStatusLabel(status) {
@@ -1782,9 +2028,31 @@ async function deleteSelected() {
 
 function openDetail(record) {
   detailTab.value = 'document'
+  purchaseDetailTab.value = 'items'
+  receiptCopyStatus.value = ''
   detailInvoiceId.value = null
   selectedRecord.value = record
   detailModalOpen.value = true
+}
+
+async function switchPurchaseDetailTab(tab, focus = false) {
+  purchaseDetailTab.value = tab
+  if (focus) {
+    await nextTick()
+    document.getElementById(`purchase-detail-${tab}-tab`)?.focus()
+  }
+}
+
+function formatReturnTime(value, full = false) {
+  if (!value) return '—'
+  const normalized = String(value).replace('T', ' ')
+  return full ? normalized : normalized.slice(5, 16)
+}
+
+async function copyDetailDocumentNo() {
+  const number = receiptDetailOrderNo.value
+  const copied = await copyToClipboard(number)
+  if (receiptDetailOrderNo.value === number) receiptCopyStatus.value = copied ? '单号已复制' : '复制失败，请手动复制单号'
 }
 
 async function canLeaveInvoice() {
@@ -3589,50 +3857,138 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
-.is-inbound .receipt-quantity-cell {
+.receipt-summary {
+  display: flex;
+  width: 100%;
+  max-width: 210px;
+  flex-direction: column;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.is-inbound .records-table td.receipt-progress-column {
+  height: 68px;
+}
+
+.receipt-summary-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.receipt-quantities {
+  display: flex;
+  min-width: 0;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 2px 8px;
+  gap: 3px 8px;
 }
 
-.receipt-quantity-cell small {
-  color: var(--text-secondary);
+.receipt-quantity-pair {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.receipt-quantity-pair strong {
+  color: #18314f;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.receipt-expected,
+.receipt-caption,
+.receipt-status-cell .secondary-cell {
+  color: #8d9cb3;
   font-size: 12px;
+  font-weight: 400;
 }
 
-.receipt-quantity-cell .over-received {
-  color: #a4510b;
+.receipt-caption {
+  line-height: 1.3;
+}
+
+.receipt-indicator,
+.receipt-percent {
+  flex: 0 0 auto;
+  color: #3574d4;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.receipt-indicator {
+  padding: 0 4px;
+  border-radius: 3px;
+}
+
+.receipt-indicator.is-waiting {
+  color: #2563eb;
+  background: #eff6ff;
+}
+
+.receipt-indicator.is-over {
+  color: #00866a;
+  background: #d5f1e7;
 }
 
 .receipt-progress {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-  color: #2563b5;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  color: #3b82f6;
 }
 
 .receipt-progress.complete {
-  color: var(--accent-dark);
+  color: #0f9f78;
 }
 
 .receipt-progress .progress-track {
   flex: 1 1 auto;
   min-width: 20px;
-  height: 6px;
-  background: #e6edf4;
+  height: 4px;
+  background: #e0e7f0;
 }
 
 .receipt-progress .progress-track i {
   background: currentColor;
 }
 
-.receipt-progress small {
-  color: var(--text-secondary);
-  font-size: inherit;
+.status-tag.receipt-status-tag {
+  min-height: 22px;
+  gap: 5px;
+  padding: 2px 9px;
+  color: #94a3b8;
+  background: #f1f4f8;
+  border: 0;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.receipt-status-tag i {
+  width: 5px;
+  height: 5px;
+}
+
+.status-tag.receipt-status-progress {
+  color: #2563eb;
+  background: #eff6ff;
+}
+
+.status-tag.receipt-status-warning {
+  color: #a95b08;
+  background: #fef3c7;
+}
+
+.status-tag.receipt-status-success {
+  color: #00866a;
+  background: #d5f1e7;
+}
+
+.status-tag.receipt-status-attention {
+  color: #e64464;
+  background: #fcecf0;
 }
 
 .is-inbound .quantity-cell span {
@@ -4642,28 +4998,71 @@ onBeforeUnmount(() => {
   min-width: 0;
   flex: 1 1 auto;
   align-items: stretch;
-  gap: 6px;
+  gap: 20px;
   overflow-x: auto;
   scrollbar-width: thin;
 }
 
 .purchase-list-page .purchase-status-row .slider-tab {
+  --status-count-color: #52657e;
+  --status-count-background: #f1f4f8;
   position: relative;
   display: inline-flex;
   height: 44px;
   flex: 0 0 auto;
   align-items: center;
-  gap: 6px;
-  padding: 0 10px;
+  gap: 4px;
+  padding: 0 2px;
   color: #516985;
   background: transparent;
   border: 0;
   border-radius: 0;
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
+}
+
+.purchase-list-page .purchase-status-row .slider-tab.has-divider {
+  margin-left: 16px;
+}
+
+.purchase-list-page .purchase-status-row .slider-tab.has-divider::before {
+  position: absolute;
+  top: 50%;
+  left: -19px;
+  width: 1px;
+  height: 14px;
+  background: #e2e8f0;
+  transform: translateY(-50%);
+  content: "";
+}
+
+.purchase-list-page .purchase-status-row .status-tone-progress {
+  --status-count-color: #2563eb;
+  --status-count-background: #eff6ff;
+}
+
+.purchase-list-page .purchase-status-row .status-tone-warning {
+  --status-count-color: #a16207;
+  --status-count-background: #fef3c7;
+}
+
+.purchase-list-page .purchase-status-row .status-tone-attention {
+  --status-count-color: #be4563;
+  --status-count-background: #fcecf0;
+}
+
+.purchase-list-page .purchase-status-row .status-tone-success {
+  --status-count-color: #087f68;
+  --status-count-background: #d5f1e7;
+}
+
+.purchase-list-page .purchase-status-row .slider-tab.is-empty {
+  --status-count-color: #a6b1c2;
+  --status-count-background: #f5f7fa;
+  color: #a6b1c2;
 }
 
 .purchase-list-page .purchase-status-row .slider-tab:hover {
@@ -4679,9 +5078,9 @@ onBeforeUnmount(() => {
 
 .purchase-list-page .purchase-status-row .slider-tab.active::after {
   position: absolute;
-  right: 8px;
+  right: 0;
   bottom: 0;
-  left: 8px;
+  left: 0;
   height: 2px;
   background: #0a9b77;
   border-radius: 2px 2px 0 0;
@@ -4691,17 +5090,12 @@ onBeforeUnmount(() => {
 .purchase-list-page .purchase-status-row .count-badge {
   min-width: 18px;
   height: 18px;
-  padding: 0 4px;
-  color: #60748e;
-  background: #eef2f6;
+  padding: 0 5px;
+  color: var(--status-count-color);
+  background: var(--status-count-background);
   border-radius: 50px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
-}
-
-.purchase-list-page .purchase-status-row .slider-tab.active .count-badge {
-  color: #078469;
-  background: #dcf5ed;
 }
 
 .purchase-search-row {
@@ -5009,11 +5403,15 @@ onBeforeUnmount(() => {
 
   .purchase-status-tabs {
     flex-basis: 100%;
+    gap: 16px;
   }
 
-  .purchase-list-page .purchase-status-row .slider-tab {
-    padding-right: 9px;
-    padding-left: 9px;
+  .purchase-list-page .purchase-status-row .slider-tab.has-divider {
+    margin-left: 12px;
+  }
+
+  .purchase-list-page .purchase-status-row .slider-tab.has-divider::before {
+    left: -15px;
   }
 
   .purchase-search-row {
@@ -5043,6 +5441,702 @@ onBeforeUnmount(() => {
   .advanced-filter-field,
   .advanced-filter-field select {
     width: 100%;
+  }
+}
+
+/* 收货详情的可滚动内容区，头部与操作栏保持可见。 */
+.detail-modal.is-purchase-receipt {
+  --receipt-panel-line: #e8edf4;
+  --receipt-panel-subtle: #f6f8fa;
+  width: min(960px, calc(100vw - 28px));
+  max-height: min(880px, calc(100dvh - 24px));
+  border-radius: 16px;
+  background: #fff;
+}
+
+.is-purchase-receipt .detail-modal-header {
+  min-height: 81px;
+  flex-shrink: 0;
+  align-items: center;
+  padding: 14px 62px 14px 24px;
+  border-color: var(--receipt-panel-line);
+}
+
+.is-purchase-receipt .detail-modal-title-wrap {
+  gap: 12px;
+}
+
+.is-purchase-receipt .detail-modal-title-wrap > div {
+  min-width: 0;
+}
+
+.is-purchase-receipt .detail-modal-mark {
+  color: var(--accent);
+  background: #edfbf6;
+  border: 1px solid #a3efcf;
+  border-radius: 12px;
+}
+
+.is-purchase-receipt .detail-title-line,
+.receipt-document-subline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+}
+
+.is-purchase-receipt .detail-modal-header h2 {
+  margin: 0;
+  color: #111827;
+  font-size: 16px;
+}
+
+.receipt-document-subline {
+  margin-top: 3px;
+  color: #52627b;
+  font-size: 11px;
+}
+
+.receipt-document-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.receipt-document-subline .modal-document-no {
+  color: inherit;
+  font-size: inherit;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.receipt-header-meta {
+  overflow-wrap: anywhere;
+}
+
+.receipt-header-meta::before {
+  margin-right: 8px;
+  color: #98a2b3;
+  content: "·";
+}
+
+.receipt-copy-number,
+.purchase-latest-return button {
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+}
+
+.receipt-copy-number {
+  display: inline-grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  padding: 0;
+  border-radius: 5px;
+}
+
+.receipt-copy-number:hover {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+}
+
+.receipt-copy-status {
+  color: var(--accent-dark);
+}
+
+.is-purchase-receipt .modal-close {
+  top: 50%;
+  right: 23px;
+  color: #748197;
+  border: 0;
+  transform: translateY(-50%);
+}
+
+.is-purchase-receipt .detail-modal-body {
+  min-height: 0;
+  padding: 20px 24px;
+  overscroll-behavior: contain;
+  background: #fff;
+}
+
+.is-purchase-receipt .purchase-detail-document,
+.is-purchase-receipt .purchase-detail-items-panel {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+}
+
+.is-purchase-receipt .receipt-order-overview {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  min-height: 77px;
+  padding: 14px 19px 17px;
+  background: var(--receipt-panel-subtle);
+  border-color: var(--receipt-panel-line);
+  border-radius: 12px;
+  box-shadow: inset 0 -3px #e3e7ec;
+}
+
+.receipt-order-overview > div {
+  min-width: 0;
+  gap: 5px;
+}
+
+.receipt-order-overview .detail-label {
+  color: #738198;
+  font-size: 12px;
+}
+
+.receipt-order-overview > div > strong,
+.receipt-order-overview .receipt-detail-quantity strong {
+  color: #111827;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.receipt-detail-totals {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+}
+
+.receipt-detail-quantity {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: #111827;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.receipt-detail-quantity strong {
+  font-weight: 650;
+}
+
+.receipt-detail-quantity small,
+.receipt-order-overview .receipt-detail-quantity.is-zero strong,
+.receipt-order-items-table .receipt-detail-quantity.is-zero strong {
+  color: #738198;
+  font-weight: 400;
+}
+
+.receipt-detail-quantity small {
+  font-size: 11px;
+}
+
+/* 采购单据共享退回记录页签和时间轴。 */
+.purchase-latest-return {
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  gap: 9px;
+  margin: 14px 0 0;
+  padding: 7px 13px;
+  color: #9a4700;
+  background: #fffbeb;
+  border: 1px solid #fbd66d;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+.is-purchase-receipt .purchase-latest-return {
+  margin: 0;
+}
+
+.purchase-latest-return > svg {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+  fill: none;
+  stroke: #e68000;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.purchase-latest-return > span {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.purchase-latest-return button {
+  padding: 3px 0 3px 6px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.purchase-latest-return button:hover {
+  text-decoration: underline;
+}
+
+.purchase-detail-tabs {
+  display: flex;
+  gap: 19px;
+  margin-top: 10px;
+  padding: 0 8px;
+  overflow-x: auto;
+  border-bottom: 1px solid #e6ebf1;
+  scrollbar-width: thin;
+}
+
+.is-purchase-receipt .purchase-detail-tabs {
+  margin: -2px 0 0;
+}
+
+.purchase-detail-tabs button {
+  display: inline-flex;
+  min-height: 39px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  color: #52627b;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.purchase-detail-tabs button[aria-selected="true"] {
+  color: var(--accent-dark);
+  border-bottom-color: var(--accent);
+  font-weight: 650;
+}
+
+.purchase-detail-tabs button > span {
+  display: inline-grid;
+  min-width: 18px;
+  height: 18px;
+  place-items: center;
+  padding: 0 5px;
+  color: #52627b;
+  background: #eef2f6;
+  border-radius: 20px;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.purchase-detail-tabs button:last-child > span {
+  color: #995401;
+  background: #fef3c7;
+}
+
+.is-purchase-detail :is(.receipt-copy-number, .purchase-latest-return button, .purchase-detail-tabs button, .purchase-return-before-details summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.purchase-detail-tabs button:focus-visible {
+  outline-offset: -3px !important;
+}
+
+.purchase-return-history,
+.is-purchase-receipt .detail-section {
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid #e7edf4;
+  border-radius: 12px;
+}
+
+.purchase-return-history {
+  margin-top: 15px;
+}
+
+.is-purchase-receipt .purchase-return-history,
+.is-purchase-receipt .detail-section,
+.is-purchase-receipt .workflow-note {
+  margin: 0;
+}
+
+.purchase-return-history-header,
+.is-purchase-receipt .section-heading {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  margin: 0;
+  padding: 10px 15px;
+  border-bottom: 1px solid #e8edf4;
+}
+
+.purchase-return-history-header > strong,
+.is-purchase-receipt .section-heading h3 {
+  color: #18283e;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.purchase-return-history-header > span {
+  color: #738198;
+  font-size: 11px;
+}
+
+.purchase-return-timeline {
+  padding: 9px 20px 10px;
+}
+
+.purchase-return-event {
+  position: relative;
+  padding: 7px 0 10px 20px;
+}
+
+.purchase-return-event:not(:last-child)::before {
+  position: absolute;
+  top: 17px;
+  bottom: -15px;
+  left: 5px;
+  width: 1px;
+  background: #e0e7f0;
+  content: "";
+}
+
+.purchase-return-marker {
+  position: absolute;
+  top: 14px;
+  left: 3px;
+  width: 5px;
+  height: 5px;
+  background: #b9c8d8;
+  border-radius: 50%;
+}
+
+.purchase-return-event.latest .purchase-return-marker {
+  background: #ed9a1a;
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px #fdecca;
+}
+
+.purchase-return-event-meta {
+  display: flex;
+  min-height: 18px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  padding-right: 125px;
+  color: #18283e;
+  font-size: 12px;
+}
+
+.purchase-return-event-meta time {
+  color: #738198;
+  font-variant-numeric: tabular-nums;
+}
+
+.purchase-return-latest {
+  padding: 1px 6px;
+  color: #995401;
+  background: #fef3c7;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.purchase-return-event-main > p {
+  margin: 4px 0 0;
+  color: #27354a;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.purchase-return-before-details summary {
+  position: absolute;
+  top: 8px;
+  right: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #a74700;
+  cursor: pointer;
+  font-size: 12px;
+  list-style: none;
+}
+
+.purchase-return-before-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.purchase-return-before-details[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.purchase-return-lines,
+.purchase-return-empty {
+  padding: 10px 13px;
+  color: #52627b;
+  font-size: 12px;
+}
+
+.purchase-return-lines {
+  margin: 8px 0 0;
+  background: #f8fafc;
+  border-radius: 7px;
+}
+
+.purchase-return-lines > p {
+  margin: 0;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.purchase-return-empty {
+  padding: 25px 14px;
+  text-align: center;
+}
+
+.detail-items-table.receipt-order-items-table {
+  min-width: 680px;
+}
+
+.receipt-order-items-table th,
+.receipt-order-items-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.receipt-order-items-table th {
+  color: #738198;
+  background: var(--receipt-panel-subtle);
+  font-weight: 500;
+}
+
+.receipt-order-items-table tbody td {
+  height: 64px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  color: #18283e;
+}
+
+.is-purchase-receipt .receipt-order-items-table :is(th, td).receipt-number-cell,
+.is-purchase-receipt .receipt-order-items-table :is(th, td).receipt-item-remark {
+  text-align: right;
+}
+
+.is-purchase-receipt .receipt-order-items-table .receipt-item-remark {
+  color: #738198;
+}
+
+.is-purchase-receipt .receipt-order-items-table .receipt-item-progress {
+  text-align: left;
+}
+
+.receipt-order-items-table .receipt-detail-totals {
+  justify-content: flex-end;
+}
+
+.receipt-product-cell > strong {
+  display: block;
+  overflow: hidden;
+  color: #111827;
+  text-overflow: ellipsis;
+}
+
+.receipt-product-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  margin-top: 4px;
+  color: #52627b;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.receipt-product-spec {
+  padding: 1px 5px;
+  background: #eff3f8;
+  border-radius: 4px;
+}
+
+.receipt-detail-over {
+  display: block;
+  margin-top: 3px;
+  color: var(--accent-dark);
+  font-size: 11px;
+}
+
+.receipt-order-items-table .detail-item-progress {
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.receipt-order-items-table .detail-item-progress .progress-track {
+  width: auto;
+  max-width: 76px;
+  min-width: 18px;
+  height: 6px;
+  flex: 1 1 auto;
+  background: #e4e7ec;
+}
+
+.receipt-order-items-table .detail-item-progress .progress-track i {
+  background: #4385f5;
+}
+
+.receipt-order-items-table .detail-item-progress.complete .progress-track i {
+  background: var(--accent);
+}
+
+.receipt-order-items-table .detail-item-progress small {
+  min-width: 35px;
+  color: #52627b;
+  font-size: 11px;
+}
+
+.receipt-order-items-table tfoot td {
+  height: 43px;
+  background: var(--receipt-panel-subtle);
+}
+
+.receipt-order-remark {
+  display: flex;
+  min-height: 42px;
+  align-items: baseline;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--receipt-panel-subtle);
+  border: 1px dashed #d5deea;
+  border-radius: 10px;
+  font-size: 12px;
+}
+
+.receipt-order-remark h3,
+.receipt-order-remark p {
+  margin: 0;
+  font-size: inherit;
+  line-height: 1.65;
+}
+
+.receipt-order-remark h3 {
+  flex-shrink: 0;
+}
+
+.receipt-order-remark p {
+  color: #52627b;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.receipt-order-remark p.is-empty {
+  color: #738198;
+}
+
+.detail-modal-footer.purchase-receipt-detail-footer {
+  min-height: 65px;
+  padding: 12px 24px;
+  border-color: var(--receipt-panel-line);
+}
+
+.receipt-detail-footer-summary {
+  flex: 1 1 auto;
+  color: #52627b;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.purchase-receipt-detail-footer .button {
+  min-height: 36px;
+  height: 36px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+@media (max-width: 780px) {
+  .detail-modal-layer.receipt-detail-layer {
+    padding: 0;
+  }
+
+  .detail-modal.is-purchase-receipt {
+    width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 14px 14px 0 0;
+  }
+
+  .is-purchase-receipt .detail-modal-header {
+    min-height: 74px;
+    padding: 11px 46px 11px 14px;
+  }
+
+  .is-purchase-receipt .detail-modal-title-wrap {
+    gap: 8px;
+  }
+
+  .is-purchase-receipt .detail-modal-mark {
+    width: 34px;
+    height: 34px;
+    flex-basis: 34px;
+    border-radius: 9px;
+  }
+
+  .is-purchase-receipt .detail-modal-header h2 {
+    font-size: 14px;
+  }
+
+  .is-purchase-receipt .modal-close {
+    right: 9px;
+  }
+
+  .is-purchase-receipt .detail-modal-body {
+    padding: 14px;
+  }
+
+  .is-purchase-receipt .purchase-detail-document,
+  .is-purchase-receipt .purchase-detail-items-panel {
+    gap: 12px;
+  }
+
+  .is-purchase-receipt .receipt-order-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 13px;
+  }
+
+  .purchase-latest-return {
+    gap: 6px;
+    padding: 7px 9px;
+  }
+
+  .purchase-latest-return > span {
+    display: -webkit-box;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .purchase-return-event-meta {
+    padding-right: 0;
+  }
+
+  .purchase-return-before-details summary {
+    position: static;
+    margin-top: 5px;
+  }
+
+  .detail-modal-footer.purchase-receipt-detail-footer {
+    gap: 7px;
+    padding: 9px 14px calc(9px + env(safe-area-inset-bottom));
+  }
+
+  .receipt-detail-footer-summary {
+    flex-basis: 100%;
+  }
+
+  .purchase-receipt-detail-footer .button {
+    padding: 0 11px;
   }
 }
 </style>
