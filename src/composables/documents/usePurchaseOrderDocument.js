@@ -1,4 +1,4 @@
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
@@ -7,6 +7,7 @@ import {
   validatePurchaseApplication, validatePurchaseOrder
 } from './documentModels'
 import { useDocumentValidation } from './useDocumentValidation'
+import { indexPurchaseProducts, indexPurchaseStock, searchPurchaseProducts } from './purchaseProductLookup'
 import { operationKey } from '@/utils/supplierFinance'
 import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
 import { filterActiveStores } from '@/utils/storeHelper'
@@ -31,12 +32,12 @@ export function usePurchaseOrderDocument(props) {
   const stores = computed(() => filterActiveStores(allStores.value))
   const suppliers = ref([])
   const warehouses = ref([])
-  const rawMaterialProducts = ref([])
-  const finishedProducts = ref([])
-  const units = ref([])
+  const rawMaterialProducts = shallowRef([])
+  const finishedProducts = shallowRef([])
+  const units = shallowRef([])
   const employees = ref([])
   const bankAccounts = ref([])
-  const stockBalances = ref([])
+  const stockBalances = shallowRef([])
   const visiblePaymentAccountId = ref(null)
   const savedDocumentId = ref(props.documentId)
   const notice = ref({ visible: false, type: 'success', message: '' })
@@ -65,7 +66,7 @@ export function usePurchaseOrderDocument(props) {
     specification: '', unit: '', productType: '', categoryId: '', categoryName: '',
     warehouseId: '', warehouseName: '', quantity: '', actualQuantity: '', supplierId: '', supplierName: '',
     price: '', precisePrice: '', priceBasis: 'exclusive', taxRate: 13, taxAmount: 0, taxIncludedAmount: '', taxIncludedPrice: '', batchNo: '', binCode: '',
-    amount: '', remark: '', showDropdown: false, filteredProducts: []
+    amount: '', remark: ''
   })
   const blankForm = () => {
     const orderDate = localDate()
@@ -112,13 +113,17 @@ export function usePurchaseOrderDocument(props) {
     ...rawMaterialProducts.value.map(product => ({ ...product, productType: 'raw-material' })),
     ...finishedProducts.value.map(product => ({ ...product, productType: 'finished-product' }))
   ])
+  const supplierIndex = computed(() => sortPartiesBySelectionUsage(suppliers.value, 'suppliers')
+    .map(supplier => ({
+      supplier,
+      fields: [supplier.supplierName, supplier.name, supplier.supplierCode, supplier.code,
+        supplier.contactPerson, supplier.phone].map(value => String(value || '').toLowerCase())
+    })))
   const supplierSearchResults = computed(() => {
     const keyword = String(supplierSearch.value || '').trim().toLowerCase()
-    if (!keyword) return sortPartiesBySelectionUsage(suppliers.value, 'suppliers')
-    return sortPartiesBySelectionUsage(suppliers.value.filter(supplier => [
-      supplier.supplierName, supplier.name, supplier.supplierCode, supplier.code,
-      supplier.contactPerson, supplier.phone
-    ].some(value => String(value || '').toLowerCase().includes(keyword))), 'suppliers')
+    return supplierIndex.value
+      .filter(entry => !keyword || entry.fields.some(field => field.includes(keyword)))
+      .map(entry => entry.supplier)
   })
   const supplierTotalPages = computed(() =>
     Math.max(1, Math.ceil(supplierSearchResults.value.length / SUPPLIER_PAGE_SIZE))
@@ -127,13 +132,15 @@ export function usePurchaseOrderDocument(props) {
     const start = (supplierPage.value - 1) * SUPPLIER_PAGE_SIZE
     return supplierSearchResults.value.slice(start, start + SUPPLIER_PAGE_SIZE)
   })
+  const warehousesById = computed(() => new Map(warehouses.value.map(warehouse => [String(warehouse.id), warehouse])))
   const categoriesForItem = item => {
-    const warehouse = warehouses.value.find(candidate => String(candidate.id) === String(item?.warehouseId))
+    const warehouse = warehousesById.value.get(String(item?.warehouseId))
     return Array.isArray(warehouse?.categories) ? warehouse.categories : []
   }
+  const canOpenProductDropdown = item => Boolean(
+    form.value.storeId && item?.warehouseId && (!categoriesForItem(item).length || item.categoryId)
+  )
   const productMatchesItem = (product, item) => {
-    if (!form.value.storeId || !item?.warehouseId) return false
-    if (categoriesForItem(item).length && !item.categoryId) return false
     const storeIds = product.storeIds || product.store_ids
     if (Array.isArray(storeIds) && storeIds.length &&
       !storeIds.map(value => String(value)).includes(String(form.value.storeId))) return false
@@ -154,24 +161,24 @@ export function usePurchaseOrderDocument(props) {
     }
     return true
   }
-  const productsForItem = item => products.value
-    .filter(product => product.enabled !== false && productMatchesItem(product, item))
-  const getUnitName = unitId => units.value.find(unit => String(unit.id) === String(unitId))?.name || ''
-  const getProductStock = (product, item = {}) => {
-    if (!stockBalances.value.length) return Number(product?.currentStock ?? product?.stock ?? 0)
-    return stockBalances.value
-      .filter(balance =>
-        String(balance.productType || '') === String(product?.productType || '') &&
-        String(balance.productId) === String(product?.id) &&
-        (!form.value.storeId || String(balance.storeId) === String(form.value.storeId)) &&
-        (!item.warehouseId || String(balance.warehouseId) === String(item.warehouseId))
-      )
-      .reduce((sum, balance) => sum + (Number(balance.quantity) || 0), 0)
+  const unitNames = computed(() => new Map(units.value.map(unit => [String(unit.id), unit.name])))
+  const getUnitName = unitId => unitNames.value.get(String(unitId)) || ''
+  const stockByProduct = computed(() => indexPurchaseStock(stockBalances.value, form.value.storeId))
+  const getProductStock = (product, item) => stockByProduct.value(product, item)
+  const productIndex = computed(() => indexPurchaseProducts(products.value))
+  const selectedProduct = item => {
+    if (!item.productId || !canOpenProductDropdown(item)) return null
+    const product = productIndex.value.selected(item)
+    return product && productMatchesItem(product, item) ? product : null
   }
-  const activeProductRow = computed(() => {
-    const item = form.value.items[focusedRow.value]
-    return item?.showDropdown ? item : null
+  const activeProductRow = computed(() => form.value.items[focusedRow.value] || null)
+  // Warehouse/category eligibility does not change while typing the search keyword.
+  const eligibleProducts = computed(() => {
+    const item = activeProductRow.value
+    if (!canOpenProductDropdown(item)) return []
+    return productIndex.value.entries.filter(({ product }) => productMatchesItem(product, item))
   })
+  const filteredProducts = computed(() => searchPurchaseProducts(eligibleProducts.value, activeProductRow.value?.goodsName))
   const setProductInputRef = (index, element) => {
     if (element) productInputRefs.set(index, element)
     else productInputRefs.delete(index)
@@ -179,17 +186,13 @@ export function usePurchaseOrderDocument(props) {
   const setProductDropdownRef = element => { productDropdownRef.value = element }
   const updateProductDropdownPosition = () => {
     const input = productInputRefs.get(focusedRow.value)
-    const item = activeProductRow.value
-    if (!input || !item) {
-      productDropdownStyle.value = {}
-      return
-    }
+    if (!input || !activeProductRow.value) return
 
     const rect = input.getBoundingClientRect()
     const viewportPadding = 12
     const gap = 4
     const dropdownWidth = Math.min(720, Math.max(280, window.innerWidth - viewportPadding * 2))
-    const resultsHeight = item.filteredProducts.length ? item.filteredProducts.length * 42 : 58
+    const resultsHeight = filteredProducts.value.length * 42 || 58
     const createActionHeight = 40
     const estimatedHeight = Math.min(300, 42 + resultsHeight + createActionHeight)
     const availableBelow = Math.max(120, window.innerHeight - rect.bottom - viewportPadding)
@@ -204,62 +207,28 @@ export function usePurchaseOrderDocument(props) {
       Math.max(viewportPadding, window.innerWidth - dropdownWidth - viewportPadding)
     )
 
-    productDropdownStyle.value = {
+    const style = {
       top: `${Math.round(top)}px`,
       left: `${Math.round(left)}px`,
       width: `${Math.round(dropdownWidth)}px`,
       maxHeight: `${Math.round(maxHeight)}px`
     }
+    if (Object.keys(style).some(key => style[key] !== productDropdownStyle.value[key])) productDropdownStyle.value = style
   }
-  const canOpenProductDropdown = item => Boolean(
-    form.value.storeId &&
-    item?.warehouseId &&
-    !(categoriesForItem(item).length && !item.categoryId)
-  )
-  const productMatchesSearch = (product, searchText) => {
-    const keyword = String(searchText || '').trim().toLowerCase()
-    if (!keyword) return true
-    return [product.code, product.name, product.specification]
-      .filter(Boolean)
-      .some(value => String(value).toLowerCase().includes(keyword))
-  }
-  const filterProducts = index => {
-    const item = form.value.items[index]
-    if (!item) return
-    if (!canOpenProductDropdown(item)) {
-      item.showDropdown = false
-      item.filteredProducts = []
-      if (focusedRow.value === index) productDropdownStyle.value = {}
-      return
-    }
-
-    item.filteredProducts = productsForItem(item)
-      .filter(product => productMatchesSearch(product, item.goodsName))
-      .slice(0, 80)
-    item.showDropdown = true
-    focusedRow.value = index
-    nextTick(updateProductDropdownPosition)
-  }
+  watch([focusedRow, () => Math.min(filteredProducts.value.length, 6)], updateProductDropdownPosition, { flush: 'post' })
+  let productBlurTimer
   const showProductDropdown = index => {
     const item = form.value.items[index]
     if (!item || lockRequestedItems.value || !canOpenProductDropdown(item)) return
+    window.clearTimeout(productBlurTimer)
     focusedRow.value = index
-    item.showDropdown = true
-    filterProducts(index)
   }
   const hideProductDropdown = index => {
-    window.setTimeout(() => {
-      const item = form.value.items[index]
-      if (!item) return
-      item.showDropdown = false
-      if (focusedRow.value === index) productDropdownStyle.value = {}
-    }, 180)
+    if (focusedRow.value === index) productBlurTimer = window.setTimeout(closeProductDropdown, 180)
   }
   const closeProductDropdown = () => {
-    form.value.items.forEach(item => {
-      item.showDropdown = false
-      item.filteredProducts = []
-    })
+    window.clearTimeout(productBlurTimer)
+    if (focusedRow.value === -1) return
     focusedRow.value = -1
     productDropdownStyle.value = {}
   }
@@ -270,10 +239,7 @@ export function usePurchaseOrderDocument(props) {
   const setSupplierDropdownRef = element => { supplierDropdownRef.value = element }
   const updateSupplierDropdownPosition = () => {
     const input = supplierInputRefs.get(focusedSupplierRow.value)
-    if (!input || !supplierDropdownOpen.value) {
-      supplierDropdownStyle.value = {}
-      return
-    }
+    if (!input || !supplierDropdownOpen.value) return
 
     const rect = input.getBoundingClientRect()
     const viewportPadding = 12
@@ -299,20 +265,22 @@ export function usePurchaseOrderDocument(props) {
       Math.max(viewportPadding, window.innerWidth - dropdownWidth - viewportPadding)
     )
 
-    supplierDropdownStyle.value = {
+    const style = {
       top: `${Math.round(top)}px`,
       left: `${Math.round(left)}px`,
       width: `${Math.round(dropdownWidth)}px`,
       height: `${Math.round(height)}px`
     }
+    if (Object.keys(style).some(key => style[key] !== supplierDropdownStyle.value[key])) supplierDropdownStyle.value = style
   }
+  watch([focusedSupplierRow, () => paginatedSuppliers.value.length, () => supplierTotalPages.value > 1],
+    updateSupplierDropdownPosition, { flush: 'post' })
   const openSupplierDropdown = index => {
     if (!form.value.items[index]?.productId) return
     focusedSupplierRow.value = index
     supplierDropdownOpen.value = true
     supplierSearch.value = ''
     supplierPage.value = 1
-    nextTick(updateSupplierDropdownPosition)
   }
   const hideSupplierDropdown = index => {
     window.setTimeout(() => {
@@ -331,7 +299,6 @@ export function usePurchaseOrderDocument(props) {
     supplierDropdownOpen.value = true
     supplierSearch.value = event.target.value
     supplierPage.value = 1
-    nextTick(updateSupplierDropdownPosition)
   }
   const selectSupplier = (index, supplier) => {
     const item = form.value.items[index]
@@ -344,7 +311,6 @@ export function usePurchaseOrderDocument(props) {
   }
   const changeSupplierPage = page => {
     supplierPage.value = Math.min(Math.max(1, page), supplierTotalPages.value)
-    nextTick(updateSupplierDropdownPosition)
   }
   const clearProductSelection = item => Object.assign(item, {
     productId: '', productCode: '', goodsName: '', specification: '', unit: '', productType: '', price: '', precisePrice: '', priceBasis: 'exclusive', amount: '', taxIncludedPrice: ''
@@ -463,7 +429,7 @@ export function usePurchaseOrderDocument(props) {
     }
   }
   const onProductChange = item => {
-    const product = productsForItem(item).find(candidate => String(candidate.id) === String(item.productId))
+    const product = selectedProduct(item)
     if (!product) {
       clearProductSelection(item)
       return
@@ -483,7 +449,7 @@ export function usePurchaseOrderDocument(props) {
       clearProductSelection(item)
       item.goodsName = searchText
     }
-    filterProducts(index)
+    showProductDropdown(index)
   }
   const selectProduct = (index, product) => {
     const item = form.value.items[index]
@@ -495,22 +461,20 @@ export function usePurchaseOrderDocument(props) {
     item.specification = product.specification || ''
     item.unit = getUnitName(product.unitId) || product.unit || ''
     calculateRow(item)
-    item.showDropdown = false
-    item.filteredProducts = []
-    if (focusedRow.value === index) productDropdownStyle.value = {}
+    closeProductDropdown()
     closeSupplierDropdown()
   }
   const onCategoryChange = item => {
     const category = categoriesForItem(item).find(candidate => String(candidate.id) === String(item.categoryId))
     item.categoryName = category?.name || ''
-    if (item.productId && !productsForItem(item).some(product => String(product.id) === String(item.productId))) {
+    if (item.productId && !selectedProduct(item)) {
       clearProductSelection(item)
     }
   }
   const onItemWarehouseChange = item => {
     closeProductDropdown()
     closeSupplierDropdown()
-    const warehouse = warehouses.value.find(candidate => String(candidate.id) === String(item.warehouseId))
+    const warehouse = warehousesById.value.get(String(item.warehouseId))
     item.warehouseName = warehouse?.name || ''
     if (!categoriesForItem(item).some(category => String(category.id) === String(item.categoryId))) {
       item.categoryId = ''
@@ -518,7 +482,7 @@ export function usePurchaseOrderDocument(props) {
     } else {
       onCategoryChange(item)
     }
-    if (item.productId && !productsForItem(item).some(product => String(product.id) === String(item.productId))) {
+    if (item.productId && !selectedProduct(item)) {
       clearProductSelection(item)
     }
   }
@@ -548,10 +512,15 @@ export function usePurchaseOrderDocument(props) {
   const onExpectedDateInput = () => { form.value.expectedDateAuto = false }
   const addRow = index => {
     if (readOnly.value || saving.value || lockRequestedItems.value) return
+    closeProductDropdown()
+    closeSupplierDropdown()
     form.value.items.splice(index + 1, 0, blankItem())
   }
   const removeRow = index => {
-    if (!readOnly.value && !saving.value && !lockRequestedItems.value && form.value.items.length > 1) form.value.items.splice(index, 1)
+    if (readOnly.value || saving.value || lockRequestedItems.value || form.value.items.length <= 1) return
+    closeProductDropdown()
+    closeSupplierDropdown()
+    form.value.items.splice(index, 1)
   }
   const ensureMinimumRows = () => {
     const minimumRows = readOnly.value ? 1 : 8
@@ -619,7 +588,8 @@ export function usePurchaseOrderDocument(props) {
     form.value.settlementAccount ??= ''
     form.value.currentPayment ??= 0
     form.value.invoiceRequired = !applicationMode.value && (form.value.invoiceRequired ?? true)
-    form.value.items = form.value.items.map(item => ({
+    // Older drafts stored transient dropdown state on each line.
+    form.value.items = form.value.items.map(({ showDropdown, filteredProducts, ...item }) => ({
       productType: '', categoryId: '', categoryName: '', warehouseId: '', warehouseName: '', ...item,
       precisePrice: item.precisePrice ?? '',
       taxRate: item.taxRate ?? 13
@@ -710,6 +680,8 @@ export function usePurchaseOrderDocument(props) {
   }
   const clearForm = () => {
     if (readOnly.value || saving.value || lockRequestedItems.value) return
+    closeProductDropdown()
+    closeSupplierDropdown()
     const { orderNo, status, version, reviewHistory, paidAmount } = form.value
     form.value = { ...blankForm(), orderNo, status, version, reviewHistory, paidAmount }
     validation.dismissValidationHint()
@@ -820,6 +792,7 @@ export function usePurchaseOrderDocument(props) {
   onBeforeUnmount(() => {
     window.clearTimeout(noticeTimer)
     window.clearTimeout(redirectTimer)
+    window.clearTimeout(productBlurTimer)
     window.removeEventListener('resize', updateProductDropdownPosition)
     window.removeEventListener('scroll', updateProductDropdownPosition, true)
     window.removeEventListener('resize', updateSupplierDropdownPosition)
@@ -832,7 +805,7 @@ export function usePurchaseOrderDocument(props) {
     stores, selectedStoreName, suppliers, filteredWarehouses, products, savedDocumentId, notice, totalQuantity, totalActualQuantity, totalAmount, totalTaxAmount, totalTaxIncludedAmount,
     currentCreatorName, creatorNameStyle, purchasePeople, storeBankAccounts,
     supplierPayable, purchaseOrderPayable, currentPayable,
-    productsForItem, categoriesForItem, addRow, removeRow, onProductChange, onProductInput, selectProduct,
+    selectedProduct, filteredProducts, categoriesForItem, addRow, removeRow, onProductChange, onProductInput, selectProduct,
     showProductDropdown, hideProductDropdown, closeProductDropdown, activeProductRow, focusedRow,
     productDropdownRef, productDropdownStyle, setProductInputRef, setProductDropdownRef,
     getUnitName, getProductStock,

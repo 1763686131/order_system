@@ -1,4 +1,4 @@
-import { nextTick, onBeforeUnmount, watch } from 'vue'
+import { nextTick, onBeforeUnmount, toRaw, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useDocumentDraftStore } from '@/stores/documentDraft'
 
@@ -28,13 +28,16 @@ export function useDocumentDraft(props, ui) {
   const route = useRoute()
   const store = useDocumentDraftStore()
   const type = props.documentType
+  const purchaseOrder = type === 'purchase-order'
   const path = route.fullPath
   let ready = false
   let timer
   const persistDraft = () => {
+    clearTimeout(timer)
+    timer = undefined
     if (!ready || ui.loading || ui.loadFailed || ui.readOnly) return
-    const form = JSON.parse(JSON.stringify(ui.form))
-    form.items.forEach(item => { item.showDropdown = false; item.filteredProducts = [] })
+    const form = JSON.parse(JSON.stringify(purchaseOrder ? toRaw(ui.form) : ui.form))
+    if (!purchaseOrder) form.items.forEach(item => { item.showDropdown = false; item.filteredProducts = [] })
     store.saveDraft(type, {
       path, action: props.action, documentId: props.documentId, form,
       savedDocumentId: ui.savedDocumentId ?? ui.savedReturnId,
@@ -63,13 +66,18 @@ export function useDocumentDraft(props, ui) {
     ready = true
     persistDraft()
   }, { immediate: true })
+  // Purchase lines have flat fields. Skip the nested read-only review history.
   watch(() => ui.form, () => {
     if (!ready) return
     clearTimeout(timer)
-    timer = setTimeout(persistDraft, 120)
-  }, { deep: true })
+    timer = setTimeout(persistDraft, purchaseOrder ? 400 : 120)
+  }, { deep: purchaseOrder ? 3 : true })
+  const flushPending = () => {
+    if (timer !== undefined) persistDraft()
+  }
+  if (purchaseOrder) window.addEventListener('pagehide', flushPending)
   onBeforeUnmount(() => {
-    clearTimeout(timer)
+    if (purchaseOrder) window.removeEventListener('pagehide', flushPending)
     persistDraft()
     ready = false
   })

@@ -306,9 +306,12 @@ export function createResizableColumns(table, value) {
       ...column, originalWidth: column.col.style.width,
       originalPosition: column.header.style.position, appliedWidth: ''
     }))
-    columns.forEach(column => {
-      if (!column.resizable) return
+    // Read all header positions before inserting handles to avoid a reflow per column.
+    const resizable = columns.filter(column => column.resizable)
+    resizable.forEach(column => {
       column.positionChanged = window.getComputedStyle(column.header).position === 'static'
+    })
+    resizable.forEach(column => {
       if (column.positionChanged) column.header.style.position = 'relative'
       const handle = document.createElement('span')
       handle.className = HANDLE_CLASS

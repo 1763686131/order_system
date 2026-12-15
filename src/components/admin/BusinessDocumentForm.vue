@@ -142,7 +142,7 @@
             </tbody>
           </table>
           <table v-else v-table-layout="tableResizeOptions" class="products-table" :class="{ 'inbound-entry-table': hidePurchaseAmounts, 'purchase-order-tax-table': isPurchaseOrder && showTaxColumns }">
-            <colgroup>
+            <colgroup v-memo="[isPurchaseOrder, isPurchaseApplication, isPurchase, isSale, showInboundExpectedQty, hidePurchaseAmounts, showLineAmounts, showTaxColumns]">
               <col style="width: 40px" /><col :style="{ width: isPurchaseOrder || hidePurchaseAmounts ? '72px' : '54px' }" />
               <col v-if="isPurchaseOrder" :style="{ width: isPurchaseApplication ? '145px' : '106px' }" />
               <col v-if="isPurchaseOrder" :style="{ width: isPurchaseApplication ? '108px' : '72px' }" />
@@ -171,7 +171,12 @@
               <template v-if="isPurchase"><th>批次号</th><th>货位编码</th></template><th>备注信息</th>
             </tr></thead>
             <tbody>
-              <tr v-for="(item, index) in ui.form.items" :key="item.key ?? index" :class="{ 'row-focused': ui.focusedRow === index }">
+              <DocumentItemRow
+                v-for="(item, index) in ui.form.items"
+                :key="(item.key ?? index)"
+                v-memo="[item, index, ui.focusedRow === index]"
+                :class="{ 'row-focused': ui.focusedRow === index }"
+              >
                 <td class="center">{{ index + 1 }}</td>
                 <td class="center" :class="{ 'row-action-cell': isPurchaseOrder }"><span v-if="!ui.readOnly && !ui.lockRequestedItems && !(isPurchase && ui.purchaseOrderId)" :class="{ 'row-actions': isPurchaseOrder }"><button class="btn-icon" type="button" title="在下方插入一行" aria-label="在下方插入一行" @click="ui.addRow(index)"><Plus :size="16" aria-hidden="true" /></button><button class="btn-icon remove" type="button" title="删除此行" aria-label="删除此行" :disabled="isPurchaseOrder && ui.form.items.length === 1" @click="ui.removeRow(index)"><Trash2 :size="15" aria-hidden="true" /></button></span></td>
                 <td v-if="isPurchaseOrder" :data-tutorial-target="isTutorialCreate && index === 0 ? 'document-item-warehouse' : undefined">
@@ -191,7 +196,19 @@
                   <span v-else class="blank-cell"></span>
                 </td>
                 <td :data-tutorial-target="isTutorialCreate && index === 0 ? 'document-product' : undefined">
-                  <input v-if="isPurchaseOrder" v-model="item.goodsName" :readonly="ui.lockRequestedItems" class="purchase-cell-input" :ref="element => setProductInputRef(index, element)" type="text" autocomplete="off" aria-label="商品" :placeholder="purchaseProductPlaceholder(item)" @focus="activatePurchaseCell(item, 'product'); ui.showProductDropdown(index)" @blur="activePurchaseCell = ''; ui.hideProductDropdown(index)" @input="ui.onProductInput(index); dismissHint(`item-product-${index}`)" @keydown.escape.prevent="ui.closeProductDropdown?.()" />
+                  <input
+                    v-if="isPurchaseOrder"
+                    v-model="item.goodsName"
+                    :readonly="ui.lockRequestedItems"
+                    class="purchase-cell-input"
+                    :ref="element => setProductInputRef(index, element)"
+                    type="text" autocomplete="off" aria-label="商品"
+                    :placeholder="purchaseProductPlaceholder(item)"
+                    @focus="activatePurchaseCell(item, 'product'); ui.showProductDropdown(index)"
+                    @blur="activePurchaseCell = ''; ui.hideProductDropdown(index)"
+                    @input="handlePurchaseProductInput(index, $event)"
+                    @keydown.escape.prevent="ui.closeProductDropdown()"
+                  />
                   <input v-else-if="isPurchase && ui.purchaseOrderId" :value="item.goodsName" type="text" readonly aria-label="订单物料" />
                   <select v-else-if="isPurchase" :value="item.productId" class="purchase-cell-select" :ref="element => setProductInputRef(index, element)" :aria-label="isMaterial ? '物料' : '商品'" @focus="activatePurchaseCell(item, 'product')" @blur="activePurchaseCell = ''" @change="handleProductSelectChange(item, $event, `item-product-${index}`)">
                     <option value="">{{ purchaseCellPlaceholder(item, 'product', ui.form.storeId ? `请选择${isMaterial ? '物料' : '商品'}` : '请先选择门店') }}</option>
@@ -240,7 +257,7 @@
                 <template v-if="showTaxColumns && !isPurchaseOrder"><td v-if="!isSale" class="right">{{ item.productId ? money(item.taxAmount) : '' }}</td><td class="right">{{ item.productId ? money(item[ui.config.includedField]) : '' }}</td></template>
                 <template v-if="isPurchase"><td :data-tutorial-target="isTutorialCreate && index === 0 ? 'document-batch' : undefined"><input v-model="item.batchNo" :ref="element => setFieldRef(`item-batch-${index}`, element)" aria-label="批次号" type="text" maxlength="80" /></td><td><input v-model="item.binCode" aria-label="货位编码" type="text" maxlength="80" /></td></template>
                 <td><input v-if="!isPurchaseOrder || item.productId" v-model="item.remark" :readonly="isWarehouseInboundAudit" aria-label="行备注" type="text" :maxlength="isPurchaseOrder ? 500 : undefined" /><span v-else class="blank-cell"></span></td>
-              </tr>
+              </DocumentItemRow>
               <tr class="total-row">
                 <td :colspan="isPurchaseOrder ? (isPurchaseApplication ? 9 : 8) : 7" :class="{ center: !isPurchaseApplication }">合计</td>
                 <td v-if="!isPurchaseOrder && showInboundExpectedQty" class="right"><input v-if="isSale" v-model.number="ui.totalPackages" aria-label="总件数" type="number" min="0" @input="ui.onTotalPackagesManualInput" /><span v-else>{{ money(ui.totalPackages) }}</span></td>
@@ -418,7 +435,7 @@
       <div v-if="(isSalesDocument || isPurchaseOrder) && ui.activeProductRow && !ui.readOnly" :ref="ui.setProductDropdownRef" class="document-dropdown product-dropdown" :style="ui.productDropdownStyle" @pointerdown.stop @mousedown.prevent>
         <div class="product-option dropdown-heading"><span>编号</span><span>名称</span><span>规格</span><span>单位</span><span>库存</span><span>备注</span></div>
         <div class="product-dropdown-results">
-          <button v-for="product in productDropdownOptions" :key="product.id" type="button" class="product-option" @click="ui.selectProduct(ui.focusedRow, product)"><span>{{ product.code || '-' }}</span><span>{{ product.name }}</span><span>{{ product.specification || '-' }}</span><span>{{ ui.getUnitName(product.unitId) || product.unit || '-' }}</span><span>{{ money(ui.getProductStock(product, ui.activeProductRow)) }}</span><span :title="product.notes || product.remark">{{ product.notes || product.remark || '-' }}</span></button>
+          <button v-for="product in productDropdownOptions" :key="`${product.productType || ''}:${product.id}`" type="button" class="product-option" @click="ui.selectProduct(ui.focusedRow, product)"><span>{{ product.code || '-' }}</span><span>{{ product.name }}</span><span>{{ product.specification || '-' }}</span><span>{{ ui.getUnitName(product.unitId) || product.unit || '-' }}</span><span>{{ money(ui.getProductStock(product, ui.activeProductRow)) }}</span><span :title="product.notes || product.remark">{{ product.notes || product.remark || '-' }}</span></button>
           <div v-if="!productDropdownOptions.length" class="dropdown-empty">暂无匹配商品</div>
         </div>
         <button type="button" class="dropdown-create-option" @click="openProductManagement(ui.activeProductRow)">+新增商品</button>
@@ -459,7 +476,7 @@
     </CustomModal>
     <CustomModal :visible="Boolean(confirmation)" :title="confirmationContent.title || ''" :message="confirmationContent.message || ''" @confirm="confirmAction" @cancel="confirmation = ''" />
     <CustomModal :visible="Boolean(ui.showModal)" :title="ui.modalTitle || '操作失败'" :message="ui.modalMessage || ''" :show-cancel="false" type="error" @confirm="ui.closeModal?.()" @cancel="ui.closeModal?.()" />
-    <PrintTemplateSelector v-if="ui.config.printType" :visible="ui.printTemplateDialogOpen" :business-type="ui.config.printType" :title="`${ui.config.title}打印`" :document-number="ui.printNumber" :variables="ui.printVariables" @close="ui.closePrintTemplateDialog" />
+    <PrintTemplateSelector v-if="ui.config.printType" :visible="ui.printTemplateDialogOpen" :business-type="ui.config.printType" :title="`${ui.config.title}打印`" :document-number="ui.printNumber" :variables="ui.printTemplateDialogOpen ? ui.printVariables : undefined" @close="ui.closePrintTemplateDialog" />
   </section>
 </template>
 
@@ -468,6 +485,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Check, CircleAlert, CircleCheck, Eye, EyeOff, Pencil, Plus, RefreshCw, RotateCcw, Save, Send, Trash2, TriangleAlert, X } from '@lucide/vue'
 import CustomModal from '@/components/CustomModal.vue'
+import DocumentItemRow from './DocumentItemRow.vue'
 import { receiptDifferences } from '@/utils/purchaseReceiptProgress'
 import PrintTemplateSelector from '@/components/print/PrintTemplateSelector.vue'
 import { DOCUMENT_ACTIONS, DOCUMENT_TYPES, money } from '@/composables/documents/documentModels'
@@ -508,12 +526,16 @@ const showTaxColumns = computed(() => showLineAmounts.value && (isPurchaseOrder.
 const tableResizeOptions = computed(() => ({
   storageKey: `business-document-${props.documentType}${isPurchaseApplication.value ? '-application' : ''}${hidePurchaseAmounts.value ? '-entry' : ''}${isPurchase.value && !showInboundExpectedQty.value ? '-independent' : ''}`,
   minWidth: 40,
-  resizeMode: 'fit'
+  resizeMode: 'fit',
+  structureKey: isPurchaseOrder.value ? JSON.stringify([
+    showTaxColumns.value, isWarehouseInboundAudit.value, ui.auditMode, ui.invoiceAmountsRequired,
+    ui.form.settlementType, ...ui.form.items.map(item => item.key)
+  ]) : undefined
 }))
 const hasPurchaseOrderItems = computed(() => isPurchaseOrder.value && ui.form.items.some(item => item.productId))
 const applicationStockLabel = item => {
   if (!item.productId) return ''
-  const product = ui.productsForItem(item).find(candidate => String(candidate.id) === String(item.productId))
+  const product = ui.selectedProduct(item)
   const stock = product ? ui.getProductStock(product, item) : item.currentStock
   return stock == null ? '' : `${money(stock)}${item.unit ? ` ${item.unit}` : ''}`
 }
@@ -533,6 +555,7 @@ const formatMoney = value => Number(value || 0).toLocaleString('zh-CN', { minimu
 const fieldsDisabled = computed(() => ui.loading || ui.loadFailed || ui.readOnly || ui.saving || (isPurchaseReturn.value && ui.sourceLoading))
 const history = reactive(useSalesOrderHistory(ui, computed(() => isSale.value && !fieldsDisabled.value)))
 const productDropdownOptions = computed(() => {
+  if (isPurchaseOrder.value) return ui.filteredProducts
   const products = ui.activeProductRow?.filteredProducts || []
   const usage = history.productUsage
   if (!isSale.value || !usage) return products
@@ -542,6 +565,12 @@ const productDropdownOptions = computed(() => {
 const openProductDropdown = index => {
   ui.showProductDropdown(index)
   if (isSale.value && ui.activeProductRow) void history.load()
+}
+const handlePurchaseProductInput = (index, event) => {
+  // v-model commits IME input only after composition ends.
+  if (event.isComposing || event.target.composing) return
+  ui.onProductInput(index)
+  dismissHint(`item-product-${index}`)
 }
 const salespersonLabel = computed(() => {
   const name = ui.form.salesPerson
@@ -640,7 +669,10 @@ const openProductManagement = item => {
   else if (isPurchase.value) productType = item.productType || ui.inboundType
   else if (isPurchaseOrder.value) productType = item.productType || 'raw-material'
 
-  if (ui.activeProductRow === item) item.showDropdown = false
+  if (ui.activeProductRow === item) {
+    if (isPurchaseOrder.value) ui.closeProductDropdown()
+    else item.showDropdown = false
+  }
   const routeName = productType === 'raw-material' ? 'admin-inventory-materials' : 'admin-inventory'
   void router.push({ name: routeName })
 }

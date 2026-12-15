@@ -202,7 +202,7 @@
           <span>已审核单据<strong>{{ returnAuditedCount }}</strong></span>
         </div>
         <div class="table-scroll">
-          <table v-table-layout="{ storageKey: 'purchase-returns-list', resizeMode: 'fit' }" class="records-table return-records-table">
+          <table v-table-layout="listLayoutOptions" class="records-table return-records-table">
             <colgroup>
               <col style="width: 9%">
               <col style="width: 10%">
@@ -336,8 +336,8 @@
     <template v-else>
     <section class="records-panel">
       <div class="table-scroll">
-        <table v-table-layout="{ storageKey: `purchase-${isApplicationQueue ? 'applications' : mode}-list${showSelection ? '-select' : ''}`, resizeMode: 'fit' }" class="records-table">
-          <colgroup v-if="isInbound">
+        <table v-table-layout="listLayoutOptions" class="records-table">
+          <colgroup v-if="isInbound" v-memo="[isApplicationQueue, showSelection]">
             <col v-if="showSelection" style="width: 38px">
             <col style="width: 166px">
             <col style="width: 120px">
@@ -972,30 +972,16 @@
         </div>
       </Transition>
     </Teleport>
-    <CustomModal :visible="Boolean(workflowAction)" :title="workflowTitles[workflowAction] || ''" message=""
-      :z-index="2147482100" :confirm-text="workflowBusy ? '处理中…' : workflowTitles[workflowAction]"
-      :confirm-disabled="workflowBusy || (workflowAction !== 'approve' && !workflowReason.trim())"
-      @cancel="cancelWorkflow" @confirm="submitWorkflow">
-      <template #content>
-        <div v-if="selectedRecord && workflowAction" class="workflow-form">
-          <strong>{{ getRecordNo(selectedRecord) }}</strong>
-          <select v-if="workflowAction === 'reject'" v-model="workflowItemId" aria-label="退回明细">
-            <option value="">整张单据</option>
-            <option v-for="(item, index) in selectedRecord.items" :key="index" :value="item.orderItemId || item.inboundItemId">
-              第 {{ index + 1 }} 行 · {{ item.goodsName }} {{ item.batchNo }}
-            </option>
-          </select>
-          <template v-else>
-            <p v-for="item in selectedRecord.items.filter(row => row.remainingQty > 0.0000001)" :key="item.orderItemId">
-              {{ item.goodsName }} · 应收 {{ item.expectedQty }} · 实收 {{ item.receivedQty }} · 差 {{ formatNumber(item.remainingQty) }}{{ item.unit }}
-            </p>
-            <p>{{ workflowAction === 'request' ? '申请后将暂停补收，等待采购确认。' : workflowAction === 'approve' ? '结案后不能再补收。库存与应付按实际收货保留。' : '退回申请后，仓库可继续补充收货。' }}</p>
-          </template>
-          <textarea v-if="workflowAction !== 'approve'" v-model="workflowReason" rows="3" maxlength="300" aria-label="操作原因" placeholder="请填写原因（必填）" />
-          <p v-if="workflowError" class="workflow-warning" role="alert">{{ workflowError }}</p>
-        </div>
-      </template>
-    </CustomModal>
+    <PurchaseWorkflowDialog
+      v-if="selectedRecord"
+      :action="workflowAction"
+      :record-no="getRecordNo(selectedRecord)"
+      :items="selectedRecord.items"
+      :busy="workflowBusy"
+      :error="workflowError"
+      @cancel="cancelWorkflow"
+      @confirm="submitWorkflow"
+    />
     <CustomModal
       :visible="deleteConfirmOpen"
       :z-index="2147482100"
@@ -1030,6 +1016,7 @@ import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
 import { DATA_STYLE, HEADER_STYLE, exportToExcel } from '@/utils/excelExport'
 import CustomModal from '@/components/CustomModal.vue'
 import PurchaseInvoicePanel from '@/components/admin/purchase/PurchaseInvoicePanel.vue'
+import PurchaseWorkflowDialog from '@/components/admin/purchase/PurchaseWorkflowDialog.vue'
 import { useUserStore } from '@/stores/user'
 import { ADMIN_PURCHASE_ORDER_PERMISSIONS, filterAccessibleOptions } from '@/utils/accessControl'
 import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
@@ -1251,10 +1238,26 @@ const statusTabs = computed(() => {
   ]
 })
 
+// Build the text once per data change. Date, store and keyword edits reuse the same index.
+const recordSearchText = computed(() => sourceRecords.value.map(record => [
+  isReturn.value ? record.documentNo : getRecordNo(record),
+  record.orderNo,
+  record.originInboundNo,
+  record.createdBy,
+  record.creator,
+  ...(record.batches || []).flatMap(batch => [batch.documentNo, ...(batch.items || []).map(item => item.batchNo)]),
+  record.supplierName,
+  ...(record.supplierNames || []),
+  record.storeName,
+  record.warehouseName,
+  record.itemSummary,
+  isReturn.value ? record.remark : '',
+  ...(record.items || []).flatMap(item => [item.goodsName || item.productName, item.productCode, item.batchNo])
+].join(' ').toLowerCase()))
 const matchingRecords = computed(() => {
   const { keyword, startDate, endDate, invoiceStatus, paymentStatus, supplierId } = filters.value
   const query = keyword.toLowerCase()
-  return sourceRecords.value.filter(record => {
+  return sourceRecords.value.filter((record, index) => {
     if (!matchesStore(record)
       || (supplierId && String(record.supplierId) !== supplierId)
       || (invoiceStatus && record.invoiceStatus !== invoiceStatus)
@@ -1265,23 +1268,7 @@ const matchingRecords = computed(() => {
           : record.batches ? record.batches.map(batch => batch.documentDate) : [record.documentDate]
       if (!dates.some(date => date && (!startDate || date >= startDate) && (!endDate || date <= endDate))) return false
     }
-    if (!query) return true
-    const searchable = [
-      isReturn.value ? record.documentNo : getRecordNo(record),
-      record.orderNo,
-      record.originInboundNo,
-      record.createdBy,
-      record.creator,
-      ...(record.batches || []).flatMap(batch => [batch.documentNo, ...(batch.items || []).map(item => item.batchNo)]),
-      record.supplierName,
-      ...(record.supplierNames || []),
-      record.storeName,
-      record.warehouseName,
-      record.itemSummary,
-      isReturn.value ? record.remark : '',
-      ...(record.items || []).flatMap(item => [item.goodsName || item.productName, item.productCode, item.batchNo])
-    ].join(' ').toLowerCase()
-    return searchable.includes(query)
+    return !query || recordSearchText.value[index].includes(query)
   })
 })
 const filteredRecords = computed(() => matchingRecords.value
@@ -1299,6 +1286,13 @@ const paginatedRecords = computed(() => {
   const start = (currentPage.value - 1) * pageSize
   return filteredRecords.value.slice(start, start + pageSize)
 })
+const listLayoutOptions = computed(() => ({
+  storageKey: isReturn.value ? 'purchase-returns-list'
+    : `purchase-${isApplicationQueue.value ? 'applications' : props.mode}-list${showSelection.value ? '-select' : ''}`,
+  resizeMode: 'fit',
+  structureKey: loading.value ? 'loading' : listLoadError.value ? 'error'
+    : JSON.stringify(paginatedRecords.value.map(record => record.id))
+}))
 const pageNumbers = computed(() => Array.from({ length: totalPages.value }, (_, index) => index + 1))
 const currentPageIds = computed(() => paginatedRecords.value
   .filter(canSelectForDeletion)
@@ -1398,8 +1392,11 @@ function formatDate(value) {
   return value.replace(/-/g, '.')
 }
 
+const quantityFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 })
+const moneyFormatter = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
 function formatNumber(value) {
-  return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
+  return quantityFormatter.format(Number(value || 0))
 }
 
 function detailQuantityLabel(record, field) {
@@ -1457,7 +1454,7 @@ function purchasePaymentLabel(record) {
   return '已结清'
 }
 function formatMoney(value) {
-  return Number(value || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return moneyFormatter.format(Number(value || 0))
 }
 
 function getInboundTypeLabel(type) {
@@ -1502,7 +1499,7 @@ function returnQuantityLabel(record) {
     quantitiesByUnit.set(unit, (quantitiesByUnit.get(unit) || 0) + Number(item.quantity || 0))
   })
   return [...quantitiesByUnit.entries()]
-    .map(([unit, quantity]) => `${Number(quantity).toLocaleString('zh-CN', { maximumFractionDigits: 4 })}${unit ? ` ${unit}` : ''}`)
+    .map(([unit, quantity]) => `${formatNumber(quantity)}${unit ? ` ${unit}` : ''}`)
     .join(' / ') || '0'
 }
 
@@ -1573,17 +1570,12 @@ function canReviewShort(record) {
     && record.shortClosure?.status === 'pending'
 }
 
-const workflowTitles = { reject: '退回修改', request: '申请短收结案', approve: '确认短收结案', decline: '退回并继续收货' }
 const workflowMessages = { reject: '已退回修改', request: '已提交短收申请', approve: '已短收结案', decline: '已退回申请，仓库可继续收货' }
 const workflowAction = ref('')
-const workflowReason = ref('')
-const workflowItemId = ref('')
 const workflowError = ref('')
 const workflowBusy = ref(false)
 
 function startWorkflow(action) {
-  workflowReason.value = ''
-  workflowItemId.value = ''
   workflowError.value = ''
   workflowAction.value = action
 }
@@ -1592,10 +1584,9 @@ function cancelWorkflow() {
   if (!workflowBusy.value) workflowAction.value = ''
 }
 
-async function submitWorkflow() {
+async function submitWorkflow({ reason, itemId }) {
   const record = selectedRecord.value
   const action = workflowAction.value
-  const reason = workflowReason.value.trim()
   if (!record || !action || workflowBusy.value || (action !== 'approve' && !reason)) return
   const target = record.sourceType === 'warehouse-inbound' ? `inbound/${record.inboundId}` : record.purchaseOrderId || record.id
   workflowBusy.value = true
@@ -1604,7 +1595,7 @@ async function submitWorkflow() {
     const response = await request({
       url: `/purchase-orders/${target}/${action === 'reject' ? 'reject' : 'short-close'}`,
       method: 'POST',
-      data: { version: record.version, action, reason, itemId: workflowItemId.value || undefined }
+      data: { version: record.version, action, reason, itemId: itemId || undefined }
     })
     if (!response?.success) throw new Error(response?.message || '操作失败')
     workflowAction.value = ''
@@ -2237,9 +2228,7 @@ onBeforeUnmount(() => {
 .compact-date-range select { border: 0; color: #405371; background: transparent; font: inherit; }
 .workflow-note { padding: 12px 16px; margin-bottom: 12px; background: #fff8ed; border: 1px solid #fae3c1; border-radius: 8px; }
 .workflow-note summary { cursor: pointer; color: #08755e; }
-.workflow-note p, .workflow-form p { margin: 4px 0; line-height: 1.6; overflow-wrap: anywhere; }
-.workflow-form { display: grid; gap: 8px; max-height: 54vh; overflow-y: auto; text-align: left; }
-.workflow-form textarea, .workflow-form select { box-sizing: border-box; width: 100%; min-width: 0; padding: 8px; border: 1px solid #d4dde3; border-radius: 6px; font: inherit; }
+.workflow-note p { margin: 4px 0; line-height: 1.6; overflow-wrap: anywhere; }
 .workflow-warning, .records-table .secondary-cell.workflow-warning { color: #b94020; }
 .batch-items-table .batch-print { margin-left: 8px; }
 .records-panel .pagination { margin-left: auto; }

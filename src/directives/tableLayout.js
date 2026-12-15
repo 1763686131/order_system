@@ -5,6 +5,14 @@ import { createTableColumnLayout } from '../utils/tableColumnLayout.js'
 
 const instances = new WeakMap()
 
+// Opt in only when the key covers row identities/order, column structure and spans.
+// Plain cell edits can then leave the reordered DOM and resize handles in place.
+function canReuseLayout({ value, oldValue }) {
+  if (value?.structureKey == null || !oldValue) return false
+  return value === oldValue || (Object.keys(value).length === Object.keys(oldValue).length &&
+    Object.keys(value).every(key => value[key] === oldValue[key]))
+}
+
 export const openTableColumnSettings = table => instances.get(table)?.open()
 
 function createTableLayout(table, binding) {
@@ -90,12 +98,12 @@ export default {
   mounted(table, binding) {
     instances.set(table, createTableLayout(table, binding))
   },
-  beforeUpdate(table) {
-    // Vue must always patch the original child order, including v-for fragment anchors.
-    instances.get(table)?.prepareUpdate()
+  beforeUpdate(table, binding) {
+    // Structural patches need the original child order, including v-for fragment anchors.
+    if (!canReuseLayout(binding)) instances.get(table)?.prepareUpdate()
   },
   updated(table, binding) {
-    instances.get(table)?.sync(binding.value)
+    if (!canReuseLayout(binding)) instances.get(table)?.sync(binding.value)
   },
   beforeUnmount(table) {
     instances.get(table)?.destroy()
