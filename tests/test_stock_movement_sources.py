@@ -990,6 +990,72 @@ class StockInboundApiFlowTests(unittest.TestCase):
         self.assertEqual(saved["items"][0]["orderedQty"], 800)
         self.assert_stock_and_payable(0, 0)
 
+    def test_returned_application_restarts_procurement_after_taxed_audit(self):
+        warehouse = ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"]
+        buyer = (ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["orders"], ADMIN_PURCHASE_ORDER_PERMISSIONS["audit"],
+                 ADMIN_PURCHASE_ORDER_PERMISSIONS["reverse_audit"])
+        self.set_role(warehouse)
+        item = {"productId": 9, "productType": "raw-material", "orderedQty": 1000, "warehouseId": 1}
+        data = {"orderDate": "2026-12-15", "storeId": 1, "status": "pending", "items": [item]}
+        applications = "/api/purchase-inbound-applications"
+        app = self.client.post(applications, json=data).get_json()["purchaseOrder"]
+        url = f"/api/purchase-orders/{app['orderId']}"
+        self.set_role(*buyer)
+        priced = {**item, "orderItemId": app["items"][0]["orderItemId"], "supplierId": 1,
+                  "actualPurchaseQty": 950, "taxIncludedPrice": 11.3, "taxRate": 13}
+        approved = self.client.post(url + "/audit", json={
+            "version": app["version"], "invoiceRequired": True, "items": [priced],
+            "otherFees": 15, "paymentAmount": 10000, "purchaser": "Buyer",
+        })
+        self.assertEqual(approved.status_code, 200, approved.get_json())
+        reversed_order = self.client.delete(url + "/audit", json={
+            "version": approved.get_json()["purchaseOrder"]["version"],
+        })
+        self.assertEqual(reversed_order.status_code, 200, reversed_order.get_json())
+        returned = self.client.post(url + "/reject", json={
+            "version": reversed_order.get_json()["purchaseOrder"]["version"], "reason": "correct quantity",
+        })
+        self.assertEqual(returned.status_code, 200, returned.get_json())
+
+        self.set_role(warehouse)
+        rejected = self.client.get(url).get_json()
+        self.assertTrue(rejected["invoiceRequired"])
+        # Older clients also send the now-hidden buyer fields with the edited row.
+        edited = {**rejected["items"][0], "orderedQty": 800}
+        update_url = f"{applications}/{app['orderId']}"
+        payload = {**data, "version": rejected["version"], "items": [edited], "invoiceRequired": True,
+                   "currentPayment": 100, "paymentMethod": "bank_transfer", "paymentAccountId": 999}
+        saved = self.client.put(update_url, json=payload)
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        pending = saved.get_json()["purchaseOrder"]
+        self.assertEqual((pending["orderId"], pending["orderNo"], pending["status"]),
+                         (app["orderId"], app["orderNo"], "pending"))
+        self.assertEqual(pending["reviewHistory"][0]["reason"], "correct quantity")
+        self.assertEqual(pending["totalQuantity"], 800)
+        for key in ("invoiceRequired", "supplierId", "purchaser", "paymentAmount", "otherFees",
+                    "currentPayment", "paymentMethod", "paymentAccountId", "totalAmount"):
+            self.assertEqual(pending[key], app[key], key)
+        line, = pending["items"]
+        self.assertEqual((line["orderedQty"], line["effectivePurchaseQty"]), (800, 800))
+        for key in ("actualPurchaseQty", "supplierId", "unitPrice", "taxIncludedPrice", "taxRate", "amount"):
+            self.assertEqual(line[key], app["items"][0][key], key)
+        self.assertEqual(self.client.put(update_url, json=payload).status_code, 409)
+
+        self.set_role(*buyer)
+        audit = {"version": pending["version"], "invoiceRequired": True, "items": [{
+            **item, "orderedQty": 800, "actualPurchaseQty": 800, "supplierId": 1,
+            "orderItemId": line["orderItemId"], "taxRate": 13,
+        }]}
+        missing_price = self.client.post(url + "/audit", json=audit)
+        self.assertEqual(missing_price.status_code, 400, missing_price.get_json())
+        self.assertIn("含税单价", missing_price.get_json()["message"])
+        audit["items"][0]["taxIncludedPrice"] = 5.65
+        result = self.client.post(url + "/audit", json=audit)
+        self.assertEqual(result.status_code, 200, result.get_json())
+        self.assertEqual(result.get_json()["purchaseOrder"]["status"], "approved")
+        self.assertEqual(result.get_json()["purchaseOrder"]["items"][0]["taxIncludedAmount"], 4520)
+        self.assert_stock_and_payable(0, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

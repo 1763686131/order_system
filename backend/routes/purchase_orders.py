@@ -326,7 +326,7 @@ def _purchase_finance_values(conn, data, existing, total_amount, store_id):
     }
 
 
-def _order_values(conn, data, existing=None, audit=False, allow_request_edit=False):
+def _order_values(conn, data, existing=None, audit=False):
     existing = existing or {}
     order_date = business_date(data.get("orderDate", data.get("order_date", existing.get("order_date"))))
     supplier_value = data.get("supplierId", data.get("supplier_id", existing.get("supplier_id")))
@@ -344,13 +344,7 @@ def _order_values(conn, data, existing=None, audit=False, allow_request_edit=Fal
     check_scope(store_id)
     items = _normalize_items(
         conn, data.get("items"), existing.get("_items"), store_id,
-        preserve_request=bool(existing) and (
-            audit or (
-                not allow_request_edit
-                and existing.get("source_type") == "inbound-application"
-                and existing.get("status") != "draft"
-            )
-        ),
+        preserve_request=audit,
         tax_enabled=bool(data.get("invoiceRequired", existing.get("invoice_required", False))),
     )
     # Keep existing callers that submit one master supplier compatible.
@@ -1094,27 +1088,33 @@ def create_purchase_order():
     return _create_purchase_order(data, "purchase-order")
 
 
-@purchase_orders_bp.route("/purchase-inbound-applications", methods=["POST"])
-@require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"])
-def create_purchase_application():
-    data = request.get_json(silent=True) or {}
-    # Warehouse applications cannot submit purchasing or payment information.
+def _warehouse_application(data, *, default_status):
+    """New and revised warehouse requests contain only the applicant's fields."""
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        raise ValueError("采购申请明细必须是数组")
     application = {
         key: data.get(key) for key in (
             "orderDate", "expectedDate", "storeId", "creator", "remark",
         )
     }
-    raw_items = data.get("items")
-    if not isinstance(raw_items, list):
-        return jsonify({"success": False, "message": "采购申请明细必须是数组"}), 400
     application["items"] = [
         {key: item.get(key) for key in (
             "productType", "productId", "productCode", "productName", "warehouseId",
             "categoryId", "categoryName", "specification", "unit", "orderedQty", "remark",
         )}
-        for item in raw_items if isinstance(item, dict)
+        for item in data["items"] if isinstance(item, dict)
     ]
-    application["status"] = data.get("status", "pending")
+    application["status"] = data.get("status", default_status)
+    return application
+
+
+@purchase_orders_bp.route("/purchase-inbound-applications", methods=["POST"])
+@require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"])
+def create_purchase_application():
+    try:
+        application = _warehouse_application(request.get_json(silent=True), default_status="pending")
+    except ValueError as exc:
+        return jsonify({"success": False, "message": str(exc)}), 400
     return _create_purchase_order(application, "inbound-application")
 
 
@@ -1122,22 +1122,8 @@ def create_purchase_application():
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"])
 def update_purchase_application(order_id):
     data = request.get_json(silent=True) or {}
-    application = {
-        key: data.get(key) for key in (
-            "orderDate", "expectedDate", "storeId", "creator", "remark", "status", "version",
-        )
-    }
-    raw_items = data.get("items")
-    if not isinstance(raw_items, list):
-        return jsonify({"success": False, "message": "采购申请明细必须是数组"}), 400
-    application["items"] = [
-        {key: item.get(key) for key in (
-            "id", "orderItemId", "productType", "productId", "productCode", "productName",
-            "warehouseId", "categoryId", "categoryName", "specification", "unit", "orderedQty", "remark",
-        )}
-        for item in raw_items if isinstance(item, dict)
-    ]
     try:
+        application = _warehouse_application(data, default_status="draft")
         with _write_lock:
             with get_db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -1148,17 +1134,19 @@ def update_purchase_application(order_id):
                     return jsonify({"success": False, "message": "采购申请已审核，不能编辑"}), 409
                 check_scope(row["store_id"])
                 check_version(data, row)
-                if conn.execute(
+                if any(item["received_qty"] for item in existing["_items"]) or conn.execute(
                     "SELECT 1 FROM stock_inbounds WHERE purchase_order_id = ? LIMIT 1",
                     (order_id,),
                 ).fetchone():
                     raise FinanceError("采购申请已被入库，不能修改", 409)
-                values = _order_values(conn, application, existing, allow_request_edit=True)
+                # A reversed audit can leave invoice, price and actual quantity on the
+                # order. Rebuild from the request alone, keeping its identity and history.
+                values = _order_values(conn, application)
                 complete_audit_notifications(conn, "purchase_application_correction", order_id)
                 now = _now()
                 conn.execute(
                     """
-                    UPDATE purchase_orders SET order_no = ?, order_date = ?, expected_date = ?, store_id = ?,
+                    UPDATE purchase_orders SET order_date = ?, expected_date = ?, store_id = ?,
                         supplier_id = ?, remark = ?, purchaser = ?, creator = ?, payment_amount = ?,
                         other_fees = ?, settlement_account = ?, current_payment = ?, invoice_required = ?,
                         payment_method = ?, payment_account_id = ?, status = ?,
@@ -1166,7 +1154,7 @@ def update_purchase_application(order_id):
                     WHERE id = ?
                     """,
                     (
-                        values["order_no"] or row["order_no"], values["order_date"], values["expected_date"],
+                        values["order_date"], values["expected_date"],
                         values["store_id"], values["supplier_id"], values["remark"], values["purchaser"],
                         values["creator"], values["payment_amount"], values["other_fees"],
                         values["settlement_account"], values["current_payment"], values["invoice_required"],

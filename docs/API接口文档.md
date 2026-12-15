@@ -3179,7 +3179,9 @@ volumes:
 仓库端申请使用 `POST /api/purchase-inbound-applications` 和
 `PUT /api/purchase-inbound-applications/{id}`，权限为 `admin.route.purchase.inbound`。
 修改接口允许尚未被入库的 `draft`、`pending`、`rejected` 申请调整物料和申请数量，
-并校验 `version`；供应商、单价、付款等采购字段不接受仓库端提交。
+并校验 `version`。新建和修改共用申请字段，忽略仓库端提交的采购和付款字段。
+修改时保留原单号及退回记录，按新申请重新计算数量。反审核后残留的实际采购数量、
+供应商、价格、发票和付款设置会在保存时重置，仓库无需填写含税单价。
 采购端可审核或退回已提交的仓库申请，物料和申请数量由仓库通过申请接口修改。
 
 `status` 只能传 `draft`、`pending`、`approved`、`partial`、`completed`、

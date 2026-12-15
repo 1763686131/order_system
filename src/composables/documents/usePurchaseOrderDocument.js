@@ -2,7 +2,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
-import { DOCUMENT_TYPES, inboundAmounts, localDate, purchaseOrderPayload, validatePurchaseOrder } from './documentModels'
+import {
+  DOCUMENT_TYPES, inboundAmounts, localDate, purchaseApplicationPayload, purchaseOrderPayload,
+  validatePurchaseApplication, validatePurchaseOrder
+} from './documentModels'
 import { useDocumentValidation } from './useDocumentValidation'
 import { operationKey } from '@/utils/supplierFinance'
 import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
@@ -69,7 +72,7 @@ export function usePurchaseOrderDocument(props) {
     return {
       orderNo: '', storeId: '', orderDate, expectedDate: dateAfter(orderDate),
       expectedDateAuto: true, purchaser: '', creator: '', paymentAmount: 0, paymentAmountTouched: false, otherFees: 0,
-      settlementAccount: '', invoiceRequired: true, paymentMethod: '', paymentAccountId: '',
+      settlementAccount: '', invoiceRequired: !applicationMode.value, paymentMethod: '', paymentAccountId: '',
       currentPayment: 0, remark: '', status: 'draft',
       sourceType: warehouseInboundMode.value ? 'warehouse-inbound' : applicationMode.value ? 'inbound-application' : 'purchase-order',
       settlementType: 'pending_supplier', settlementRemark: '',
@@ -559,7 +562,7 @@ export function usePurchaseOrderDocument(props) {
     const firstProcurement = props.action === 'audit' && data.status === 'pending' &&
       ['inbound-application', 'warehouse-inbound'].includes(data.sourceType) &&
       (data.items || []).every(item => item.unitPrice === '' || item.unitPrice == null)
-    const invoiceRequired = firstProcurement || Boolean(data.invoiceRequired ?? true)
+    const invoiceRequired = !applicationMode.value && (firstProcurement || Boolean(data.invoiceRequired ?? true))
     form.value = {
       orderNo: data.orderNo || '', version: data.version, orderDate, expectedDate: data.expectedDate || dateAfter(orderDate),
       expectedDateAuto: !data.expectedDate || data.expectedDate === dateAfter(orderDate),
@@ -615,7 +618,7 @@ export function usePurchaseOrderDocument(props) {
     form.value.otherFees ??= 0
     form.value.settlementAccount ??= ''
     form.value.currentPayment ??= 0
-    form.value.invoiceRequired ??= true
+    form.value.invoiceRequired = !applicationMode.value && (form.value.invoiceRequired ?? true)
     form.value.items = form.value.items.map(item => ({
       productType: '', categoryId: '', categoryName: '', warehouseId: '', warehouseName: '', ...item,
       precisePrice: item.precisePrice ?? '',
@@ -628,6 +631,7 @@ export function usePurchaseOrderDocument(props) {
   }
   const validateForm = () => {
     validation.dismissValidationHint()
+    if (applicationMode.value) return !validatePurchaseApplication(form.value, validation.showValidationHint)
     if (warehouseInboundMode.value && form.value.settlementType === 'none' && Number(form.value.currentPayment) > 0) {
       validation.showValidationHint('currentPayment', '无需结算的单据不能填写已付金额。')
       return false
@@ -650,8 +654,11 @@ export function usePurchaseOrderDocument(props) {
     let savedSuccessfully = false
     try {
       const id = savedDocumentId.value
-      const receivedInboundPayload = {
-        ...purchaseOrderPayload(form.value, isAudit ? 'pending' : status),
+      const payload = applicationMode.value
+        ? purchaseApplicationPayload(form.value, status)
+        : purchaseOrderPayload(form.value, isAudit ? 'pending' : status)
+      const data = warehouseInboundMode.value ? {
+        ...payload,
         version: form.value.version,
         idempotencyKey: operationKey(),
         settlementType: form.value.settlementType,
@@ -673,7 +680,7 @@ export function usePurchaseOrderDocument(props) {
             ? Number(item.taxIncludedPrice) : null,
           taxRate: form.value.invoiceRequired ? Number(item.taxRate) || 0 : 0
         }))
-      }
+      } : payload
       const response = await request({
         url: isAudit
           ? warehouseInboundMode.value
@@ -683,9 +690,7 @@ export function usePurchaseOrderDocument(props) {
             ? id ? `/purchase-inbound-applications/${id}` : '/purchase-inbound-applications'
             : id ? `/purchase-orders/${id}` : '/purchase-orders',
         method: isAudit ? 'POST' : id ? 'PUT' : 'POST',
-        data: warehouseInboundMode.value
-          ? receivedInboundPayload
-          : purchaseOrderPayload(form.value, isAudit ? 'pending' : status)
+        data
       })
       if (!response?.success) throw new Error(response?.message || '保存失败')
       savedSuccessfully = true
@@ -733,7 +738,7 @@ export function usePurchaseOrderDocument(props) {
       index: index + 1,
       name: item.goodsName,
       spec: item.specification,
-      quantity: Number(item.actualQuantity !== '' && item.actualQuantity != null
+      quantity: Number(!applicationMode.value && item.actualQuantity !== '' && item.actualQuantity != null
         ? item.actualQuantity : item.quantity) || 0,
       unitPrice: item.price
     }))

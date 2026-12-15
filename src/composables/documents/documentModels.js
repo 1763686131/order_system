@@ -89,17 +89,48 @@ export function validatePurchase(form, onInvalid = () => {}) {
   return ''
 }
 
-export function purchaseOrderPayload(form, status = 'pending') {
-  const hasValue = value => value !== '' && value != null
+function applicationHeader(form, status) {
   return {
-    orderNo: form.orderNo,
-    ...(form.version ? { version: form.version } : {}),
+    ...(form.version != null ? { version: form.version } : {}),
     orderDate: form.orderDate,
     expectedDate: form.expectedDate,
     storeId: Number(form.storeId),
+    creator: form.creator || '',
+    remark: form.remark,
+    status
+  }
+}
+
+function applicationLine(item) {
+  return {
+    productType: item.productType || 'raw-material',
+    productId: Number(item.productId),
+    productCode: item.productCode,
+    productName: item.goodsName,
+    categoryId: item.categoryId ? Number(item.categoryId) : null,
+    categoryName: item.categoryName || '',
+    warehouseId: item.warehouseId ? Number(item.warehouseId) : null,
+    specification: item.specification,
+    unit: item.unit,
+    orderedQty: Number(item.quantity),
+    remark: item.remark
+  }
+}
+
+export function purchaseApplicationPayload(form, status = 'pending') {
+  return {
+    ...applicationHeader(form, status),
+    items: form.items.filter(item => item.productId).map(applicationLine)
+  }
+}
+
+export function purchaseOrderPayload(form, status = 'pending') {
+  const hasValue = value => value !== '' && value != null
+  return {
+    ...applicationHeader(form, status),
+    orderNo: form.orderNo,
     supplierId: null,
     purchaser: form.purchaser || '',
-    creator: form.creator || '',
     paymentAmount: hasValue(form.paymentAmount) ? Number(form.paymentAmount) : null,
     otherFees: hasValue(form.otherFees) ? Number(form.otherFees) : 0,
     settlementAccount: form.settlementAccount || '',
@@ -107,37 +138,37 @@ export function purchaseOrderPayload(form, status = 'pending') {
     paymentMethod: form.paymentMethod || '',
     paymentAccountId: form.paymentAccountId ? Number(form.paymentAccountId) : null,
     currentPayment: hasValue(form.currentPayment) ? Number(form.currentPayment) : 0,
-    remark: form.remark,
-    status,
     items: form.items.filter(item => item.productId).map(item => ({
+      ...applicationLine(item),
       orderItemId: item.orderItemId,
-      productType: item.productType || 'raw-material',
-      productId: Number(item.productId),
-      productCode: item.productCode,
-      productName: item.goodsName,
-      categoryId: item.categoryId ? Number(item.categoryId) : null,
-      categoryName: item.categoryName || '',
-      warehouseId: item.warehouseId ? Number(item.warehouseId) : null,
-      specification: item.specification,
-      unit: item.unit,
-      orderedQty: Number(item.quantity),
       actualPurchaseQty: hasValue(item.actualQuantity) ? Number(item.actualQuantity) : null,
       supplierId: item.supplierId ? Number(item.supplierId) : null,
       unitPrice: hasValue(item.precisePrice) ? Number(item.precisePrice) : hasValue(item.price) ? Number(item.price) : null,
       taxIncludedPrice: form.invoiceRequired && item.priceBasis === 'included' && hasValue(item.taxIncludedPrice)
         ? Number(item.taxIncludedPrice) : null,
       taxRate: form.invoiceRequired ? Number(item.taxRate) || 0 : 0,
-      amount: hasValue(item.amount) ? Number(item.amount) : null,
-      remark: item.remark
+      amount: hasValue(item.amount) ? Number(item.amount) : null
     }))
   }
 }
 
-export function validatePurchaseOrder(form, audit = false, onInvalid = () => {}) {
+export function validatePurchaseApplication(form, onInvalid = () => {}) {
   const invalid = (key, message) => { onInvalid(key, message); return message }
-  const hasValue = value => value !== '' && value != null
   if (!form.storeId) return invalid('storeId', '请选择申请门店。')
   if (!form.orderDate) return invalid('documentDate', '请填写申请日期。')
+  if (!form.items.some(item => item.productId)) return invalid('item-product-0', '请至少选择一条商品。')
+  for (const [index, item] of form.items.entries()) {
+    if (!item.productId) continue
+    if (!Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0) return invalid(`item-quantity-${index}`, '申请数量必须大于 0。')
+  }
+  return ''
+}
+
+export function validatePurchaseOrder(form, audit = false, onInvalid = () => {}) {
+  const applicationError = validatePurchaseApplication(form, onInvalid)
+  if (applicationError) return applicationError
+  const invalid = (key, message) => { onInvalid(key, message); return message }
+  const hasValue = value => value !== '' && value != null
   if (hasValue(form.paymentAmount) && (!Number.isFinite(Number(form.paymentAmount)) || Number(form.paymentAmount) < 0)) {
     return invalid('paymentAmount', '折后金额必须为非负数。')
   }
@@ -154,10 +185,8 @@ export function validatePurchaseOrder(form, audit = false, onInvalid = () => {})
   if (Number(form.currentPayment || 0) > 0 && form.paymentMethod === 'other' && !String(form.settlementAccount || '').trim()) {
     return invalid('settlementAccount', '请填写其它付款方式说明。')
   }
-  if (!form.items.some(item => item.productId)) return invalid('item-product-0', '请至少选择一条商品。')
   for (const [index, item] of form.items.entries()) {
     if (!item.productId) continue
-    if (!Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0) return invalid(`item-quantity-${index}`, '申请数量必须大于 0。')
     if (audit && !hasValue(item.actualQuantity)) return invalid(`item-actual-quantity-${index}`, '审核前请为每项物料补充实际采购数量。')
     if (hasValue(item.actualQuantity) && (!Number.isFinite(Number(item.actualQuantity)) || Number(item.actualQuantity) <= 0)) {
       return invalid(`item-actual-quantity-${index}`, '实际采购数量必须大于 0。')
