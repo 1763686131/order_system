@@ -48,17 +48,17 @@
 
 采购申请路由为 `/admin/purchase/orders/create`、`/admin/purchase/orders/edit/:id`、`/admin/purchase/orders/audit/:id` 和 `/admin/purchase/orders/:id`，对应本节的 `/api/purchase-orders` 接口。审核通过后，前端通过 `/api/purchase-orders/{id}/available-inbound` 读取可入库明细，再使用带 `purchaseOrderId`、`purchaseOrderItemId` 的入库请求创建采购入库单。
 
-采购订单审核页对采购申请单和直接入库单统一使用采购申请明细列及完整底部财务区域，默认补足 8 行，空白行不提交。直接入库单通过 `sourceType=warehouse-inbound` 读取 `GET /api/purchase-orders/inbound/{id}`，提交 `POST /api/purchase-orders/inbound/{id}/audit`；补齐采购及财务信息，原入库物料、仓库、实收数量及批次不变。两类单据均展示采购人、申请备注、折后金额、其它费用、已付金额、需要发票、付款方式、本单应付和未付应付；直接入库单仅在申请备注右侧增加结算归属，结算备注放在第二排。
+采购订单审核页统一处理普通采购订单、采购申请和独立入库待审核单。独立入库通过 `sourceType=warehouse-inbound` 读取 `GET /api/purchase-orders/inbound/{id}`，提交 `POST /api/purchase-orders/inbound/{id}/audit`。采购人员补齐供应商、价格和结算归属后审核，审核成功才写入库存并生成正式采购订单。退回时填写原因，仓库可按原单号修正独立单或采购申请后重提。
 
-直接入库采购审核请求同时支持 `purchaser`、`remark`、`paymentAmount`、`otherFees`、`currentPayment`、`invoiceRequired`、`paymentMethod`、`paymentAccountId`、`settlementAccount`，财务字段校验与普通采购申请一致。字段存入采购财务快照并在读取及审核响应中回显，原仓库备注不覆盖。`paymentAmount` 缺省为明细含税合计，`paymentAmount + otherFees` 按明细金额分摊供应商应付（分币余数按比例分配）；`currentPayment` 自动核销本单应付，超额部分展示预付款。对公付款在审核事务内以 `purchase_inbound_payment` 为来源扣减门店账户，余额不足返回 `409` 并回滚全部修改；幂等重试不会重复扣款或入库。`settlementType: none` 不生成应付，也不允许填写正数已付金额。
+独立入库的采购审核请求支持 `purchaser`、`remark`、`paymentAmount`、`otherFees`、`currentPayment`、`invoiceRequired`、`paymentMethod`、`paymentAccountId`、`settlementAccount`。新单由仓库登记实收，审核前不产生库存、应付或银行流水。审核时 `settlementType: none` 只写库存，`pending_supplier` 按实收数量、供应商、单价和税额生成应付。公对公付款在审核事务内以 `purchase_order_payment` 为来源记账。付款余额不足整笔回滚，重复提交不重复入库。
 
-采购入库申请列表每行提供打印入口，无入库批次的记录使用 `/admin/purchase/inbound/application/:id?print=1`，通过 `GET /api/purchase-orders/{id}` 读取申请单并以仓库申请模式只读打印，复用 `purchase` 模板；有入库批次时继续打印实际入库单。打印不保存、审核或新增入库数据。“入库”和“补充入库”在行内三点菜单中显示，原有状态条件不变。
+采购入库申请列表每行提供打印入口，无入库批次的记录使用 `/admin/purchase/inbound/application/:id?print=1`，通过 `GET /api/purchase-orders/{id}` 读取申请单并以仓库申请模式只读打印，复用 `purchase` 模板；有入库批次时继续打印实际入库单。打印不保存、审核或新增入库数据。仓库可在实收入库列表点「登记收货」或「补充收货」，按次打印使用该批的 `/admin/purchase/inbound/:id?print=1`。
 
-采购进货路由为 `/admin/purchase/inbound/create`、`/admin/purchase/inbound/edit/:id`、`/admin/purchase/inbound/:id`。采购入库列表的“新增入库单”直接创建独立入库，不要求关联采购申请；独立其他入库由仓库先录入实收数量，供应商和采购单价在入库后的采购审核中补齐，也可继续通过采购订单关联入库。表单显示“单据来源”，采购订单关联单据保存为 `purchase-order` 并显示“采购订单”，独立采购入库保存为 `other` 并显示“其他入库”。独立入库可通过 `?productType=raw-material` 或 `?productType=finished-product` 指定商品类型；关联采购申请入库时，一张入库单载入所有仍有剩余数量的明细，明细可同时包含原材料和成品，并按每行 `productType` 校验和过账。查看路由带 `?print=1` 时，数据加载成功后打开打印模板选择器。采购入库列表读取 `GET /api/stock-inbounds?businessType=purchase`，按单据来源展示采购订单入库与其他入库，不混入生产完工入库。`StockRecordList.vue` 不传业务类型筛选，保留全部入库记录，并按单据来源、商品类型和采购申请关联显示正确的业务名称。采购申请和采购入库是两类独立单据，不能互相替代接口。
+采购进货路由为 `/admin/purchase/inbound/create`、`/admin/purchase/inbound/edit/:id`、`/admin/purchase/inbound/:id`。采购入库列表的“新增独立入库”直接创建独立入库，不要求关联采购申请；独立其他入库由仓库先录入实收数量，供应商和采购单价在采购审核时补齐，也可继续通过采购订单关联入库。表单显示“单据来源”，采购订单关联单据保存为 `purchase-order` 并显示“采购订单”，独立采购入库保存为 `other` 并显示“其他入库”。独立入库可通过 `?productType=raw-material` 或 `?productType=finished-product` 指定商品类型；关联采购申请入库时，一张入库单载入所有仍有剩余数量的明细，明细可同时包含原材料和成品，并按每行 `productType` 校验和过账。查看路由带 `?print=1` 时，数据加载成功后打开打印模板选择器。采购入库列表读取 `GET /api/stock-inbounds?businessType=purchase`，按单据来源展示采购订单入库与其他入库，不混入生产完工入库。`StockRecordList.vue` 不传业务类型筛选，保留全部入库记录，并按单据来源、商品类型和采购申请关联显示正确的业务名称。采购申请和采购入库是两类独立单据，不能互相替代接口。
 
-`documentModels.js` 的 `purchasePayload()` 根据表单 `type` 提交单据默认类型、`documentSource` 和每条明细的 `productType`。独立进货单提交 `status: draft`、`postOnSave: true` 和幂等键，后端原子保存并审核为 `reviewed`，只先入库实收数量，默认 `settlementType: pending_supplier`，不生成应付；仓库表单不显示结算归属、结算备注、单价和金额，`supplierId/unitPrice` 留空。采购人员在 `/admin/purchase/inbound-settlement` 的“采购审核”补齐采购信息。关联采购订单入库在保存时直接过账并更新采购明细实收数量，不再进入库存记录页二次审核。独立入库仍要求明细类型与表头一致；界面的 `quantity`、`goodsName` 分别转换为 `receivedQty`、`name`。原材料商品与库存来源分别为 `/api/raw-material-products`、`/api/stock-balances?type=raw-material`；成品对应 `/api/products`、`/api/stock-balances?type=finished-product`。保存入库成功后表单只读并清除会话草稿，幂等重试不重复创建单据或增加库存。
+`documentModels.js` 的 `purchasePayload()` 根据表单 `type` 提交单据默认类型、`documentSource` 和每条明细的 `productType`。独立进货单以 `draft` 提交，由仓库登记实收量和批号，进入采购订单待审列表。采购审核通过时关联正式采购订单并入库。关联采购订单入库在保存时直接过账并更新采购明细实收数量，不再进入库存记录页二次审核。独立入库仍要求明细类型与表头一致；界面的 `quantity`、`goodsName` 分别转换为 `receivedQty`、`name`。原材料商品与库存来源分别为 `/api/raw-material-products`、`/api/stock-balances?type=raw-material`；成品对应 `/api/products`、`/api/stock-balances?type=finished-product`。保存入库成功后表单只读并清除会话草稿，幂等重试不重复创建单据或增加库存。
 
-采购订单审核只形成采购承诺，不直接产生供应商应付。采购申请的 `paymentAmount` 为折后金额，`currentPayment` 为已付金额；选择 `bank_transfer` 时，保存申请即校验并扣减所选对公账户，余额不足整笔事务回滚。关联采购入库保存过账后，按实际数量、明细供应商、单价和税额确认应付，并自动核销订单已付金额，不再次扣款；独立 `none` 入库只写库存，独立 `pending_supplier` 入库先写库存，再由采购审核补齐供应商、单价及结算信息并确认应付。入库草稿不产生应付。完整契约见采购订单接口及文末各阶段接口。
+普通采购订单审核不产生供应商应付，审核通过时确认公对公实付。关联入库保存过账后，按实际数量、明细供应商、单价和税额确认应付，自动核销已付金额。独立入库须先由采购审核，选择 `none` 只增加库存，选择 `pending_supplier` 则需填写供应商和单价，审核时同时确认应付。
 
 ### 财务共用页面调用约定
 
@@ -3129,11 +3129,12 @@ volumes:
 入库单状态由保存草稿、审核和红冲等动作决定：
 
 - `draft`：待审核草稿，只保存单据头与明细，不改变库存
+- `rejected` 表示独立入库已退回，等待仓库修改后重提
 - `reviewed`：已审核，写入库存余额与库存流水
 - `posted`：历史兼容状态，按已审核处理
 - `cancelled`：已红冲/作废，未审核单据可红冲，已红冲单据可重新启用
 
-新建和修改接口仍拒绝直接传入 `reviewed` 或 `posted`。独立进货表单提交 `draft` 加 `postOnSave: true`，后端在同一事务中保存并执行入库审核，返回 `reviewed`；此操作需要原入库审核权限 `admin.inventory.stock_inbound.audit`，任何校验失败均回滚单据及库存。关联已审核采购订单的入库在保存时自动过账，并在同一事务内更新库存、入库流水、采购明细实收数量及应付；无需再调用库存记录页的审核/反审核接口。其他普通草稿仍通过 `POST /api/stock-inbounds/{id}/audit` 审核。
+新建和修改接口仍拒绝直接传入 `reviewed` 或 `posted`。独立进货提交后等待采购审核，旧客户端传 `postOnSave: true` 也不会自动过账。关联已审核采购订单的入库在保存时自动过账，并在同一事务内更新库存、入库流水、采购明细实收数量及应付；无需再调用库存记录页的审核/反审核接口。其他普通草稿仍通过 `POST /api/stock-inbounds/{id}/audit` 审核。
 
 ### 11.0 采购订单申请、审核与关联入库
 
@@ -3164,18 +3165,22 @@ volumes:
 | --- | --- | --- | --- |
 | `GET` | `/api/purchase-orders?status=<status>` | 查询采购订单列表，可按状态筛选 | 登录会话 |
 | `GET` | `/api/purchase-orders/{id}` | 查询采购订单详情和明细 | 登录会话 |
-| `GET` | `/api/purchase-orders/{id}/available-inbound` | 查询可关联入库的已审核订单 | 登录会话 |
+| `GET` | `/api/purchase-orders/{id}/available-inbound` | 查询可关联入库的已审核订单 | `admin.route.purchase.inbound` |
 | `POST` | `/api/purchase-orders` | 新建采购申请 | `admin.purchase.order.create` |
-| `PUT` | `/api/purchase-orders/{id}` | 修改 `draft`/`pending` 订单 | `admin.purchase.order.edit` |
+| `PUT` | `/api/purchase-orders/{id}` | 修改 `draft`、`pending` 或 `rejected` 的普通订单 | `admin.purchase.order.edit` |
 | `DELETE` | `/api/purchase-orders/{id}` | 删除未审核订单 | `admin.purchase.order.delete` |
 | `POST` | `/api/purchase-orders/{id}/audit` | 审核待审核订单 | `admin.purchase.order.audit` |
+| `POST` | `/api/purchase-orders/inbound/{id}/audit` | 采购审核独立入库并转正式订单，使用入库 ID | 采购订单与采购审核 |
+| `POST` | `/api/purchase-orders/{id}/reject` | 退回待审核采购订单或采购申请 | 采购订单与采购审核 |
+| `POST` | `/api/purchase-orders/inbound/{id}/reject` | 退回尚未入库的独立单，使用入库 ID | 采购订单与采购审核 |
+| `POST` | `/api/purchase-orders/{id}/short-close` | 仓库申请、采购处理短收结案 | 按操作分别检查采购执行或采购订单与采购审核 |
 | `DELETE` | `/api/purchase-orders/{id}/audit` | 反审核尚未入库的已审核订单 | `admin.purchase.order.reverse_audit` |
 
 仓库端申请使用 `POST /api/purchase-inbound-applications` 和
 `PUT /api/purchase-inbound-applications/{id}`，权限为 `admin.route.purchase.inbound`。
-修改接口允许尚未被入库的 `draft`、`pending` 申请调整物料和申请数量，
+修改接口允许尚未被入库的 `draft`、`pending`、`rejected` 申请调整物料和申请数量，
 并校验 `version`；供应商、单价、付款等采购字段不接受仓库端提交。
-采购端修改或审核已提交的仓库申请时，仍不得改写原申请物料和申请数量。
+采购端可审核或退回已提交的仓库申请，物料和申请数量由仓库通过申请接口修改。
 
 `status` 只能传 `draft`、`pending`、`approved`、`partial`、`completed`、
 `cancelled` 或 `rejected`。新建和编辑接口只允许保存 `draft` 或 `pending`；
@@ -3239,7 +3244,7 @@ volumes:
 | `paymentAmount` | number/null | 否 | 折后金额；省略时使用明细金额合计，前端默认随合计填充 |
 | `otherFees` | number | 否 | 其它费用，默认 `0`，不能为负数 |
 | `settlementAccount` | string | 条件 | 其它付款方式的说明；对公账户名称由后端写入快照 |
-| `currentPayment` | number | 否 | 已付金额，默认 `0`；允许超过折后金额与其它费用合计，超出部分计为预付款 |
+| `currentPayment` | number | 否 | 录入的实付金额，审核通过时确认，默认 `0`；允许超过折后金额与其它费用合计，超出部分计为预付款 |
 | `invoiceRequired` | boolean | 否 | 需要发票，默认 `false`；关联入库应付继承此标记 |
 | `paymentMethod` | string | 条件 | 已付金额大于零时必填：`cash`、`wechat`、`acceptance`、`bank_transfer`、`other` |
 | `paymentAccountId` | integer/null | 条件 | 公对公付款时选择本门店银行账户 ID |
@@ -3286,7 +3291,7 @@ supplierPayable = 所选明细供应商在 supplier_account_transactions 中的�
 
 采购订单新增、编辑、补齐审核和详情的“需要发票”统一位于顶部第一排；前端新增及首次补齐未定价的仓库单据默认勾选，已保存的开票选择和税点保留。勾选后在采购单价右侧依次展示含税单价、税点及含税金额，含税单价及自动计算的含税金额必填。从含税价录入时，客户端提交未舍入的未税 `unitPrice`、原始 `taxIncludedPrice` 和 `taxRate`；服务端以原始含税单价为准重新计算：含税金额为有效数量乘含税单价，未税金额由完整精度反算，税额为两者差额，均按分四舍五入。计价来源存入明细的 `tax_included_price`，响应 `priceBasis: included`，编辑、审核、直接入库补价和关联入库均保留该口径。未税价录入时提交 `taxIncludedPrice: null`，响应 `priceBasis: exclusive`，仍按未税单价计算税额。服务端不信任客户端行金额。仓库申请和直接入库无需结算流程不要求采购金额。底部仍保留完整财务字段，直接入库单的结算归属仍位于申请备注右侧。
 
-保存采购申请不新增供应商应付。已付金额允许大于估算金额，超出部分作为预付款展示；公对公已付金额生成 `purchase_order_payment` 银行流水，账户余额不足仍返回 `409` 并回滚整个事务。编辑冲销原扣款后重记，删除未审核申请退回原扣款；现金、微信、承兑、其它只记录付款信息，不改变银行账户。关联入库保存过账后，按有效入库应付来源顺序自动核销订单已付金额；反审核释放这部分核销，不退回或重复扣减银行余额。后续供应商付款仍使用第二阶段付款接口。
+保存或修改草稿、提交审核仅记录付款信息。`pendingPayment` 表示有待确认付款，`paidAmount` 为已确认金额，允许预付。采购审核时公对公付款生成 `purchase_order_payment` 银行流水，余额不足返回 `409` 并回滚审核。旧单已有同门店、同账户、同金额的有效流水时直接沿用，变更后审核则冲销原流水再记账。现金、微信、承兑、其它不改变银行账户。关联入库按实际应付自动核销，后续供应商付款仍使用付款接口。
 
 对公账户选项使用 `GET /api/bank-accounts/options?storeId={id}`，按登录账号的门店范围过滤。默认响应不含余额；点击眼睛图标时附加 `includeBalance=1` 获取各账户的最新 `balance`。
 
@@ -3337,10 +3342,10 @@ supplierPayable = 所选明细供应商在 supplier_account_transactions 中的�
   如果需要在审核时修改表头或明细，应提交包含 `items` 的完整请求，以补齐供应商、单价、仓库或付款信息。
 - 审核会重新校验每行采购数量、启用供应商和采购单价，成功后状态变为 `approved`，并记录审核人和审核时间。
 - `DELETE /api/purchase-orders/{id}/audit` 只允许反审核 `approved` 订单；已有入库单（含草稿）或入库数量时返回 HTTP `409`。
-- `GET /api/purchase-orders/{id}/available-inbound` 只允许 `approved` 或 `partial` 订单。
-  响应额外返回 `inboundDocumentNo`（首批入库单号，无批次时为空）。入库明细应把采购明细 ID 写入 `purchaseOrderItemId`，并把采购订单 ID 写入 `purchaseOrderId`。
-- 关联入库允许实收数量超过采购数量；审核成功后按实际数量累计，订单自动变为 `partial` 或 `completed`。`remainingQty` 最低为 `0`，反审核按实际累计数量恢复状态。
-- 采购入库列表按采购订单合并显示，不按原材料/成品或剩余数量拆行。未完成且没有待审核批次时，原行显示“补充入库”；补充表单只显示未完成的采购明细，数量默认使用剩余数量。
+- `GET /api/purchase-orders/{id}/available-inbound` 只允许没有待审短收申请的 `approved` 或 `partial` 订单。响应含订单 `version` 与首批单号 `inboundDocumentNo`。提交关联入库应传 `purchaseOrderId`、`purchaseOrderVersion`，明细传 `purchaseOrderItemId`。
+- 服务端按同一采购明细汇总本次数量，再用最新待收量校验。超收须提供最新订单版本、`confirmOverReceipt: true` 和 1 至 300 字的 `overReceiptReason`，缺少确认或版本过期返回 `409`。入库后按实收累计，`remainingQty` 最低为 0。
+- 退回接口接收 `version`、`reason` 和可选的明细 `itemId`。退回状态为 `rejected`，`reviewHistory` 保留原因、经办人和退回时的明细。按原 ID 修改并重提。
+- 短收接口接收 `version`、`action`。仓库对已部分入库且无入库草稿的订单提交 `request` 和 `reason`，`shortClosure.status` 变为 `pending` 并暂停收货。采购提交 `decline` 和原因后恢复补收，提交 `approve` 后订单状态为 `completed` 且 `shortClosure.status` 为 `closed`。尚有待匹配的提前开票金额时不能结案。结案保留实际数量和进度。
 - 同一采购订单的各入库批次共用 `documentNo`，每批保留独立的 `id`、`documentDate`、`createdAt` 和审核状态。默认列表接口及全部入库台账仍返回每批记录。
 - 采购订单响应增加 `inboundDeletedAt`：采购入库整组删除后设置此时间，采购入库列表不再生成该订单的待入库占位行；从采购订单重新创建入库时清空此标记。
 
@@ -3561,7 +3566,7 @@ supplierPayable = 所选明细供应商在 supplier_account_transactions 中的�
 
 - **URL**: `/api/stock-inbounds`
 - **Method**: `POST`
-- **说明**: 独立进货单传 `postOnSave: true` 时原子保存并审核入库；关联已审核采购订单的入库在保存时直接过账并累计采购实收数量
+- 独立进货单保存后等待采购审核。关联已审核采购订单的入库在保存时直接过账并累计采购实收数量。
 
 **请求参数**:
 
@@ -3622,7 +3627,10 @@ supplierPayable = 所选明细供应商在 supplier_account_transactions 中的�
 | `remark` | string | 否 | 否 | 备注，最多保存 200 字符 |
 | `attachments` | array | 否 | 否 | 附件元数据数组，见下方说明 |
 | `status` | string | 否 | 否 | 默认 `draft`；审核接口自动设为 `reviewed`，新建/修改不能直接传 `reviewed` 或 `posted` |
-| `postOnSave` | boolean | 否 | 否 | 默认 `false`；`true` 仅用于无采购订单关联、来源为 `other` 的进货单，要求入库审核权限，保存并入库在同一事务完成，自动进入 `pending_supplier` |
+| `postOnSave` | boolean | 否 | 否 | 仅兼容旧独立入库请求，不能触发入库 |
+| `purchaseOrderVersion` | integer | 否 | 否 | 关联采购订单的最新版本，超收必填 |
+| `confirmOverReceipt` | boolean | 否 | 否 | 超收时须显式传 `true` |
+| `overReceiptReason` | string | 否 | 否 | 超收时填写 1 至 300 字的原因 |
 | `idempotencyKey` | string | 否 | 否 | 保存并入库时前端提交唯一幂等键，同一请求重试返回原结果，不重复入库；也可使用 `Idempotency-Key` 请求头 |
 | `items` | array | 否 | 是 | 草稿允许空数组；审核时必须至少一条有效明细 |
 
@@ -3632,7 +3640,7 @@ supplierPayable = 所选明细供应商在 supplier_account_transactions 中的�
 |------|------|----------|------|
 | `productId` | integer | 业务必填 | 物料 ID；按入库类型关联 `products` 或 `raw_material_products` |
 | `productType` | string | 关联采购时是 | `raw-material` 或 `finished-product`；独立入库省略时使用表头 `type`，关联采购时按对应采购明细类型校验并入账 |
-| `purchaseOrderItemId` | integer | 关联入库时必填 | 关联采购订单明细 ID；审核时校验物料和类型关联，并累计实际入库数量，不限制超量 |
+| `purchaseOrderItemId` | integer | 关联入库时必填 | 关联采购订单明细 ID；保存时校验物料、类型和余量，超收须确认并填写原因 |
 | `productCode` | string | 否 | 物料编码；请求也兼容 `code` |
 | `productName` | string | 否 | 物料名称快照；请求也兼容 `name`，前端选择物料后自动填充 |
 | `warehouseId` | integer | 否 | 该行目标仓库 ID，必须存在；省略时继承单据的 `warehouseId`，响应也返回此字段；审核按各行仓库写入库存和流水 |
@@ -3708,22 +3716,17 @@ taxAmount = totalAmount - amount
 
 > `attachments` 当前只把文件名、大小、MIME 类型等 JSON 元数据写入入库单，尚未提供附件二进制上传接口。
 
-上方“审核必填”规则同样适用于 `postOnSave: true`。直接传 `reviewed` 或 `posted` 仍返回 HTTP `400`。当前公共进货表单校验门店、仓库、日期、商品、正数实收数量和批次号；独立进货无需提前填写供应商或单价，采购审核时再补齐。`postOnSave` 必须为布尔值；无入库审核权限返回 `403`，不保存部分结果。首次创建成功返回 `201`，同一幂等请求重放返回 `200`。
+直接传 `reviewed` 或 `posted` 仍返回 HTTP `400`。当前公共进货表单校验门店、仓库、日期、商品、正数实收数量和批次号；独立进货无需提前填写供应商或单价，采购审核时再补齐。首次创建成功返回 `201`，同一幂等请求重放返回 `200`。
 
 ### 11.8 修改未采购审核的入库单
 
 - **URL**: `/api/stock-inbounds/<int:inbound_id>`
 - **Method**: `PUT`
-- **说明**: 修改现有未审核单据；独立草稿可提交 `postOnSave: true` 同时保存并入库，关联采购订单草稿保存时自动过账
+- 可修改未审核或退回的独立单，重提后等待采购审核。关联采购订单的入库草稿保存时自动过账。
 
 请求字段与“新建入库单”相同。保存时会替换该单据的全部明细，不是局部合并明细。
 
-来源为 `other`、无采购订单关联的独立进货单，已入库（`reviewed`/`posted`）
-但 `procurementAuditedAt` 为空且未确认应付时，也可修改。
-此时必须提交 `postOnSave: true`，仍需入库审核权限；后端在同一事务中回退原入库流水、
-替换明细并重新入库，保留单据 ID，不重复增加库存。
-原库存不足以回退、已被退货引用、采购已审核或已确认应付时返回 HTTP `409`。
-修改失败整笔事务回滚；客户端应提交最新 `version` 和幂等键。
+已入库（`reviewed` 或 `posted`）的进货单不能直接改写，返回 HTTP `409`。修改未入库单据时应提交最新 `version` 和幂等键。
 
 **成功响应**:
 
@@ -3960,7 +3963,7 @@ GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&l
 
 ### 11.12 审核规则与数据写入
 
-本节的审核/反审核接口用于未关联采购订单的其他入库和生产入库。`purchaseOrderId` 非空的采购入库在保存时已自动过账，调用审核或反审核接口均返回 HTTP `409`。
+关联订单的采购入库在保存时自动过账，调用库存审核或反审核接口均返回 HTTP `409`。独立采购入库由采购订单审核，库存审核接口只处理生产等其他入库。
 
 单据头和明细先由新建/修改接口保存。调用 `POST /api/stock-inbounds/{id}/audit` 审核已有入库单时，后端在同一个 SQLite 事务中执行：
 
@@ -4376,7 +4379,7 @@ GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&l
 
 ### 14.7 账户余额与业务单据
 
-`balance` 使用两位小数保存账户余额。销售和独立财务单据审核时产生余额变化；采购申请的公对公已付金额在保存时即扣款，编辑时冲销后重记，删除未审核申请时退回：
+`balance` 使用两位小数保存账户余额。销售、采购和独立财务单据审核时产生余额变化。
 
 | 业务动作 | 账户余额变化 |
 | --- | --- |
@@ -4385,9 +4388,9 @@ GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&l
 | 收款单反审核 | 减少原 `paymentAmount` |
 | 退货单审核 | 减少 `refundAmount`，实退金额核销不产生现金变化 |
 | 退货单反审核 | 加回原 `refundAmount` |
-| 保存采购申请，公对公且已付金额大于零 | 扣减 `currentPayment`；余额不足则整单回滚 |
-| 修改采购申请对公付款 | 冲销原扣款，再按新已付金额扣款 |
-| 删除未审核采购申请 | 退回该采购单的对公扣款 |
+| 保存或修改采购草稿、提交审核或退回 | 不变 |
+| 审核采购单，公对公实付大于零 | 核对有效流水后登记实付，余额不足则审核回滚 |
+| 撤销采购审核或删除有旧扣款的未审核单 | 冲销有效的公对公付款 |
 
 例如客户应收 5000 元，退货实退金额 500 元、本次退款 0 元：客户应收核销为 4500 元，银行账户余额不变化。
 
@@ -5255,7 +5258,9 @@ POST /api/admin/notifications/read-all
 | 单据 | 触发时机 | 目标页面 |
 | --- | --- | --- |
 | 销售订单 | 状态变为 `shipped` 且等待账务审核 | `admin-sales` |
-| 采购入库单 | 新建 `draft` | `admin-stock-in` |
+| 独立采购入库 | 仓库提交待审单据 | `admin-purchase-orders` |
+| 采购申请或独立入库 | 采购退回修改 | `admin-purchase-inbound` |
+| 短收结案 | 仓库提交申请 | `admin-purchase-orders` |
 | 原材料出库单 | 触屏端提交 `draft` | `admin-inventory-material-outbounds` |
 | 收款单 | 新建 `draft` | `admin-finance-payment-history` |
 | 退货单 | 新建 `draft` | `admin-sales-returns` |
@@ -6654,13 +6659,15 @@ SQLite 支持**多读一写**模式：
 
 ## 采购模块第一阶段新增接口（v5.11）
 
-账务唯一来源为 `supplier_account_transactions`，不读取或写入 `suppliers.payable`。采购订单的 `estimatedAmount` 为折后金额加其它费用，`confirmedPayable` 和 `orderPayable` 为有效已审核入库应付，`allocatedAmount` 包括订单已付金额自动核销与后续付款核销，`unpaidAmount` 和 `currentPayable` 为未付应付。尚未确认入库应付时，未付金额按订单金额减 `currentPayment` 计算，付款状态根据已付金额计算。
+账务唯一来源为 `supplier_account_transactions`，不读取或写入 `suppliers.payable`。采购订单的 `estimatedAmount` 通常为折后金额加其它费用，短收结案后按已确认应付计算。`confirmedPayable` 和 `orderPayable` 为有效已审核入库应付，`allocatedAmount` 包括订单已付金额自动核销与后续付款核销，`unpaidAmount` 和 `currentPayable` 为未付应付。尚未确认入库应付时，未付金额按订单金额减 `paidAmount` 计算，付款状态根据已付金额计算。
 
-履约字段包括 `progressBasis`（`quantity`/`lines`）、`fulfillmentProgress`（0-100）、`completedLineCount`、`totalLineCount`；明细返回实际 `receivedQty`、`overReceivedQty` 和封顶的 `fulfillmentProgress`。超收数量计入库存和应付，完成订单不能新增补充入库。
+履约字段包括 `progressBasis`（`quantity`/`lines`）、`fulfillmentProgress`（0-100）、`completedLineCount`、`totalLineCount`；明细返回实际 `receivedQty`、`overReceivedQty` 和封顶的 `fulfillmentProgress`。同单位按明细逐行封顶后汇总，跨单位按收齐行数计算。超收数量计入库存和应付，完成订单不能新增补充入库。
 
 写接口使用登录 Session，并按门店/仓库数据范围校验。请求携带 `version` 时启用乐观锁，旧版本返回 `409`；审核、反审核、供应商归属、应付确认和期初支持 `Idempotency-Key` 请求头或请求体 `idempotencyKey`。同一键与相同请求可重放，键被用于不同请求返回 `409`。
 
-### 独立进货采购审核
+### 历史已入库单补录采购信息
+
+新独立入库单使用 `POST /api/purchase-orders/inbound/{id}/audit`，通过采购审核后才入库。
 
 | 方法 | 地址 | 用途 | 权限 |
 | --- | --- | --- | --- |
@@ -6668,7 +6675,7 @@ SQLite 支持**多读一写**模式：
 | `POST` | `/api/stock-inbounds/{id}/assign-supplier` | 补录供应商、单价、税率和结算归属，不重复入库 | `admin.purchase.inbound.assign_supplier` |
 | `POST` | `/api/stock-inbounds/{id}/confirm-payable` | 确认应付，不重复写库存 | `admin.purchase.inbound.confirm_payable` |
 
-仓库新增独立进货单保存并入库后，默认进入 `pending_supplier`，尚未产生应付。采购人员进入“采购 / 采购审核”补齐以下字段；接口路径及权限代码保持兼容。`settlementType` 为 `pending_supplier` 时表示供应商结算，逐行必须有有效供应商和非负采购单价，零价须明确填写 `0`；`none` 表示无需结算，不要求供应商，清除供应商归属。变更结算类型时须提交全部明细。
+以下规则仅适用于历史已过账、尚待补充采购信息的独立入库单。`settlementType` 为 `pending_supplier` 时表示供应商结算，逐行必须有有效供应商和非负采购单价，零价须明确填写 `0`；`none` 表示无需结算，不要求供应商，清除供应商归属。变更结算类型时须提交全部明细。
 
 ```json
 {

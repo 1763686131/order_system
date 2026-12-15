@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { getReceiptProgress, receiptPercentage } from './purchaseReceiptProgress.js'
+import { getReceiptProgress, receiptPercentage, receiptDifferences } from './purchaseReceiptProgress.js'
+
+test('收后余量按订单行汇总同批输入，允许其他行空置和小数数量', () => {
+  const rows = receiptDifferences([
+    { purchaseOrderItemId: '1', expectedQty: 500, quantity: 200 },
+    { purchaseOrderItemId: 1, expectedQty: 500, quantity: 350 },
+    { purchaseOrderItemId: 2, expectedQty: 100, quantity: '' },
+    { purchaseOrderItemId: 3, expectedQty: 0.3, quantity: 0.1 },
+    { purchaseOrderItemId: 3, expectedQty: 0.3, quantity: 0.2 },
+    { quantity: 90 }
+  ])
+  assert.deepEqual(Array.from(rows.values(), line => line.remaining), [-50, 100, 0])
+  assert.equal(rows.get('1').quantity, 550)
+})
 
 const item = (expectedQty, receivedQty, unit = '件') => ({ expectedQty, receivedQty, unit })
 

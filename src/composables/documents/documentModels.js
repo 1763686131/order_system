@@ -31,6 +31,7 @@ export function purchasePayload(form) {
     storeId: Number(form.storeId),
     supplierId: form.purchaseOrderId && type === 'raw-material' && form.supplierId ? Number(form.supplierId) : null,
     purchaseOrderId: form.purchaseOrderId ? Number(form.purchaseOrderId) : null,
+    ...(form.purchaseOrderId && form.purchaseOrderVersion != null ? { purchaseOrderVersion: form.purchaseOrderVersion } : {}),
     warehouseId: Number(form.warehouseId),
     inspector: form.inspector,
     qualityNo: form.qualityNo,

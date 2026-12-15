@@ -98,9 +98,13 @@
         </nav>
         <label class="compact-keyword">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="m16 16 4.5 4.5"></path></svg>
-          <input v-model.trim="filters.keyword" type="search" aria-label="搜索采购单号、供应商或物料" placeholder="搜索单号、供应商、物料" />
+          <input v-model.trim="filters.keyword" type="search" :aria-label="'搜索' + searchHint" :placeholder="searchHint" />
         </label>
-        <div class="compact-date-range" role="group" :aria-label="isReturn ? '业务日期范围' : isInbound && !isApplicationQueue ? '入库日期范围' : '申请日期范围'">
+        <div class="compact-date-range" :class="{ 'with-date-type': isReceiptQueue }" role="group" :aria-label="isReturn ? '业务日期范围' : isReceiptQueue ? '收货日期范围' : '申请日期范围'">
+          <select v-if="isReceiptQueue" v-model="filters.dateField" aria-label="筛选日期类型">
+            <option value="">入库日期</option>
+            <option value="expected">预计到货</option>
+          </select>
           <input v-model="filters.startDate" type="date" :max="filters.endDate || undefined" aria-label="开始日期" />
           <span aria-hidden="true">至</span>
           <input v-model="filters.endDate" type="date" :min="filters.startDate || undefined" aria-label="结束日期" />
@@ -332,10 +336,10 @@
     <template v-else>
     <section class="records-panel">
       <div class="table-scroll">
-        <table v-table-layout="{ storageKey: `purchase-${mode}-list`, resizeMode: 'fit' }" class="records-table">
+        <table v-table-layout="{ storageKey: `purchase-${isApplicationQueue ? 'applications' : mode}-list${showSelection ? '-select' : ''}`, resizeMode: 'fit' }" class="records-table">
           <colgroup v-if="isInbound">
-            <col style="width: 38px">
-            <col style="width: 150px">
+            <col v-if="showSelection" style="width: 38px">
+            <col style="width: 166px">
             <col style="width: 120px">
             <col style="width: 110px">
             <col style="width: 120px">
@@ -349,7 +353,6 @@
             <col :style="{ width: isApplicationQueue ? '106px' : '160px' }">
           </colgroup>
           <colgroup v-else-if="!isReturn">
-            <col style="width: 30px">
             <col style="width: 124px">
             <col style="width: 108px">
             <col style="width: 88px">
@@ -367,7 +370,7 @@
           </colgroup>
           <thead>
             <tr>
-              <th class="checkbox-column" data-column-key="selection" data-resizable="false">
+              <th v-if="showSelection" class="checkbox-column" data-column-key="selection" data-resizable="false">
                 <input
                   type="checkbox"
                   :checked="isAllPageSelected"
@@ -379,14 +382,14 @@
               </th>
               <th data-column-key="document-no">{{ isApplicationQueue ? '申请单号' : isInbound ? '入库 / 采购单号' : '采购单号' }}</th>
               <th class="document-type-column">单据类型</th>
-              <th data-column-key="document-date">{{ isApplicationQueue ? '申请日期' : isInbound ? '入库日期' : '申请日期' }}</th>
+              <th data-column-key="document-date">{{ isApplicationQueue ? '申请日期' : isInbound ? '预计 / 入库日期' : '申请日期' }}</th>
               <th v-if="isInbound">仓库</th>
               <th v-else>门店</th>
-              <th>供应商</th>
+              <th>{{ isApplicationQueue ? '申请人' : '供应商' }}</th>
               <th data-column-key="products">物料摘要</th>
               <th data-column-key="purchase-quantity">{{ isApplicationQueue ? '计划采购数量' : isInbound ? '应收数量' : '计划采购数量' }}</th>
-              <th v-if="isInbound" :data-min-width="isApplicationQueue ? 76 : 136">{{ isApplicationQueue ? '已收数量' : '实收数量' }}</th>
-              <th v-if="isApplicationQueue">收货进度</th>
+              <th v-if="isInbound" :data-min-width="isApplicationQueue ? 76 : 136">{{ isApplicationQueue ? '期望到货日' : '实收数量' }}</th>
+              <th v-if="isApplicationQueue">等待时长</th>
               <th v-if="!isInbound">应付金额</th>
               <template v-if="!isInbound">
                 <th class="finance-column amount-cell">付款金额</th>
@@ -426,7 +429,7 @@
               @click="openDetail(record)"
               @keydown.enter.self.prevent="openDetail(record)"
             >
-              <td class="checkbox-column" @click.stop @keydown.stop>
+              <td v-if="showSelection" class="checkbox-column" @click.stop @keydown.stop>
                 <input
                   type="checkbox"
                   :checked="isSelected(record.id)"
@@ -439,6 +442,7 @@
                 <button class="document-link" type="button" @click.stop="openDetail(record)">
                   {{ getRecordNo(record) }}
                 </button>
+                <div v-if="isReceiptQueue && record.batches?.length" class="secondary-cell" :title="record.orderNo">{{ record.orderNo }} · {{ record.batches.length }} 批</div>
                 <div v-if="!isInbound && record.originInboundNo" class="secondary-cell">{{ record.originInboundNo }}</div>
               </td>
               <td class="document-type-column">
@@ -447,10 +451,16 @@
                   <span>{{ documentTypeFor(record).label }}</span>
                 </span>
               </td>
-              <td class="date-cell">{{ formatDate(recordDate(record)) }}</td>
+              <td class="date-cell">
+                {{ formatDate(recordDate(record)) }}
+                <div v-if="isReceiptQueue" class="secondary-cell" :class="{ 'workflow-warning': overdue(record) }">
+                  {{ dateCaption(record) }}{{ overdue(record) ? ' · 逾期' : '' }}
+                </div>
+              </td>
               <td v-if="isInbound">{{ record.warehouseName }}</td>
               <td v-else>{{ record.storeName || '—' }}</td>
-              <td>
+              <td v-if="isApplicationQueue">{{ record.createdBy || record.creator || '—' }}</td>
+              <td v-else>
                 <div v-if="supplierNamesFor(record).length > 1" class="summary-with-count" :title="supplierNamesFor(record).join('、')">
                   <span class="primary-cell summary-name">{{ supplierNamesFor(record)[0] }}</span>
                   <span class="summary-pill">供应商+{{ supplierNamesFor(record).length }}</span>
@@ -470,11 +480,12 @@
                   <strong>{{ isInbound ? inboundQuantityLabel(record, 'totalQuantity') : plannedQuantityLabel(record) }}</strong>
                 </div>
               </td>
-              <td v-if="isInbound">
+              <td v-if="isApplicationQueue">{{ formatDate(record.expectedDate) }}</td>
+              <td v-else-if="isInbound">
                 <div class="quantity-cell receipt-quantity-cell">
                   <strong>{{ inboundQuantityLabel(record, 'receivedQuantity') }}</strong>
                   <small v-if="!isApplicationQueue && record.remainingQuantity > 0.0000001">
-                    待收 {{ detailQuantityLabel(record, 'remainingQty') }}
+                    {{ record.shortClosure?.status === 'closed' ? '短收' : '待收' }} {{ detailQuantityLabel(record, 'remainingQty') }}
                   </small>
                   <small v-if="!isApplicationQueue && record.hasOverReceipt" class="over-received">
                     超收 {{ detailQuantityLabel(record, 'overReceivedQty') }}
@@ -495,26 +506,23 @@
                   <strong>{{ record.receiptProgress.percent }}%</strong>
                 </div>
               </td>
-              <td v-if="isApplicationQueue" class="progress-column">
-                <div class="progress-cell">
-                  <template v-if="record.purchaseOrderId">
-                    <span class="progress-track"><i :style="{ width: `${recordProgress(record)}%` }"></i></span>
-                    <small>{{ recordProgress(record) }}%</small>
-                  </template>
-                  <span v-else>—</span>
-                </div>
-              </td>
+              <td v-if="isApplicationQueue">{{ waitingTime(record) }}</td>
               <td v-if="!isInbound" class="amount-cell">
                 <div>¥ {{ formatMoney(isInbound ? (record.estimatedAmount ?? record.totalAmount) : record.estimatedAmount) }}</div>
               </td>
               <template v-if="!isInbound">
-                <td class="finance-column amount-cell">¥ {{ formatMoney(record.currentPayment) }}</td>
+                <td class="finance-column amount-cell">
+                  ¥ {{ formatMoney(record.paidAmount ?? record.currentPayment) }}
+                  <div v-if="record.pendingPayment" class="secondary-cell">待确认 {{ formatMoney(record.currentPayment) }}</div>
+                </td>
                 <td class="finance-column payment-status-cell">{{ purchasePaymentLabel(record) }}</td>
               </template>
               <td>
-                <span class="status-tag" :class="`status-${getStatusClass(record.status)}`">
-                  <i></i>{{ getStatusLabel(record.status) }}
+                <span class="status-tag" :class="`status-${getStatusClass(queueStatus(record))}`">
+                  <i></i>{{ getStatusLabel(queueStatus(record)) }}
                 </span>
+                <div v-if="record.status === 'rejected'" class="secondary-cell workflow-warning" :title="record.reviewHistory?.at(-1)?.reason">{{ record.reviewHistory?.at(-1)?.reason }}</div>
+                <div v-else-if="isPendingIndependent(record)" class="secondary-cell">尚未计入库存</div>
               </td>
               <td v-if="!isInbound" class="finance-column">{{ invoiceLabels[record.invoiceStatus] || '无需开票' }}</td>
               <td class="remark-cell" :title="record.remark || ''">{{ record.remark || '' }}</td>
@@ -526,6 +534,7 @@
                   <button v-else-if="canSupplement(record)" class="table-action-button primary-row-action" type="button" @click="supplementRecord(record)">
                     <PackageCheck :size="15" aria-hidden="true" />补充收货
                   </button>
+                  <button v-if="canReviewShort(record)" class="table-action-button primary-row-action" type="button" @click="openDetail(record)">处理结案</button>
                   <button
                     v-if="canAuditRecord(record)"
                     class="table-action-button primary-row-action"
@@ -594,7 +603,7 @@
       </div>
 
       <div class="table-footer">
-        <div class="selection-summary">
+        <div v-if="showSelection" class="selection-summary">
           已选择 <strong>{{ selectedIds.size }}</strong> 条
           <button v-if="selectedIds.size" type="button" @click="clearSelection">清空</button>
         </div>
@@ -641,8 +650,8 @@
                   <span v-if="isInbound" class="modal-kicker">{{ isApplicationQueue ? 'PURCHASE REQUEST' : 'PURCHASE INBOUND' }}</span>
                   <div class="detail-title-line">
                     <h2>{{ documentTypeFor(selectedRecord).label }}详情</h2>
-                    <span v-if="!isInbound" class="status-tag" :class="`status-${getStatusClass(selectedRecord.status)}`">
-                      <i></i>{{ getStatusLabel(selectedRecord.status) }}
+                    <span v-if="!isInbound" class="status-tag" :class="`status-${getStatusClass(queueStatus(selectedRecord))}`">
+                      <i></i>{{ getStatusLabel(queueStatus(selectedRecord)) }}
                     </span>
                   </div>
                   <div class="modal-document-no">{{ getRecordNo(selectedRecord) }}</div>
@@ -672,31 +681,35 @@
               <div v-show="detailTab === 'document'">
               <div v-if="isInbound" class="detail-overview inbound-detail-overview" :class="{ 'independent-overview': !selectedRecord.purchaseOrderId }">
                 <div>
-                  <span class="detail-label">{{ isApplicationQueue ? '申请日期' : selectedRecord.inboundId ? '收货日期' : '订单日期' }}</span>
+                  <span class="detail-label">{{ isApplicationQueue ? '申请日期' : dateCaption(selectedRecord) }}</span>
                   <strong>{{ formatDate(recordDate(selectedRecord)) }}</strong>
                 </div>
                 <div v-if="selectedRecord.purchaseOrderId">
                   <span class="detail-label">{{ isApplicationQueue ? '申请总数量' : '应收数量' }}</span>
                   <strong>{{ detailQuantityLabel(selectedRecord, isApplicationQueue ? 'orderedQty' : 'expectedQty') }}</strong>
                 </div>
-                <div>
+                <template v-if="isApplicationQueue">
+                  <div><span class="detail-label">申请人</span><strong>{{ selectedRecord.contact || '—' }}</strong></div>
+                  <div><span class="detail-label">期望到货日</span><strong>{{ selectedRecord.expectedDate || '—' }}</strong></div>
+                </template>
+                <div v-else>
                   <span class="detail-label">{{ selectedRecord.purchaseOrderId ? '累计实收' : '实收数量' }}</span>
                   <strong>{{ detailQuantityLabel(selectedRecord, 'receivedQty') }}</strong>
                 </div>
-                <div v-if="selectedRecord.purchaseOrderId">
-                  <span class="detail-label">剩余待收</span>
+                <div v-if="selectedRecord.purchaseOrderId && !isApplicationQueue">
+                  <span class="detail-label">{{ selectedRecord.shortClosure?.status === 'closed' ? '短收数量' : '剩余待收' }}</span>
                   <strong>{{ detailQuantityLabel(selectedRecord, 'remainingQty') }}</strong>
                 </div>
                 <div>
                   <span class="detail-label">当前状态</span>
-                  <span class="status-tag large" :class="`status-${getStatusClass(selectedRecord.status)}`">
-                    <i></i>{{ getStatusLabel(selectedRecord.status) }}
+                  <span class="status-tag large" :class="`status-${getStatusClass(queueStatus(selectedRecord))}`">
+                    <i></i>{{ getStatusLabel(queueStatus(selectedRecord)) }}
                   </span>
                 </div>
               </div>
               <template v-else>
                 <dl class="order-meta-grid" aria-label="基础信息">
-                  <div><dt>{{ selectedRecord.sourceType === 'warehouse-inbound' ? '入库日期' : '申请日期' }}</dt><dd>{{ formatDate(recordDate(selectedRecord)) }}</dd></div>
+                  <div><dt>{{ isPendingIndependent(selectedRecord) ? '登记日期' : selectedRecord.sourceType === 'warehouse-inbound' ? '入库日期' : '申请日期' }}</dt><dd>{{ formatDate(recordDate(selectedRecord)) }}</dd></div>
                   <div><dt>供应商</dt><dd>{{ selectedRecord.supplierName || '—' }}</dd></div>
                   <div><dt>收货仓库</dt><dd>{{ selectedRecord.warehouseName || '—' }}</dd></div>
                   <div><dt>申请人员</dt><dd>{{ selectedRecord.contact || '—' }}</dd></div>
@@ -745,22 +758,44 @@
                 </section>
               </template>
 
+              <section v-if="selectedRecord.shortClosure" class="workflow-note">
+                <strong>{{ closureLabels[selectedRecord.shortClosure.status] }}</strong>
+                <p>{{ selectedRecord.shortClosure.requestedBy }} · {{ selectedRecord.shortClosure.requestedAt }} · {{ selectedRecord.shortClosure.reason }}</p>
+                <p v-if="selectedRecord.shortClosure.reviewedBy">{{ selectedRecord.shortClosure.reviewedBy }} · {{ selectedRecord.shortClosure.reviewedAt }} {{ selectedRecord.shortClosure.declineReason }}</p>
+                <details v-if="selectedRecord.shortClosure.history?.length">
+                  <summary>查看历次短收申请</summary>
+                  <div v-for="(prior, index) in selectedRecord.shortClosure.history" :key="index">
+                    <p>{{ prior.requestedBy }} · {{ prior.requestedAt }} · {{ prior.reason }}</p>
+                    <p>{{ prior.reviewedBy }} · {{ prior.reviewedAt }} · 继续收货 · {{ prior.declineReason }}</p>
+                  </div>
+                </details>
+              </section>
+              <section v-for="review in selectedRecord.reviewHistory" :key="review.version" class="workflow-note">
+                <strong>退回记录 · {{ review.by }} · {{ review.at }}</strong>
+                <p>{{ review.reason }}</p>
+                <details>
+                  <summary>查看退回前明细</summary>
+                  <p v-for="line in review.lines" :key="line.number" :class="{ 'workflow-warning': line.flagged }">
+                    {{ line.flagged ? '需修改 · ' : '' }}第 {{ line.number }} 行 {{ line.productName }} · {{ line.quantity }}{{ line.unit }} {{ line.batchNo }}
+                  </p>
+                </details>
+              </section>
               <section class="detail-section">
                 <div class="section-heading">
                   <h3>采购物料明细</h3>
                   <span>{{ isInbound || independentOrderDetail ? `共 ${selectedRecord.itemCount} 项物料` : `共 ${selectedRecord.itemCount} 项 · ${selectedRecord.progressBasis === 'lines' ? '已完成 / 总行数' : '实收 / 采购'} ${receiptLabel(selectedRecord)}` }}</span>
                 </div>
                 <div class="detail-items-scroll">
-                  <table v-table-layout="{ storageKey: `purchase-${mode}-detail-items${independentOrderDetail || (isInbound && !selectedRecord.purchaseOrderId) ? '-independent' : ''}`, resizeMode: 'fit' }" class="detail-items-table" :class="{ 'inbound-items-table': isInbound }">
+                  <table v-table-layout="{ storageKey: `purchase-${isApplicationQueue ? 'applications' : mode}-detail-items${independentOrderDetail || (isInbound && !selectedRecord.purchaseOrderId) ? '-independent' : ''}`, resizeMode: 'fit' }" class="detail-items-table" :class="{ 'inbound-items-table': isInbound }">
                     <colgroup v-if="isInbound">
                       <col style="width: 115px">
                       <col style="width: 130px">
                       <col style="width: 130px">
                       <col style="width: 75px">
                       <col v-if="selectedRecord.purchaseOrderId" style="width: 160px">
-                      <col v-if="selectedRecord.purchaseOrderId" style="width: 160px">
-                      <col style="width: 140px">
-                      <col v-if="selectedRecord.purchaseOrderId" style="width: 115px">
+                      <col v-if="showItemProgress" style="width: 160px">
+                      <col v-if="!isApplicationQueue" style="width: 140px">
+                      <col v-if="showItemProgress" style="width: 115px">
                       <col>
                     </colgroup>
                     <colgroup v-else>
@@ -784,9 +819,9 @@
                         <th>单位</th>
                         <th v-if="!isInbound">采购供应商</th>
                         <th v-if="isInbound && selectedRecord.purchaseOrderId">{{ isApplicationQueue ? '申请数量' : '应收数量' }}</th>
-                        <th v-if="!isInbound || selectedRecord.purchaseOrderId" data-column-key="expected-quantity">{{ isInbound ? '剩余待收' : independentOrderDetail ? '仓库实收' : '申请数量' }}</th>
+                        <th v-if="!isInbound || showItemProgress" data-column-key="expected-quantity">{{ isInbound ? (selectedRecord.shortClosure?.status === 'closed' ? '短收数量' : '剩余待收') : independentOrderDetail ? '仓库实收' : '申请数量' }}</th>
                         <th v-if="!isInbound && !independentOrderDetail">实际采购数量</th>
-                        <th>{{ independentOrderDetail ? '已入库数量' : isInbound && !selectedRecord.purchaseOrderId ? '实收数量' : '累计实收' }}</th>
+                        <th v-if="!isApplicationQueue">{{ independentOrderDetail ? '已入库数量' : isInbound && !selectedRecord.purchaseOrderId ? '实收数量' : '累计实收' }}</th>
                         <th v-if="showItemProgress" data-min-width="100">履约进度</th>
                         <th v-if="isInbound">备注</th>
                         <th v-if="!isInbound" data-column-key="采购单价">未税单价</th>
@@ -801,9 +836,9 @@
                         <td>{{ item.unit }}</td>
                         <td v-if="!isInbound" :title="item.supplierName || selectedRecord.supplierName">{{ item.supplierName || '—' }}</td>
                         <td v-if="isInbound && selectedRecord.purchaseOrderId">{{ formatNumber(isApplicationQueue ? item.orderedQty : item.expectedQty) }}</td>
-                        <td v-if="!isInbound || selectedRecord.purchaseOrderId">{{ formatNumber(isInbound ? item.remainingQty : independentOrderDetail ? item.warehouseReceivedQty : item.quantity) }}</td>
+                        <td v-if="!isInbound || showItemProgress">{{ formatNumber(isInbound ? item.remainingQty : independentOrderDetail ? item.warehouseReceivedQty : item.quantity) }}</td>
                         <td v-if="!isInbound && !independentOrderDetail">{{ item.actualPurchaseQty == null ? '待补充' : formatNumber(item.actualPurchaseQty) }}</td>
-                        <td>
+                        <td v-if="!isApplicationQueue">
                           {{ formatNumber(item.receivedQty ?? 0) }}
                           <small v-if="showItemProgress && Number(item.receivedQty) > Number(item.expectedQty ?? item.quantity)" class="secondary-cell">超收 {{ formatNumber(Number(item.receivedQty) - Number(item.expectedQty ?? item.quantity)) }}</small>
                         </td>
@@ -825,10 +860,10 @@
                         <template v-if="isInbound">
                           <td colspan="4" class="detail-total-label">合计</td>
                           <td v-if="selectedRecord.purchaseOrderId">{{ detailQuantityLabel(selectedRecord, isApplicationQueue ? 'orderedQty' : 'expectedQty') }}</td>
-                          <td v-if="selectedRecord.purchaseOrderId">{{ detailQuantityLabel(selectedRecord, 'remainingQty') }}</td>
-                          <td>{{ detailQuantityLabel(selectedRecord, 'receivedQty') }}</td>
-                          <td v-if="selectedRecord.purchaseOrderId" class="detail-progress-total">
-                            <span v-if="!isApplicationQueue && selectedRecord.receiptProgress" :title="receiptProgressLabel(selectedRecord)">
+                          <td v-if="showItemProgress">{{ detailQuantityLabel(selectedRecord, 'remainingQty') }}</td>
+                          <td v-if="!isApplicationQueue">{{ detailQuantityLabel(selectedRecord, 'receivedQty') }}</td>
+                          <td v-if="showItemProgress" class="detail-progress-total">
+                            <span v-if="selectedRecord.receiptProgress" :title="receiptProgressLabel(selectedRecord)">
                               {{ selectedRecord.receiptProgress.percent }}%
                             </span>
                             <template v-else>—</template>
@@ -857,34 +892,33 @@
                   <span>共 {{ selectedRecord.batches.length }} 批</span>
                 </div>
                 <div class="detail-items-scroll">
-                  <table v-table-layout="{ storageKey: 'purchase-order-inbound-batches', resizeMode: 'fit' }" class="detail-items-table batch-items-table">
+                  <table v-table-layout="{ storageKey: 'purchase-receipt-batches', resizeMode: 'fit' }" class="detail-items-table batch-items-table">
                     <colgroup>
-                      <col style="width: 10%">
-                      <col style="width: 18%">
-                      <col style="width: 17%">
-                      <col style="width: 7%">
-                      <col style="width: 8%">
-                      <col style="width: 11%">
-                      <col style="width: 12%">
-                      <col style="width: 8%">
-                      <col style="width: 9%">
+                      <col style="width: 12%"><col style="width: 17%"><col style="width: 12%">
+                      <col style="width: 8%"><col style="width: 10%"><col style="width: 11%">
+                      <col style="width: 10%"><col style="width: 9%"><col style="width: 11%">
                     </colgroup>
-                    <thead><tr><th>入库日期</th><th>商品名称</th><th>规格型号</th><th>单位</th><th>类型</th><th>本批数量</th><th>仓库</th><th>状态</th><th data-resizable="false">操作</th></tr></thead>
+                    <thead><tr><th>入库日期</th><th>商品 / 规格</th><th>物料批号</th><th>类型</th><th>本批数量</th><th>仓库</th><th>经办人</th><th>状态</th><th data-min-width="94" data-resizable="false">操作</th></tr></thead>
                     <tbody v-for="batch in selectedRecord.batches" :key="batch.id">
                       <tr
                         v-for="(item, itemIndex) in (batch.items?.length ? batch.items : [null])"
                         :key="`${batch.id}-${item?.id ?? itemIndex}`"
                       >
                         <td v-if="itemIndex === 0" :rowspan="batch.items?.length || 1">{{ formatDate(batch.documentDate) }}</td>
-                        <td :title="item?.goodsName || item?.productName || '—'">{{ item?.goodsName || item?.productName || '—' }}</td>
-                        <td :title="item?.specification || '—'">{{ item?.specification || '—' }}</td>
-                        <td>{{ item?.unit || '—' }}</td>
+                        <td :title="item?.goodsName || item?.productName">{{ item?.goodsName || item?.productName || '—' }}<div class="secondary-cell">{{ item?.specification }}</div></td>
+                        <td :title="item?.batchNo">{{ item?.batchNo || '—' }}</td>
                         <td>{{ getInboundTypeLabel(item?.productType || batch.type) }}</td>
-                        <td class="batch-quantity">{{ formatNumber(item?.receivedQty ?? item?.quantity ?? batch.receivedQuantity ?? 0) }}</td>
+                        <td class="batch-quantity">{{ formatNumber(item?.receivedQty ?? item?.quantity ?? batch.receivedQuantity ?? 0) }} {{ item?.unit }}</td>
                         <td v-if="itemIndex === 0" :rowspan="batch.items?.length || 1">{{ batch.warehouseName || '—' }}</td>
-                        <td v-if="itemIndex === 0" :rowspan="batch.items?.length || 1">{{ getBatchStatusLabel(batch.status) }}</td>
+                        <td v-if="itemIndex === 0" :rowspan="batch.items?.length || 1">{{ batch.inspector || batch.createdBy || batch.auditedBy || '—' }}</td>
+                        <td v-if="itemIndex === 0" :rowspan="batch.items?.length || 1">{{ getBatchStatusLabel(batch.status) }}
+                          <div v-if="batch.overReceiptReason" :title="batch.overReceiptReason" class="secondary-cell workflow-warning">超收 · {{ batch.overReceiptReason }}</div>
+                        </td>
                         <td v-if="itemIndex === 0" :rowspan="batch.items?.length || 1">
-                          <button v-if="isInbound" class="document-link" type="button" @click="viewBatch(batch)">查看</button>
+                          <template v-if="isInbound">
+                            <button class="document-link" type="button" @click="viewBatch(batch)">查看</button>
+                            <button v-if="canPrintRecord(batch)" class="document-link batch-print" type="button" :aria-label="'打印批次 ' + batch.id" @click="printRecord(batch)">打印</button>
+                          </template>
                           <span v-else>{{ batch.documentNo || '—' }}</span>
                         </td>
                       </tr>
@@ -905,11 +939,17 @@
                 <RotateCcw :size="16" aria-hidden="true" />反审核采购订单
               </button>
               <div class="footer-actions">
+                <button v-if="canReject(selectedRecord)" class="button button-secondary" type="button" @click="startWorkflow('reject')">退回修改</button>
+                <button v-if="canSupplement(selectedRecord)" class="button button-secondary" type="button" @click="startWorkflow('request')">申请短收结案</button>
+                <template v-if="canReviewShort(selectedRecord)">
+                  <button class="button button-secondary" type="button" @click="startWorkflow('decline')">继续收货</button>
+                  <button class="button button-primary" type="button" @click="startWorkflow('approve')">确认短收结案</button>
+                </template>
                 <button v-if="canAuditRecord(selectedRecord)" class="button button-primary" type="button" @click="auditRecord(selectedRecord)">
                   {{ auditLabel(selectedRecord) }}
                 </button>
                 <button v-if="canPrintRecord(selectedRecord)" class="button button-secondary" type="button" @click="printRecord(selectedRecord)">
-                  <Printer :size="16" aria-hidden="true" />打印单据
+                  <Printer :size="16" aria-hidden="true" />{{ selectedRecord.batches?.length > 1 ? '打印最近一批' : '打印单据' }}
                 </button>
                 <button v-if="canCreateInbound(selectedRecord)" class="button button-primary" type="button" @click="editRecord(selectedRecord)">
                   登记本次收货
@@ -932,6 +972,30 @@
         </div>
       </Transition>
     </Teleport>
+    <CustomModal :visible="Boolean(workflowAction)" :title="workflowTitles[workflowAction] || ''" message=""
+      :z-index="2147482100" :confirm-text="workflowBusy ? '处理中…' : workflowTitles[workflowAction]"
+      :confirm-disabled="workflowBusy || (workflowAction !== 'approve' && !workflowReason.trim())"
+      @cancel="cancelWorkflow" @confirm="submitWorkflow">
+      <template #content>
+        <div v-if="selectedRecord && workflowAction" class="workflow-form">
+          <strong>{{ getRecordNo(selectedRecord) }}</strong>
+          <select v-if="workflowAction === 'reject'" v-model="workflowItemId" aria-label="退回明细">
+            <option value="">整张单据</option>
+            <option v-for="(item, index) in selectedRecord.items" :key="index" :value="item.orderItemId || item.inboundItemId">
+              第 {{ index + 1 }} 行 · {{ item.goodsName }} {{ item.batchNo }}
+            </option>
+          </select>
+          <template v-else>
+            <p v-for="item in selectedRecord.items.filter(row => row.remainingQty > 0.0000001)" :key="item.orderItemId">
+              {{ item.goodsName }} · 应收 {{ item.expectedQty }} · 实收 {{ item.receivedQty }} · 差 {{ formatNumber(item.remainingQty) }}{{ item.unit }}
+            </p>
+            <p>{{ workflowAction === 'request' ? '申请后将暂停补收，等待采购确认。' : workflowAction === 'approve' ? '结案后不能再补收。库存与应付按实际收货保留。' : '退回申请后，仓库可继续补充收货。' }}</p>
+          </template>
+          <textarea v-if="workflowAction !== 'approve'" v-model="workflowReason" rows="3" maxlength="300" aria-label="操作原因" placeholder="请填写原因（必填）" />
+          <p v-if="workflowError" class="workflow-warning" role="alert">{{ workflowError }}</p>
+        </div>
+      </template>
+    </CustomModal>
     <CustomModal
       :visible="deleteConfirmOpen"
       :z-index="2147482100"
@@ -946,7 +1010,9 @@
       :visible="Boolean(orderReverseAuditTarget)"
       :z-index="2147482100"
       title="反审核采购订单"
-      message="确认反审核该采购订单？已有入库的订单不能反审核。"
+      :message="orderReverseAuditTarget?.paymentMethod === 'bank_transfer' && orderReverseAuditTarget?.paidAmount
+        ? `确认反审核该采购订单？系统将冲回对公账户流水 ¥ ${formatMoney(orderReverseAuditTarget.paidAmount)}。`
+        : '确认反审核该采购订单？已有入库的订单不能反审核。'"
       @confirm="reverseAuditOrder"
       @cancel="orderReverseAuditTarget = null"
     />
@@ -985,6 +1051,9 @@ const userStore = useUserStore()
 const isInbound = computed(() => props.mode === 'inbound')
 const isReturn = computed(() => props.mode === 'returns')
 const isApplicationQueue = computed(() => isInbound.value && route.query.view === 'applications')
+const isReceiptQueue = computed(() => isInbound.value && !isApplicationQueue.value)
+const searchHint = computed(() => isApplicationQueue.value ? '单号、申请人、物料'
+  : isReceiptQueue.value ? '单号、供应商、物料、批号' : '单号、供应商、物料')
 const flowHelpOpen = ref(false)
 const advancedFiltersOpen = ref(false)
 const canManageInbound = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.PURCHASE.INBOUND))
@@ -993,10 +1062,11 @@ const exportDialogVisible = ref(false)
 const exportColumns = computed(() => isInbound.value ? [
   { key: 'documentNo', label: isApplicationQueue.value ? '申请单号' : '入库单号' },
   { key: 'type', label: '单据类型' },
-  { key: 'date', label: isApplicationQueue.value ? '申请日期' : '入库日期' },
-  { key: 'supplier', label: '供应商' },
+  { key: 'date', label: isApplicationQueue.value ? '申请日期' : '最近入库日' },
+  { key: 'expectedDate', label: '预计到货日' },
+  isApplicationQueue.value ? { key: 'creator', label: '申请人' } : { key: 'supplier', label: '供应商' },
   { key: 'purchaseQuantity', label: isApplicationQueue.value ? '计划采购数量' : '应收数量' },
-  { key: 'inboundQuantity', label: isApplicationQueue.value ? '已收数量' : '实收数量' },
+  isApplicationQueue.value ? { key: 'waiting', label: '等待时长' } : { key: 'inboundQuantity', label: '实收数量' },
   { key: 'amount', label: '金额' },
   { key: 'status', label: '状态' }
 ] : [
@@ -1031,7 +1101,7 @@ const orderRecords = ref([])
 const inboundRecords = ref([])
 const listLoadError = ref('')
 const applicationRecords = ref([])
-const emptyFilters = () => ({ storeId: '', keyword: '', status: 'all', startDate: '', endDate: '', invoiceStatus: '', paymentStatus: '', supplierId: '' })
+const emptyFilters = () => ({ storeId: '', keyword: '', status: 'all', dateField: '', startDate: '', endDate: '', invoiceStatus: '', paymentStatus: '', supplierId: '' })
 const filters = ref(emptyFilters())
 const stores = ref([])
 const returnOptions = ref({ stores: [], suppliers: [] })
@@ -1064,13 +1134,15 @@ const returnActionMessage = computed(() => ({
   delete: '确定删除该采购退货草稿？'
 }[returnPendingAction.value?.action] || ''))
 const loading = ref(true)
-const recordTableColumnCount = computed(() => isReturn.value ? 11 : isInbound.value ? isApplicationQueue.value ? 13 : 12 : 15)
+const showSelection = computed(() => isInbound.value && canManageInbound.value && canDelete.value)
+const recordTableColumnCount = computed(() => isReturn.value ? 11 : isInbound.value
+  ? (isApplicationQueue.value ? 12 : 11) + Number(showSelection.value) : 14)
 const currentPage = ref(1)
 const pageSize = 30
 const selectedIds = ref(new Set())
 const selectedRecord = ref(null)
 const independentOrderDetail = computed(() => !isInbound.value && selectedRecord.value?.sourceType === 'warehouse-inbound')
-const showItemProgress = computed(() => isInbound.value ? Boolean(selectedRecord.value?.purchaseOrderId) : !independentOrderDetail.value)
+const showItemProgress = computed(() => isInbound.value ? !isApplicationQueue.value && Boolean(selectedRecord.value?.purchaseOrderId) : !independentOrderDetail.value)
 const detailTaxIncludedAmount = computed(() => {
   const record = selectedRecord.value
   if (!record) return 0
@@ -1116,6 +1188,17 @@ const sourceRecords = computed(() => {
   return orderRecords.value
 })
 
+const closureLabels = { pending: '短收待审', closed: '短收结案', declined: '结案申请已退回' }
+const closureOptions = ['pending', 'closed'].map(key => ({
+  key: `short_${key}`, label: closureLabels[key], hideWhenEmpty: true
+}))
+function queueStatus(record) {
+  const closure = record.shortClosure?.status
+  return ['pending', 'closed'].includes(closure) ? `short_${closure}` : record.status
+}
+function outstanding(record) {
+  return ['awaiting_receipt', 'partial'].includes(queueStatus(record))
+}
 const statusOptions = computed(() => {
   if (isReturn.value) {
     return ['draft', 'audited', 'reversed', 'cancelled'].map(key => ({ key, label: returnStatusLabels[key] }))
@@ -1123,14 +1206,18 @@ const statusOptions = computed(() => {
   if (isApplicationQueue.value) {
     return [
       { key: 'pending_review', label: '待审核' },
+      { key: 'rejected', label: '待修改', hideWhenEmpty: true },
       { key: 'draft', label: '草稿' }
     ]
   }
   if (isInbound.value) {
     return [
+      { key: 'outstanding', label: '未收齐', hideWhenEmpty: true },
       { key: 'awaiting_receipt', label: '待收货' },
       { key: 'partial', label: '部分入库' },
+      ...closureOptions,
       { key: 'pending_review', label: '待审核' },
+      { key: 'rejected', label: '待修改', hideWhenEmpty: true },
       { key: 'received_pending_review', label: '已入库待补采购信息', shortLabel: '历史待补信息', hideWhenEmpty: true },
       { key: 'reviewed', label: '已入库' },
       { key: 'draft', label: '草稿' },
@@ -1144,14 +1231,17 @@ const statusOptions = computed(() => {
     { key: 'partial', label: '部分入库' },
     { key: 'completed', label: '已完成' },
     { key: 'cancelled', label: '已取消' },
-    { key: 'rejected', label: '已驳回' }
+    { key: 'rejected', label: '待修改', hideWhenEmpty: true },
+    ...closureOptions
   ]
 })
 
 const statusTabs = computed(() => {
   const counts = new Map()
   for (const record of matchingRecords.value) {
-    counts.set(record.status, (counts.get(record.status) || 0) + 1)
+    const status = queueStatus(record)
+    counts.set(status, (counts.get(status) || 0) + 1)
+    if (isReceiptQueue.value && outstanding(record)) counts.set('outstanding', (counts.get('outstanding') || 0) + 1)
   }
   return [
     { key: 'all', label: '全部', count: matchingRecords.value.length },
@@ -1165,33 +1255,41 @@ const matchingRecords = computed(() => {
   const { keyword, startDate, endDate, invoiceStatus, paymentStatus, supplierId } = filters.value
   const query = keyword.toLowerCase()
   return sourceRecords.value.filter(record => {
-    const date = recordDate(record)
     if (!matchesStore(record)
       || (supplierId && String(record.supplierId) !== supplierId)
       || (invoiceStatus && record.invoiceStatus !== invoiceStatus)
-      || (paymentStatus && record.purchasePaymentStatus !== paymentStatus)
-      || (startDate && date < startDate)
-      || (endDate && (!date || date > endDate))) return false
+      || (paymentStatus && record.purchasePaymentStatus !== paymentStatus)) return false
+    if (startDate || endDate) {
+      const dates = !isReceiptQueue.value ? [recordDate(record)]
+        : filters.value.dateField === 'expected' ? [record.expectedDate]
+          : record.batches ? record.batches.map(batch => batch.documentDate) : [record.documentDate]
+      if (!dates.some(date => date && (!startDate || date >= startDate) && (!endDate || date <= endDate))) return false
+    }
     if (!query) return true
     const searchable = [
       isReturn.value ? record.documentNo : getRecordNo(record),
       record.orderNo,
       record.originInboundNo,
-      ...(record.batches || []).map(batch => batch.documentNo),
+      record.createdBy,
+      record.creator,
+      ...(record.batches || []).flatMap(batch => [batch.documentNo, ...(batch.items || []).map(item => item.batchNo)]),
       record.supplierName,
       ...(record.supplierNames || []),
       record.storeName,
       record.warehouseName,
       record.itemSummary,
       isReturn.value ? record.remark : '',
-      ...(record.items || []).flatMap(item => [item.goodsName || item.productName, item.productCode])
+      ...(record.items || []).flatMap(item => [item.goodsName || item.productName, item.productCode, item.batchNo])
     ].join(' ').toLowerCase()
     return searchable.includes(query)
   })
 })
 const filteredRecords = computed(() => matchingRecords.value
-  .filter(record => filters.value.status === 'all' || record.status === filters.value.status)
-  .sort((a, b) => recordDate(b).localeCompare(recordDate(a))))
+  .filter(record => filters.value.status === 'all' || (filters.value.status === 'outstanding'
+    ? outstanding(record) : queueStatus(record) === filters.value.status))
+  .sort((a, b) => filters.value.status === 'outstanding'
+    ? (a.expectedDate || '9999').localeCompare(b.expectedDate || '9999')
+    : recordDate(b).localeCompare(recordDate(a))))
 const returnAudited = computed(() => isReturn.value ? matchingRecords.value.filter(record => record.status === 'audited') : [])
 const returnAuditedCount = computed(() => returnAudited.value.length)
 const returnAuditedTotal = computed(() => returnAudited.value.reduce((sum, record) => sum + Number(record.returnAmount || 0), 0))
@@ -1245,7 +1343,34 @@ watch(totalPages, value => {
 })
 
 function recordDate(record) {
-  return (isReturn.value ? record.businessDate : isInbound.value ? record.documentDate : record.purchaseDate) || ''
+  if (isReceiptQueue.value) return record.documentDate || record.expectedDate || ''
+  return (isReturn.value ? record.businessDate : record.purchaseDate) || ''
+}
+
+function isPendingIndependent(record) {
+  return record.sourceType === 'warehouse-inbound'
+    ? record.inboundStatus === 'draft'
+    : isReceiptQueue.value && !record.purchaseOrderId && record.status === 'pending_review'
+}
+
+function dateCaption(record) {
+  if (record.batches?.length) return '最近入库'
+  if (record.purchaseOrderId && !record.inboundId) return '预计到货'
+  return ['pending_review', 'rejected'].includes(record.status) ? '登记日期' : '入库日期'
+}
+
+function overdue(record) {
+  if (!outstanding(record) || !record.expectedDate) return false
+  const now = new Date()
+  return record.expectedDate < new Date(+now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+}
+
+function waitingTime(record) {
+  if (record.status === 'draft') return '—'
+  const since = Date.parse((record.updatedAt || record.createdAt || '').replace(' ', 'T'))
+  if (!Number.isFinite(since)) return '—'
+  const hours = Math.max(0, Math.floor((Date.now() - since) / 3600000))
+  return hours < 1 ? '不足 1 小时' : hours < 24 ? `${hours} 小时` : `${Math.floor(hours / 24)} 天`
 }
 
 function matchesStore(record) {
@@ -1325,7 +1450,7 @@ function plannedQuantityLabel(record) {
   return `${formatNumber(record.requestedTotalQuantity)} ${record.items?.[0]?.unit || ''}`.trim()
 }
 function purchasePaymentLabel(record) {
-  if (['draft', 'pending'].includes(record.status)) return '—'
+  if (['draft', 'pending', 'rejected'].includes(record.status)) return record.pendingPayment ? '待审核确认' : '—'
   if (record.settlementType === 'none') return '无需结算'
   if (record.purchasePaymentStatus === 'prepaid') return `增加预付 ¥ ${formatMoney(record.prepaidAmount)}`
   if (record.purchasePaymentStatus !== 'paid') return `未付 ¥ ${formatMoney(record.estimatedUnpaidAmount)}`
@@ -1339,10 +1464,6 @@ function getInboundTypeLabel(type) {
   if (type === 'finished-product') return '成品'
   if (type === 'raw-material') return '原材料'
   return '—'
-}
-
-function recordProgress(record) {
-  return Math.min(100, Number(record.fulfillmentProgress || 0))
 }
 
 function getStatusLabel(status) {
@@ -1361,9 +1482,9 @@ function getBatchStatusLabel(status) {
 }
 
 function getStatusClass(status) {
-  if (['pending', 'pending_review', 'received_pending_review', 'draft'].includes(status)) return 'unaudited'
+  if (['pending', 'pending_review', 'received_pending_review', 'draft', 'rejected', 'short_pending'].includes(status)) return 'unaudited'
   if (status === 'awaiting_receipt' || (isInbound.value && status === 'partial')) return 'processing'
-  if (['approved', 'partial', 'completed', 'reviewed', 'posted'].includes(status)) return 'completed'
+  if (['approved', 'partial', 'completed', 'reviewed', 'posted', 'short_closed'].includes(status)) return 'completed'
   return 'rejected'
 }
 
@@ -1427,10 +1548,10 @@ function canEdit(record) {
   if (record.sourceType === 'warehouse-inbound') return false
   if (!isInbound.value) {
     return record.sourceType !== 'inbound-application'
-      && userStore.hasPerm(ADMIN_PURCHASE_ORDER_PERMISSIONS.EDIT) && ['draft', 'pending'].includes(record.status)
+      && userStore.hasPerm(ADMIN_PURCHASE_ORDER_PERMISSIONS.EDIT) && ['draft', 'pending', 'rejected'].includes(record.status)
   }
   if (!canManageInbound.value || record.procurementAuditedAt) return false
-  if (isApplicationQueue.value) return ['draft', 'pending_review'].includes(record.status)
+  if (isApplicationQueue.value) return ['draft', 'pending_review', 'rejected'].includes(record.status)
   return Boolean(record.editableInboundId)
 }
 
@@ -1441,6 +1562,60 @@ function canCreateInbound(record) {
 
 function canAuditRecord(record) {
   return props.mode === 'orders' && canViewPurchaseOrders.value && record.status === 'pending' && canAudit.value
+}
+
+function canReject(record) {
+  return canAuditRecord(record) && (record.sourceType !== 'warehouse-inbound' || record.inboundStatus === 'draft')
+}
+
+function canReviewShort(record) {
+  return props.mode === 'orders' && canViewPurchaseOrders.value && canAudit.value
+    && record.shortClosure?.status === 'pending'
+}
+
+const workflowTitles = { reject: '退回修改', request: '申请短收结案', approve: '确认短收结案', decline: '退回并继续收货' }
+const workflowMessages = { reject: '已退回修改', request: '已提交短收申请', approve: '已短收结案', decline: '已退回申请，仓库可继续收货' }
+const workflowAction = ref('')
+const workflowReason = ref('')
+const workflowItemId = ref('')
+const workflowError = ref('')
+const workflowBusy = ref(false)
+
+function startWorkflow(action) {
+  workflowReason.value = ''
+  workflowItemId.value = ''
+  workflowError.value = ''
+  workflowAction.value = action
+}
+
+function cancelWorkflow() {
+  if (!workflowBusy.value) workflowAction.value = ''
+}
+
+async function submitWorkflow() {
+  const record = selectedRecord.value
+  const action = workflowAction.value
+  const reason = workflowReason.value.trim()
+  if (!record || !action || workflowBusy.value || (action !== 'approve' && !reason)) return
+  const target = record.sourceType === 'warehouse-inbound' ? `inbound/${record.inboundId}` : record.purchaseOrderId || record.id
+  workflowBusy.value = true
+  workflowError.value = ''
+  try {
+    const response = await request({
+      url: `/purchase-orders/${target}/${action === 'reject' ? 'reject' : 'short-close'}`,
+      method: 'POST',
+      data: { version: record.version, action, reason, itemId: workflowItemId.value || undefined }
+    })
+    if (!response?.success) throw new Error(response?.message || '操作失败')
+    workflowAction.value = ''
+    await closeDetail()
+    await refreshData(false)
+    showNotice(workflowMessages[action])
+  } catch (error) {
+    workflowError.value = error?.response?.data?.message || error.message || '操作失败，请刷新重试'
+  } finally {
+    workflowBusy.value = false
+  }
 }
 
 function auditLabel(record) {
@@ -1488,6 +1663,7 @@ async function reverseAuditOrder() {
 
 function canSupplement(record) {
   return isInbound.value && canManageInbound.value && record.procurementStatus === 'partial'
+    && record.shortClosure?.status !== 'pending'
     && record.remainingQuantity > 0.0000001
     && !record.editableInboundId
 }
@@ -1643,6 +1819,7 @@ async function registerInvoiceFromDetail() {
 }
 
 async function closeDetail() {
+  if (workflowAction.value) return cancelWorkflow()
   if (!await canLeaveInvoice()) return
   detailModalOpen.value = false
   selectedRecord.value = null
@@ -1678,16 +1855,24 @@ async function openLinkedInvoice() {
 watch(() => route.query.invoiceId, openLinkedInvoice)
 
 function openNotifiedOrder() {
-  if (isInbound.value || isReturn.value || loading.value || !route.query.documentId) return
+  if (isReturn.value || loading.value || !route.query.documentId) return
   const warehouseReceipt = route.query.sourceType === 'warehouse-inbound'
   const id = String(route.query.documentId)
-  const record = orderRecords.value.find(row => warehouseReceipt
+  const record = isInbound.value ? sourceRecords.value.find(row =>
+    String(isApplicationQueue.value ? row.purchaseOrderId : row.inboundId) === id)
+    : orderRecords.value.find(row => warehouseReceipt
     ? String(row.inboundId || row.originInboundId || '') === id
     : String(row.id) === id)
-  if (record) openDetail(record)
+  if (record) {
+    openDetail(record)
+    const query = { ...route.query }
+    delete query.documentId
+    delete query.sourceType
+    router.replace({ query })
+  }
 }
 
-watch(() => [route.query.documentId, route.query.sourceType], openNotifiedOrder)
+watch(() => [route.query.documentId, route.query.sourceType, route.query.view], openNotifiedOrder, { flush: 'post' })
 
 function showNotice(message) {
   notice.value = message
@@ -1768,12 +1953,15 @@ function exportConfiguredRecords(settings) {
   const valueFor = isInbound.value ? {
     documentNo: record => getRecordNo(record),
     type: record => documentTypeFor(record).label,
-    date: record => recordDate(record),
+    date: record => isApplicationQueue.value ? record.purchaseDate : record.documentDate,
+    expectedDate: record => record.expectedDate || '',
+    creator: record => record.createdBy || record.creator || '',
+    waiting: waitingTime,
     supplier: record => record.supplierName,
     purchaseQuantity: record => inboundQuantityLabel(record, 'totalQuantity'),
     inboundQuantity: record => inboundQuantityLabel(record, 'receivedQuantity'),
     amount: record => record.totalAmount,
-    status: record => getStatusLabel(record.status)
+    status: record => getStatusLabel(queueStatus(record))
   } : {
     documentNo: record => getRecordNo(record),
     type: record => documentTypeFor(record).label,
@@ -1782,9 +1970,9 @@ function exportConfiguredRecords(settings) {
     supplier: record => record.supplierName,
     plannedQuantity: record => plannedQuantityLabel(record),
     estimatedAmount: record => record.estimatedAmount,
-    currentPayment: record => record.currentPayment,
+    currentPayment: record => record.paidAmount ?? record.currentPayment,
     paymentStatus: record => purchasePaymentLabel(record),
-    status: record => getStatusLabel(record.status)
+    status: record => getStatusLabel(queueStatus(record))
   }
   const columnMap = new Map(exportColumns.value.map(column => [column.key, column]))
   const hidden = new Set(settings.hiddenKeys || [])
@@ -1859,7 +2047,7 @@ function normalizeOrder(record) {
     supplierName: record.supplierName || lineSupplierNames.join('、'), supplierNames: lineSupplierNames,
     storeName: record.storeName || '',
     warehouseName: record.warehouseName || record.warehouse_name || lineWarehouseNames.join('、'), warehouseNames: lineWarehouseNames,
-    contact: record.createdBy || '',
+    contact: record.createdBy || record.creator || '',
     itemSummary: items.map(item => item.goodsName).filter(Boolean).slice(0, 2).join('、') + (items.length > 2 ? ' 等' : ''),
     itemCount: items.length, totalQuantity: Number(record.totalQuantity || 0), receivedQuantity: items.reduce((sum, item) => sum + Number(item.receivedQty || 0), 0),
     totalAmount: Number(record.totalAmount || 0), items
@@ -1876,7 +2064,7 @@ function normalizeInbound(record) {
     ? (posted ? 'received_pending_review' : record.status === 'draft' ? 'pending_review' : record.status)
     : posted ? 'reviewed' : record.status
   const editableInboundId = !record.procurementAuditedAt && Number(record.payableCount || 0) === 0
-    && record.status === 'draft' ? record.id : null
+    && ['draft', 'rejected'].includes(record.status) ? record.id : null
   return {
     ...record, status, id: record.id, inboundId: record.id, editableInboundId, inboundNo: record.documentNo || '', documentDate: record.documentDate || '', supplierName: record.supplierName || supplierNames.join('、'), supplierNames,
     warehouseName: record.warehouseName || '', inspector: record.inspector || '', qualityNo: record.qualityNo || '', itemSummary: items.map(item => item.goodsName).filter(Boolean).slice(0, 2).join('、') + (items.length > 2 ? ' 等' : ''), itemCount: items.length,
@@ -1885,10 +2073,11 @@ function normalizeInbound(record) {
 }
 
 function normalizePurchaseInbound(record, batches) {
+  batches = [...batches].sort((a, b) => b.documentDate.localeCompare(a.documentDate) || b.id - a.id)
   const activeBatches = batches.filter(batch => batch.status !== 'cancelled')
   const auditedBatches = activeBatches.filter(batch => ['reviewed', 'posted'].includes(batch.status))
   const draft = activeBatches.find(batch => batch.status === 'draft')
-  const latest = activeBatches[0] || batches[0]
+  const latest = auditedBatches[0] || activeBatches[0] || batches[0]
   const order = normalizeOrder(record)
   const items = (record.items || record.orderItems || [])
     .map(item => ({
@@ -1914,7 +2103,7 @@ function normalizePurchaseInbound(record, batches) {
     purchaseOrderId: order.id,
     procurementStatus: order.status,
     inboundNo: latest?.inboundNo || record.orderNo || '',
-    documentDate: latest?.documentDate || record.orderDate || '',
+    documentDate: latest?.documentDate || '',
     warehouseName: warehouseNames.join('、') || order.warehouseName || '待选择入库仓库',
     inspector: latest?.inspector || '',
     qualityNo: latest?.qualityNo || '',
@@ -1988,7 +2177,7 @@ async function refreshData(showMessage = true) {
       applicationRecords.value = orders
         .filter(order => order.sourceType === 'inbound-application'
           && !order.inboundDeletedAt
-          && ['draft', 'pending'].includes(order.status))
+          && ['draft', 'pending', 'rejected'].includes(order.status))
         .map(order => normalizePurchaseInbound(order, []))
         .filter(record => record.items.length)
       const receiptOrders = orders
@@ -2044,6 +2233,17 @@ onBeforeUnmount(() => {
 
 <style scoped src="@/assets/styles/table-row-actions.css"></style>
 <style scoped>
+.compact-date-range.with-date-type { flex-basis: 350px; }
+.compact-date-range select { border: 0; color: #405371; background: transparent; font: inherit; }
+.workflow-note { padding: 12px 16px; margin-bottom: 12px; background: #fff8ed; border: 1px solid #fae3c1; border-radius: 8px; }
+.workflow-note summary { cursor: pointer; color: #08755e; }
+.workflow-note p, .workflow-form p { margin: 4px 0; line-height: 1.6; overflow-wrap: anywhere; }
+.workflow-form { display: grid; gap: 8px; max-height: 54vh; overflow-y: auto; text-align: left; }
+.workflow-form textarea, .workflow-form select { box-sizing: border-box; width: 100%; min-width: 0; padding: 8px; border: 1px solid #d4dde3; border-radius: 6px; font: inherit; }
+.workflow-warning, .records-table .secondary-cell.workflow-warning { color: #b94020; }
+.batch-items-table .batch-print { margin-left: 8px; }
+.records-panel .pagination { margin-left: auto; }
+.records-table .secondary-cell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 :global(body) {
   background: #f4f6f8;
 }
@@ -3720,7 +3920,7 @@ onBeforeUnmount(() => {
 
 .batch-items-table {
   width: 100%;
-  min-width: 820px;
+  min-width: 940px;
   table-layout: fixed;
 }
 
@@ -3747,40 +3947,8 @@ onBeforeUnmount(() => {
   text-align: right;
 }
 
-.batch-items-table th:is([data-layout-column-index="1"], :not([data-layout-column-index]):nth-child(1)) {
-  width: 10%;
-}
-
-.batch-items-table th:is([data-layout-column-index="2"], :not([data-layout-column-index]):nth-child(2)) {
-  width: 18%;
-}
-
-.batch-items-table th:is([data-layout-column-index="3"], :not([data-layout-column-index]):nth-child(3)) {
-  width: 17%;
-}
-
-.batch-items-table th:is([data-layout-column-index="4"], :not([data-layout-column-index]):nth-child(4)) {
-  width: 7%;
-}
-
-.batch-items-table th:is([data-layout-column-index="5"], :not([data-layout-column-index]):nth-child(5)) {
-  width: 8%;
-}
-
-.batch-items-table th:is([data-layout-column-index="6"], :not([data-layout-column-index]):nth-child(6)) {
-  width: 11%;
-}
-
-.batch-items-table th:is([data-layout-column-index="7"], :not([data-layout-column-index]):nth-child(7)) {
-  width: 12%;
-}
-
-.batch-items-table th:is([data-layout-column-index="8"], :not([data-layout-column-index]):nth-child(8)) {
-  width: 8%;
-}
-
-.batch-items-table th:is([data-layout-column-index="9"], :not([data-layout-column-index]):nth-child(9)) {
-  width: 9%;
+.batch-items-table .document-link::after {
+  content: none;
 }
 
 .detail-items-table th:is([data-layout-column-end-index="1"], [data-layout-column-end-index="2"], [data-layout-column-end-index="3"], :not([data-layout-column-index]):nth-last-child(-n + 3)),

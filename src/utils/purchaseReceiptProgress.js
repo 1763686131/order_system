@@ -1,5 +1,21 @@
 const QUANTITY_EPSILON = 0.0000001
 
+// A legacy draft can contain multiple batches of a single order line.
+export function receiptDifferences(items) {
+  const lines = new Map()
+  for (const item of items) {
+    if (!item.purchaseOrderItemId) continue
+    const key = String(item.purchaseOrderItemId)
+    const line = lines.get(key) || {
+      id: key, name: item.goodsName, unit: item.unit, expected: Number(item.expectedQty), quantity: 0
+    }
+    line.quantity = Number((line.quantity + (Number(item.quantity) || 0)).toFixed(4))
+    line.remaining = Number((line.expected - line.quantity).toFixed(4))
+    lines.set(key, line)
+  }
+  return lines
+}
+
 export function receiptPercentage(received, expected) {
   if (!(expected > 0)) return 0
   if (expected - received <= QUANTITY_EPSILON) return 100

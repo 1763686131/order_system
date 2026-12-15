@@ -350,9 +350,9 @@ export function usePurchaseOrderDocument(props) {
   const lockRequestedItems = computed(() => auditMode.value || warehouseInboundMode.value ||
     Boolean(!applicationMode.value && savedDocumentId.value && form.value.sourceType === 'inbound-application' && form.value.status !== 'draft'))
   const readOnly = computed(() => props.action === 'view' ||
-    Boolean(applicationMode.value && savedDocumentId.value && !['draft', 'pending'].includes(form.value.status)) ||
     (props.action === 'audit' && !auditMode.value) ||
-    !['draft', 'pending'].includes(form.value.status))
+    (!applicationMode.value && !auditMode.value && form.value.sourceType === 'inbound-application') ||
+    !['draft', 'pending', 'rejected'].includes(form.value.status))
   const config = computed(() => ({
     ...DOCUMENT_TYPES['purchase-order'],
     printType: applicationMode.value ? 'purchase' : undefined,
@@ -363,7 +363,7 @@ export function usePurchaseOrderDocument(props) {
   }))
   const statusLabel = computed(() => ({
     draft: '草稿', pending: '待审核', approved: '已审核', partial: '部分入库',
-    completed: '已完成', cancelled: '已取消'
+    rejected: '待修改', completed: '已完成', cancelled: '已取消'
   }[form.value.status] || form.value.status))
   const totalQuantity = computed(() => form.value.items.reduce((sum, item) => sum + (item.productId ? Number(item.quantity) || 0 : 0), 0))
   const totalActualQuantity = computed(() => form.value.items.reduce((sum, item) => sum + (item.productId ? Number(item.actualQuantity) || 0 : 0), 0))
@@ -573,6 +573,7 @@ export function usePurchaseOrderDocument(props) {
       paymentMethod: data.paymentMethod || '',
       paymentAccountId: data.paymentAccountId ? String(data.paymentAccountId) : '',
       currentPayment: data.currentPayment ?? 0,
+      paidAmount: data.paidAmount ?? 0, reviewHistory: data.reviewHistory || [],
       remark: data.remark || '', status: data.status || 'draft',
       sourceType: data.sourceType || form.value.sourceType,
       settlementType: data.settlementType || 'pending_supplier',
@@ -704,8 +705,8 @@ export function usePurchaseOrderDocument(props) {
   }
   const clearForm = () => {
     if (readOnly.value || saving.value || lockRequestedItems.value) return
-    const { orderNo, status } = form.value
-    form.value = { ...blankForm(), orderNo, status }
+    const { orderNo, status, version, reviewHistory, paidAmount } = form.value
+    form.value = { ...blankForm(), orderNo, status, version, reviewHistory, paidAmount }
     validation.dismissValidationHint()
   }
   const openPrint = () => { printTemplateDialogOpen.value = true }

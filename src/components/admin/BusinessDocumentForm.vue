@@ -63,6 +63,17 @@
         <p v-else-if="ui.purchaseOrderId">按本批到货填写实收数量。未到货的行可留空，后续在采购执行补充收货。</p>
         <p v-else>登记实收数量和批次，提交到采购订单待审。采购审核通过后库存才会增加。</p>
       </aside>
+      <aside v-if="latestReview" class="purchase-flow-callout review-note">
+        <strong>{{ ui.form.status === 'rejected' ? '退回待修改' : '上次退回' }}</strong>
+        <p>{{ latestReview.by }} · {{ latestReview.reason }}
+          <span v-for="line in latestReview.lines.filter(row => row.flagged)" :key="line.number">
+            （原第 {{ line.number }} 行 {{ line.productName }} {{ line.quantity }}{{ line.unit }} {{ line.batchNo }}）
+          </span>
+        </p>
+      </aside>
+      <aside v-if="isPurchase && ui.form.overReceiptReason" class="purchase-flow-callout review-note">
+        <strong>超收原因</strong><p>{{ ui.form.overReceiptReason }}</p>
+      </aside>
       <fieldset :disabled="fieldsDisabled">
         <div v-if="isSale || isPurchase" class="contact-info-bar">
           <template v-if="isSale">
@@ -197,9 +208,19 @@
                 <template v-if="!isPurchaseOrder">
                   <td><select v-if="item.productId" :value="item.warehouseId" class="purchase-cell-select" :ref="element => setFieldRef(`item-warehouse-${index}`, element)" aria-label="所属仓库" @focus="activatePurchaseCell(item, 'warehouse')" @blur="activePurchaseCell = ''" @change="handleItemWarehouseChange(item, $event, `item-warehouse-${index}`)"><option value="">{{ purchaseCellPlaceholder(item, 'warehouse', ui.form.storeId ? '请选择仓库' : '请先选择门店') }}</option><option v-for="warehouse in ui.filteredWarehouses" :key="warehouse.id" :value="String(warehouse.id)">{{ warehouse.name }}</option><option class="create-select-option" value="__create_warehouse__">+新增仓库</option></select></td>
                   <td class="right">{{ item.productId ? money(item.currentStock) : '' }}</td>
-                  <td v-if="showInboundExpectedQty"><input v-if="isPurchase" :value="item.expectedQty" readonly :aria-label="ui.readOnly ? '应收数量' : '剩余待收'" type="number" /><input v-else v-model.number="item.packages" aria-label="件数" type="number" min="0" step="0.01" @input="ui.onPackagesInput(index)" /></td>
+                  <td v-if="showInboundExpectedQty">
+                    <template v-if="isPurchase">
+                      <input :value="item.expectedQty" readonly :aria-label="ui.readOnly ? '应收数量' : '剩余待收'" type="number" />
+                      <button v-if="!ui.readOnly && item.expectedQty > 0" class="fill-remaining" type="button" @click="fillRemaining(item, index)">按剩余填入</button>
+                    </template>
+                    <input v-else v-model.number="item.packages" aria-label="件数" type="number" min="0" step="0.01" @input="ui.onPackagesInput(index)" />
+                  </td>
                 </template>
-                <td><input v-if="!isPurchaseOrder || item.productId" v-model.number="item.quantity" :readonly="isPurchaseOrder && ui.lockRequestedItems" :ref="element => setFieldRef(`item-quantity-${index}`, element)" :aria-label="isWarehouseInboundAudit || isPurchase ? '实收数量' : isPurchaseOrder ? '申请数量' : '数量'" type="number" :min="isPurchaseOrder ? '0.0001' : '0'" step="0.0001" :required="isPurchaseOrder" @input="ui.onQuantityInput(index); dismissHint(`item-quantity-${index}`); dismissHint(`item-included-amount-${index}`)" /><span v-else class="blank-cell"></span></td>
+                <td><input v-if="!isPurchaseOrder || item.productId" v-model.number="item.quantity" :readonly="isPurchaseOrder && ui.lockRequestedItems" :ref="element => setFieldRef(`item-quantity-${index}`, element)" :aria-label="isWarehouseInboundAudit || isPurchase ? '实收数量' : isPurchaseOrder ? '申请数量' : '数量'" type="number" :min="isPurchaseOrder ? '0.0001' : '0'" step="0.0001" :required="isPurchaseOrder" @input="ui.onQuantityInput(index); dismissHint(`item-quantity-${index}`); dismissHint(`item-included-amount-${index}`)" /><span v-else class="blank-cell"></span>
+                  <small v-if="editingReceipt && differenceFor(item)" class="receipt-delta" :class="{ red: differenceFor(item).remaining < 0 }">
+                    {{ differenceFor(item).remaining < 0 ? '超收' : '收后余' }} {{ Math.abs(differenceFor(item).remaining) }}
+                  </small>
+                </td>
                 <td v-if="isPurchaseOrder && !isPurchaseApplication"><input v-if="item.productId" v-model.number="item.actualQuantity" :readonly="isWarehouseInboundAudit" :ref="element => setFieldRef(`item-actual-quantity-${index}`, element)" aria-label="实际采购数量" type="number" min="0.0001" step="0.0001" :required="ui.auditMode" @input="ui.onActualQuantityInput(index); dismissHint(`item-actual-quantity-${index}`); dismissHint(`item-included-amount-${index}`)" /><span v-else class="blank-cell"></span></td>
                 <td v-if="isPurchaseOrder && !isPurchaseApplication">
                   <input v-if="item.productId" :value="ui.supplierDropdownOpen && ui.focusedSupplierRow === index ? ui.supplierSearch : item.supplierName" :disabled="isWarehouseInboundAudit && ui.form.settlementType === 'none'" class="purchase-cell-input" :ref="element => setSupplierInputRef(index, element)" type="text" autocomplete="off" :required="ui.auditMode && (!isWarehouseInboundAudit || ui.form.settlementType !== 'none')" aria-label="采购供应商" :placeholder="purchaseCellPlaceholder(item, 'supplier', ui.auditMode ? '请选择采购供应商' : '暂不指定（选填）')" @focus="activatePurchaseCell(item, 'supplier'); ui.openSupplierDropdown(index)" @blur="activePurchaseCell = ''; ui.hideSupplierDropdown(index)" @input="ui.handleSupplierSearchInput(index, $event); dismissHint(`item-supplier-${index}`)" @keydown.escape.prevent="ui.closeSupplierDropdown?.()" />
@@ -278,7 +299,7 @@
             <template v-if="isPurchaseOrder && !isPurchaseApplication">
               <label class="info-group purchase-order-amount"><span>折后金额</span><input v-model.number="ui.form.paymentAmount" :ref="element => setFieldRef('paymentAmount', element)" type="number" min="0" step="0.01" @input="ui.markPaymentAmountManual()" /></label>
               <label class="info-group purchase-order-fees"><span>其它费用</span><input v-model.number="ui.form.otherFees" :ref="element => setFieldRef('otherFees', element)" type="number" min="0" step="0.01" /></label>
-              <label class="info-group purchase-order-paid"><span>已付金额</span><input v-model.number="ui.form.currentPayment" :ref="element => setFieldRef('currentPayment', element)" type="number" min="0" step="0.01" /></label>
+              <label class="info-group purchase-order-paid"><span>{{ unconfirmedPayment ? '待确认实付' : '已付金额' }}</span><input v-model.number="ui.form.currentPayment" :ref="element => setFieldRef('currentPayment', element)" type="number" min="0" step="0.01" /></label>
               <div class="purchase-order-payment-row">
                 <label class="info-group">
                   <span>付款方式</span>
@@ -303,6 +324,10 @@
                   </div>
                 </div>
                 <label v-else-if="ui.form.paymentMethod === 'other'" class="info-group"><span>付款说明</span><input v-model.trim="ui.form.settlementAccount" :ref="element => setFieldRef('settlementAccount', element)" type="text" maxlength="160" /></label>
+                <small v-if="unconfirmedPayment && ui.form.paymentMethod === 'bank_transfer'" class="payment-tip">
+                  公对公金额在采购审核通过时记入系统账本。保存草稿和提交审核均不扣款。
+                  <span v-if="ui.form.paidAmount">原单已记账 ¥ {{ formatMoney(ui.form.paidAmount) }}，审核时核对差额。</span>
+                </small>
                 <label v-if="isWarehouseInboundAudit" class="info-group wide purchase-order-settlement-remark">
                   <span>结算备注</span>
                   <input v-model.trim="ui.form.settlementRemark" type="text" maxlength="500" />
@@ -314,7 +339,7 @@
           <div class="finance-row">
             <template v-if="isSale"><span>客户欠款 <strong>{{ money(ui.customerReceivable) }}</strong></span><span>本单应收 <strong>{{ money(ui.shouldReceive) }}</strong></span><label class="info-group"><span>本次收款</span><input v-model.number="ui.form.currentPayment" type="number" min="0" step="0.01" /></label><span>本单欠款 <strong class="red">{{ money(ui.currentDebt) }}</strong></span></template>
             <template v-else-if="isReturn"><span>商品合计 <strong>{{ money(ui.taxEnabled ? ui.totalIncludedAmount : ui.totalAmount) }}</strong></span><span>核销金额 <strong>{{ money(Number(ui.form.returnAmount || 0) - Number(ui.form.refundAmount || 0)) }}</strong></span><span>本次退款 <strong class="red">{{ money(ui.form.refundAmount) }}</strong></span></template>
-            <template v-else-if="isPurchaseOrder"><span class="document-status" :class="`status-${ui.form.status}`">{{ ui.statusLabel }}</span><template v-if="!isPurchaseApplication"><span>本单应付 <strong>{{ formatMoney(ui.purchaseOrderPayable) }}</strong></span><span>已付金额 <strong>{{ formatMoney(ui.form.currentPayment) }}</strong></span><span v-if="ui.readOnly">已确认应付 <strong>{{ formatMoney(ui.form.confirmedPayable) }}</strong></span><span v-if="ui.readOnly">已核销 <strong>{{ formatMoney(ui.form.allocatedAmount) }}</strong></span><span>未付应付 <strong class="red">{{ formatMoney(ui.currentPayable) }}</strong></span></template></template>
+            <template v-else-if="isPurchaseOrder"><span class="document-status" :class="`status-${ui.form.status}`">{{ ui.statusLabel }}</span><template v-if="!isPurchaseApplication"><span>本单应付 <strong>{{ formatMoney(ui.purchaseOrderPayable) }}</strong></span><span>{{ unconfirmedPayment ? '待确认实付' : '已付金额' }} <strong>{{ formatMoney(ui.form.currentPayment) }}</strong></span><span v-if="ui.readOnly">已确认应付 <strong>{{ formatMoney(ui.form.confirmedPayable) }}</strong></span><span v-if="ui.readOnly">已核销 <strong>{{ formatMoney(ui.form.allocatedAmount) }}</strong></span><span>{{ unconfirmedPayment ? '预计未付' : '未付应付' }} <strong class="red">{{ formatMoney(ui.currentPayable) }}</strong></span></template></template>
             <template v-else-if="isPurchaseReturn">
               <span class="document-status" :class="`status-${ui.form.status}`">{{ ui.statusLabel }}</span>
               <span>原库存成本 <strong>{{ formatMoney(ui.totalOriginalCost) }}</strong></span><span>确认退货金额 <strong>{{ formatMoney(ui.totalReturnAmount) }}</strong></span><span>价格差异 <strong :class="{ red: ui.totalDifference !== 0 }">{{ formatMoney(ui.totalDifference) }}</strong></span>
@@ -413,6 +438,25 @@
       <div v-if="ui.validationHint?.key" :ref="ui.setValidationHintRef" class="validation-hint" :class="ui.validationHintPlacement" :style="ui.validationHintStyle" role="alert"><TriangleAlert :size="18" aria-hidden="true" /><span><template v-for="(part, index) in validationMessageParts" :key="index"><strong v-if="part.important">{{ part.text }}</strong><template v-else>{{ part.text }}</template></template></span></div>
       <div v-if="ui.notice?.visible" class="page-notice" :class="{ error: ui.notice.type === 'error', 'purchase-order-notice': isPurchaseOrder || isPurchaseReturn }" :role="ui.notice.type === 'error' ? 'alert' : 'status'"><template v-if="isPurchaseOrder || isPurchaseReturn"><CircleAlert v-if="ui.notice.type === 'error'" :size="19" aria-hidden="true" /><CircleCheck v-else :size="19" aria-hidden="true" /></template>{{ ui.notice.message }}</div>
     </Teleport>
+    <CustomModal :visible="Boolean(purchaseConfirmation)" :title="purchaseConfirmation === 'over' ? '确认超收' : '确认采购记账'" message=""
+      :confirm-text="purchaseConfirmation === 'over' ? '确认超收入库' : '确认审核并记账'"
+      :confirm-disabled="ui.saving || (purchaseConfirmation === 'over' && !overReceiptReason.trim())"
+      @cancel="purchaseConfirmation = ''" @confirm="confirmPurchase">
+      <template #content>
+        <div v-if="purchaseConfirmation === 'over'" class="receipt-confirm">
+          <p>本批实收超过待收数量，库存和应付将按实收计算。</p>
+          <p v-for="line in excessLines" :key="line.id">
+            {{ line.name }} · 待收 {{ line.expected }} · 本次 {{ line.quantity }} · <strong class="red">超收 {{ -line.remaining }}{{ line.unit }}</strong>
+          </p>
+          <textarea v-model="overReceiptReason" rows="3" maxlength="300" aria-label="超收原因" placeholder="请填写超收原因（必填）" />
+        </div>
+        <div v-else-if="purchaseConfirmation === 'payment'">
+          <p v-if="ui.form.paidAmount">此单已有公对公流水 ¥ {{ formatMoney(ui.form.paidAmount) }}，审核时会冲回已变更的流水，金额与账户均未变时保留原流水。</p>
+          <p v-if="ui.form.paymentMethod === 'bank_transfer' && Number(ui.form.currentPayment) > 0">审核后系统账本将记录 {{ ui.selectedPaymentAccount?.label }} 实付 <strong>¥ {{ formatMoney(ui.form.currentPayment) }}</strong>。</p>
+          <p>此操作只更新系统账本，不发起银行转账。</p>
+        </div>
+      </template>
+    </CustomModal>
     <CustomModal :visible="Boolean(confirmation)" :title="confirmationContent.title || ''" :message="confirmationContent.message || ''" @confirm="confirmAction" @cancel="confirmation = ''" />
     <CustomModal :visible="Boolean(ui.showModal)" :title="ui.modalTitle || '操作失败'" :message="ui.modalMessage || ''" :show-cancel="false" type="error" @confirm="ui.closeModal?.()" @cancel="ui.closeModal?.()" />
     <PrintTemplateSelector v-if="ui.config.printType" :visible="ui.printTemplateDialogOpen" :business-type="ui.config.printType" :title="`${ui.config.title}打印`" :document-number="ui.printNumber" :variables="ui.printVariables" @close="ui.closePrintTemplateDialog" />
@@ -424,6 +468,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Check, CircleAlert, CircleCheck, Eye, EyeOff, Pencil, Plus, RefreshCw, RotateCcw, Save, Send, Trash2, TriangleAlert, X } from '@lucide/vue'
 import CustomModal from '@/components/CustomModal.vue'
+import { receiptDifferences } from '@/utils/purchaseReceiptProgress'
 import PrintTemplateSelector from '@/components/print/PrintTemplateSelector.vue'
 import { DOCUMENT_ACTIONS, DOCUMENT_TYPES, money } from '@/composables/documents/documentModels'
 import { useBusinessDocument } from '@/composables/documents/useBusinessDocument'
@@ -508,6 +553,27 @@ const purchasePersonLabel = computed(() => {
   if (!name) return '请选择采购人'
   return ui.purchasePeople.some(employee => employee.displayName === name) ? name : `${name}（历史记录）`
 })
+const latestReview = computed(() => ui.form.reviewHistory?.at(-1))
+const unconfirmedPayment = computed(() => ['draft', 'pending', 'rejected'].includes(ui.form.status))
+const editingReceipt = computed(() => isPurchase.value && ui.purchaseOrderId && !ui.readOnly)
+const differences = computed(() => receiptDifferences(editingReceipt.value ? ui.form.items : []))
+const differenceFor = item => differences.value.get(String(item.purchaseOrderItemId))
+const excessLines = computed(() => Array.from(differences.value.values()).filter(line => line.remaining < 0))
+const fillRemaining = (item, index) => {
+  const line = differenceFor(item)
+  if (!line) return
+  item.quantity = Math.max(0, Number((line.remaining + Number(item.quantity || 0)).toFixed(4)))
+  ui.onQuantityInput(index)
+  dismissHint(`item-quantity-${index}`)
+}
+const purchaseConfirmation = ref('')
+const overReceiptReason = ref('')
+const confirmPurchase = () => {
+  const over = purchaseConfirmation.value === 'over'
+  if (over && !overReceiptReason.value.trim()) return
+  purchaseConfirmation.value = ''
+  ui.save(over ? { confirmOverReceipt: true, overReceiptReason: overReceiptReason.value.trim() } : undefined)
+}
 const confirmation = ref('')
 const confirmationContent = computed(() => ({
   clear: { title: '确认清空', message: '确定清空当前填写的数据？' },
@@ -627,6 +693,15 @@ const submitDocument = (event, status) => {
     ui.showValidationHint(key, message)
     return
   }
+  if (editingReceipt.value && excessLines.value.length) {
+    purchaseConfirmation.value = 'over'
+    return
+  }
+  if (isPurchaseOrder.value && ui.auditMode && (Number(ui.form.paidAmount) > 0
+    || (ui.form.paymentMethod === 'bank_transfer' && Number(ui.form.currentPayment) > 0))) {
+    purchaseConfirmation.value = 'payment'
+    return
+  }
   ui.save(status)
 }
 watch(() => ui.loading, loading => {
@@ -660,6 +735,14 @@ defineExpose({ ui })
 </script>
 
 <style scoped>
+.fill-remaining, .receipt-delta { display: block; margin: 0 auto 4px; font-size: 12px; line-height: 18px; color: #08755e; }
+.fill-remaining { cursor: pointer; background: #ebf8f3; border: 0; border-radius: 4px; padding: 1px 6px; }
+.fill-remaining:hover { background: #cfefe2; }
+.receipt-delta.red, .review-note strong { color: #b94020; }
+.purchase-flow-callout.review-note { background: #fff7ed; border-color: #fed7aa; overflow-wrap: anywhere; }
+.payment-tip { color: #52616c; flex-basis: 100%; line-height: 1.6; }
+.receipt-confirm { max-height: 50vh; overflow-y: auto; text-align: left; }
+.receipt-confirm textarea { box-sizing: border-box; margin-top: 8px; width: 100%; padding: 8px; border: 1px solid #d4dde3; border-radius: 6px; font: inherit; }
 .business-document-form, .business-document-form * { box-sizing: border-box; letter-spacing: 0; }
 .business-document-form { color: #17212b; background: #fff; border: 1px solid #e3e8ec; border-radius: 6px; font-size: 13px; }
 form, fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
@@ -889,7 +972,7 @@ fieldset:disabled .save-button, fieldset:disabled .btn-icon, fieldset:disabled .
 .btn-icon { display: inline-flex; align-items: center; justify-content: center; padding: 0; vertical-align: middle; }
 .document-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .document-status { display: inline-flex; align-items: center; min-height: 25px; padding: 3px 9px; border-radius: 999px; background: #f1f2f4; color: #596579; font-size: 12px; font-weight: 600; }
-.business-document-form[data-document-type="purchase-order"] .document-status:is(.status-pending, .status-draft) { background: #fff1f2; color: #b4232f; }
+.business-document-form[data-document-type="purchase-order"] .document-status:is(.status-pending, .status-draft, .status-rejected) { background: #fff1f2; color: #b4232f; }
 .document-status:is(.status-approved, .status-partial, .status-completed) { background: #eaf8f1; color: #13734f; }
 .document-status.status-audited { background: #e7f5f8; color: #16647a; }
 .document-status.status-reversed { background: #fff3df; color: #a4510b; }

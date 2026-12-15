@@ -351,7 +351,8 @@ def _normalize_items(conn, receipt_type, raw_items, require_valid=False, default
 def _document_values(conn, data, existing=None, for_post=False):
     existing = existing or {}
     receipt_type = _type(data.get('type', data.get('receiptType', existing.get('receipt_type'))))
-    status = _status(data.get('status', existing.get('status', 'draft')))
+    previous_status = existing.get('status', 'draft')
+    status = _status(data.get('status', 'draft' if previous_status == 'rejected' else previous_status))
     if for_post:
         status = 'reviewed'
     require_valid = for_post or _is_audited(status)
@@ -469,7 +470,7 @@ def _document_values(conn, data, existing=None, for_post=False):
 
 
 def _validate_purchase_link(conn, purchase_order_id, supplier_id, items, receipt_type, require_valid=False):
-    """Validate the purchase association without limiting the actual received quantity."""
+    """Read current quantities and pricing before checking the submitted batch."""
     order = conn.execute(
         'SELECT * FROM purchase_orders WHERE id = ?', (purchase_order_id,)
     ).fetchone()
@@ -528,6 +529,33 @@ def _validate_purchase_link(conn, purchase_order_id, supplier_id, items, receipt
         raise ValueError('采购入库必须关联采购订单明细')
 
 
+def _check_receipt_difference(conn, values, data):
+    """Run inside the write transaction after checking for a replay."""
+    order = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (values['purchase_order_id'],)).fetchone()
+    if order['status'] not in ('approved', 'partial'):
+        raise FinanceError('采购订单已完成或不可收货，请刷新列表', 409)
+    if json.loads(order['short_closure'] or '{}').get('status') == 'pending':
+        raise FinanceError('短收结案待采购确认，暂不能继续收货', 409)
+    check_version({'version': data.get('purchaseOrderVersion')}, order)
+    totals = {}
+    for item in values['items']:
+        key = item['purchase_order_item_id']
+        if not key or item['received_qty'] <= 0:
+            raise FinanceError('请选择订单明细并填写正数实收数量')
+        if item['expected_qty'] <= 1e-7:
+            raise FinanceError('该明细已经收齐，请刷新后重试', 409)
+        totals[key] = totals.get(key, 0) + item['received_qty']
+    excess = [item['product_name'] for item in values['items']
+              if totals[item['purchase_order_item_id']] - item['expected_qty'] > 1e-7]
+    if not excess:
+        return None
+    reason = data.get('overReceiptReason')
+    if (data.get('confirmOverReceipt') is not True or not isinstance(reason, str)
+            or not 1 <= len(reason.strip()) <= 300 or data.get('purchaseOrderVersion') is None):
+        raise FinanceError(f"{excess[0]} 超过待收数量，请核对最新余量、填写超收原因并确认", 409)
+    return reason.strip()
+
+
 def _serialize_item(row, default_warehouse_id=None, default_product_type=None):
     item = dict(row)
     item['productType'] = item.pop('product_type', None) or default_product_type
@@ -561,6 +589,8 @@ def _serialize_item(row, default_warehouse_id=None, default_product_type=None):
 
 def _serialize_document(conn, row, include_items=True):
     document = dict(row)
+    document['reviewHistory'] = json.loads(document.pop('purchase_review', None) or '[]')
+    document['overReceiptReason'] = document.pop('over_receipt_reason', None) or ''
     supplier = conn.execute(
         'SELECT supplier_name FROM suppliers WHERE id = ?',
         (row['supplier_id'],),
@@ -711,6 +741,7 @@ def _notify_inbound_audit(conn, row, warehouse_ids, event_version='submitted'):
 
 
 def _complete_inbound_audit_notifications(conn, inbound_id):
+    complete_audit_notifications(conn, 'purchase_inbound_correction', inbound_id)
     complete_audit_notifications(conn, 'stock_inbound', inbound_id)
     complete_audit_notifications(conn, 'purchase_inbound', inbound_id)
 
@@ -1014,7 +1045,7 @@ def list_stock_inbounds():
             params.append(_type(receipt_type))
         if status:
             sql += ' AND status = ?'
-            params.append(_status(status))
+            params.append('rejected' if status == 'rejected' else _status(status))
         sql += ' ORDER BY id DESC'
         rows = conn.execute(sql, params).fetchall()
         return jsonify([_serialize_document(conn, row) for row in rows])
@@ -1054,8 +1085,11 @@ def create_stock_inbound():
                         item['warehouseId'] for item in replay['stockIn']['items']
                     ])
                     return jsonify(replay)
+                reason = _check_receipt_difference(conn, values, data) if should_post else None
                 row = _document_insert(conn, values)
                 if should_post:
+                    if reason:
+                        conn.execute('UPDATE stock_inbounds SET over_receipt_reason = ? WHERE id = ?', (reason, row['id']))
                     row, saved_values = _existing_values(conn, row['id'])
                     row = _post_saved_inbound(conn, row, saved_values)
                 elif row['status'] == 'draft':
@@ -1107,8 +1141,9 @@ def update_stock_inbound(inbound_id):
                 if is_independent_purchase(old_row) and not is_independent_purchase(values):
                     raise ValueError('独立采购入库须由采购人员审核，不能变更审核流程')
                 should_post = values['status'] == 'draft' and bool(values['purchase_order_id'])
+                reason = _check_receipt_difference(conn, values, data) if should_post else None
                 now = _now()
-                document_no = old_row['document_no'] if old_row['purchase_order_id'] else values['document_no'] or old_row['document_no']
+                document_no = old_row['document_no'] if old_row['purchase_order_id'] or old_row['purchase_review'] else values['document_no'] or old_row['document_no']
                 _validate_document_number(conn, document_no, values.get('purchase_order_id'), inbound_id)
                 conn.execute(
                     '''
@@ -1128,8 +1163,8 @@ def update_stock_inbound(inbound_id):
                 )
                 conn.execute('DELETE FROM stock_inbound_items WHERE inbound_id = ?', (inbound_id,))
                 conn.execute(
-                    "UPDATE stock_inbounds SET settlement_type = ?, settlement_remark = ?, version = version + 1 WHERE id = ?",
-                    (values['settlement_type'], values['settlement_remark'], inbound_id),
+                    "UPDATE stock_inbounds SET settlement_type = ?, settlement_remark = ?, over_receipt_reason = ?, version = version + 1 WHERE id = ?",
+                    (values['settlement_type'], values['settlement_remark'], reason, inbound_id),
                 )
                 _insert_items(conn, inbound_id, values['receipt_type'], values['items'])
                 row = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()

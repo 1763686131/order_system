@@ -12,9 +12,26 @@ from utils.permission_catalog import (
 
 
 AUDIT_NOTIFICATION_CONFIG = {
+    "purchase_short_close": {
+        "permission": ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["purchase_order"],
+        "entry_permission": ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["orders"],
+        "title": "短收结案待确认",
+        "route": "admin-purchase-orders",
+    },
+    "purchase_application_correction": {
+        "permission": ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"],
+        "title": "采购申请待修改",
+        "route": "admin-purchase-inbound",
+        "query": {"view": "applications"},
+    },
+    "purchase_inbound_correction": {
+        "permission": ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"],
+        "title": "独立入库待修改",
+        "route": "admin-purchase-inbound",
+    },
     "purchase_order": {
         "permission": ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["purchase_order"],
-        "title": "閲囪喘璁㈠崟寰呭鏍?",
+        "title": "采购订单待审核",
         "route": "admin-purchase-orders",
     },
     "purchase_inbound": {

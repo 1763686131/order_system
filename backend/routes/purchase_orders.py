@@ -147,7 +147,7 @@ def _normalize_items(conn, raw_items, existing_items=None, store_id=None, preser
             specification = _text(raw.get("specification", raw.get("spec")), 180)
             unit = _text(raw.get("unit", raw.get("unitName")), 40)
 
-        ordered = _number(raw.get("orderedQty", raw.get("quantity", raw.get("qty"))))
+        ordered = _number(raw.get("orderedQty", raw.get("quantity", raw.get("qty", raw.get("ordered_qty")))))
         if ordered <= 0:
             raise ValueError("申请数量必须大于 0")
         if preserve_request and (
@@ -163,7 +163,7 @@ def _normalize_items(conn, raw_items, existing_items=None, store_id=None, preser
         if actual is not None and actual <= 0:
             raise ValueError("实际采购数量必须大于 0")
         purchase_quantity = actual if actual is not None else ordered
-        price_value = raw.get("unitPrice", raw.get("price"))
+        price_value = raw.get("unitPrice", raw.get("price", raw.get("unit_price")))
         unit_price = None if price_value in (None, "") else _number(price_value)
         if unit_price is not None and unit_price < 0:
             raise ValueError("采购单价不能为负数")
@@ -374,7 +374,9 @@ def _order_values(conn, data, existing=None, audit=False, allow_request_edit=Fal
     total_tax = sum((Decimal(str(item["tax_amount"])) for item in items), Decimal("0"))
     return {
         **_purchase_finance_values(conn, data, existing, total_amount + total_tax, store_id),
-        "order_no": _text(data.get("orderNo", data.get("order_no", existing.get("order_no"))), 80),
+        "order_no": existing["order_no"] if existing.get("purchase_review") else _text(
+            data.get("orderNo", data.get("order_no", existing.get("order_no"))), 80
+        ),
         "order_date": order_date,
         "expected_date": _text(data.get("expectedDate", data.get("expected_date", existing.get("expected_date"))), 20),
         "store_id": store_id,
@@ -394,6 +396,15 @@ def _supplier_payable(conn, supplier_ids):
     if not supplier_ids:
         return 0.0
     return sum(balance(conn, supplier_id)["payableBalance"] for supplier_id in supplier_ids)
+
+
+def _receipt_percent(received, planned):
+    if not planned:
+        return 0
+    if planned - received <= 1e-7:
+        return 100
+    return min(99.99, float((Decimal(str(received)) * 100 / Decimal(str(planned))).quantize(
+        _MONEY_QUANT, rounding=ROUND_HALF_UP)))
 
 
 def _serialize_item(row):
@@ -421,7 +432,7 @@ def _serialize_item(row):
     item["receivedQty"] = received
     item["remainingQty"] = max(0, purchase_quantity - received)
     item["overReceivedQty"] = max(0, received - purchase_quantity)
-    item["fulfillmentProgress"] = min(100, round(received / purchase_quantity * 100, 2)) if purchase_quantity else 0
+    item["fulfillmentProgress"] = _receipt_percent(received, purchase_quantity)
     item["unitPrice"] = item.pop("unit_price", None)
     item["amount"] = amount
     item["taxRate"] = item.pop("tax_rate", 0) or 0
@@ -444,6 +455,8 @@ def _serialize_item(row):
 
 def _serialize_order(conn, row, include_items=True):
     order = dict(row)
+    order["reviewHistory"] = json.loads(order.pop("purchase_review", None) or "[]")
+    order["shortClosure"] = json.loads(order.pop("short_closure", None) or "null")
     supplier = conn.execute(
         "SELECT supplier_name FROM suppliers WHERE id = ?", (row["supplier_id"],)
     ).fetchone()
@@ -465,7 +478,10 @@ def _serialize_order(conn, row, include_items=True):
     order["otherFees"] = order.pop("other_fees", 0) or 0
     order["settlementAccount"] = order.pop("settlement_account", "") or ""
     order["currentPayment"] = order.pop("current_payment", 0) or 0
-    order["paidAmount"] = order["currentPayment"]
+    pending = order["status"] in ("draft", "pending", "rejected")
+    previous = _active_order_payment(conn, row["id"]) if pending else None
+    order["paidAmount"] = -previous["delta_cents"] / 100 if previous else (0 if pending else order["currentPayment"])
+    order["pendingPayment"] = pending and order["currentPayment"] > 0
     order["invoiceRequired"] = bool(order.pop("invoice_required", 0))
     order["paymentMethod"] = order.pop("payment_method", "") or ""
     order["paymentAccountId"] = order.pop("payment_account_id", None)
@@ -534,7 +550,10 @@ def _serialize_order(conn, row, include_items=True):
     order["estimatedAmount"] = max(0.0, order_payable_base + float(order["otherFees"] or 0))
     order.update(source_summary(conn, "purchase_order_id", row["id"]))
     estimated_amount = float(order["estimatedAmount"] or 0)
-    current_payment = float(order["currentPayment"] or 0)
+    current_payment = float(order["paidAmount"] or 0)
+    if order["shortClosure"] and order["shortClosure"]["status"] == "closed":
+        estimated_amount = order["confirmedPayable"]
+        order["estimatedAmount"] = estimated_amount
     order["estimatedUnpaidAmount"] = max(0.0, round(estimated_amount - current_payment, 2))
     order["prepaidAmount"] = max(0.0, round(current_payment - estimated_amount, 2))
     order["purchasePaymentStatus"] = (
@@ -546,14 +565,14 @@ def _serialize_order(conn, row, include_items=True):
     order["orderPayable"] = order["confirmedPayable"]
     order["currentPayable"] = (
         order["unpaidAmount"] if order["payableCount"] else
-        max(0.0, round(order["estimatedAmount"] - float(order["currentPayment"]), 2))
+        max(0.0, round(order["estimatedAmount"] - current_payment, 2))
     )
     order["unpaidAmount"] = order["currentPayable"]
     if not order["payableCount"]:
         order["invoiceStatus"] = "unbilled" if order["invoiceRequired"] else "not_required"
         order["paymentStatus"] = (
             "paid" if order["currentPayable"] <= 0 else
-            "partial" if order["currentPayment"] > 0 else "unpaid"
+            "partial" if current_payment > 0 else "unpaid"
         )
     order["supplierPayable"] = _supplier_payable(conn, selected_supplier_ids)
     from utils.purchase_invoice_orders import order_invoice_summary
@@ -566,10 +585,11 @@ def _serialize_order(conn, row, include_items=True):
         sum(item["actualPurchaseQty"] for item in items)
         if items and all(item["actualPurchaseQty"] is not None for item in items) else None
     )
-    units = {item["unit"] for item in items}
+    planned = [item for item in items if item["effectivePurchaseQty"] > 0]
+    units = {(item["unit"] or "").strip() for item in planned}
     order["progressBasis"] = "quantity" if len(units) == 1 else "lines"
-    order["completedLineCount"] = sum(item["remainingQty"] <= 0.0000001 for item in items)
-    order["totalLineCount"] = len(items)
+    order["completedLineCount"] = sum(item["remainingQty"] <= 0.0000001 for item in planned)
+    order["totalLineCount"] = len(planned)
     order["receivedQuantity"] = sum(item["receivedQty"] for item in items)
     receipts = conn.execute(
         """SELECT COUNT(*) AS count,
@@ -585,9 +605,13 @@ def _serialize_order(conn, row, include_items=True):
         order["originInboundNo"] = receipts["origin_no"]
         order["settlementType"] = receipts["settlement_type"]
     order["hasInbound"] = order["inboundCount"] > 0
-    order["fulfillmentProgress"] = min(100, round(
-        (order["receivedQuantity"] / order["totalQuantity"] if order["progressBasis"] == "quantity" and order["totalQuantity"]
-         else order["completedLineCount"] / len(items) if items else 0) * 100, 2))
+    if order["progressBasis"] == "quantity":
+        target = sum(item["effectivePurchaseQty"] for item in planned)
+        fulfilled = sum(item["effectivePurchaseQty"] if item["remainingQty"] <= 1e-7
+                        else max(0, item["receivedQty"]) for item in planned)
+    else:
+        target, fulfilled = len(planned), order["completedLineCount"]
+    order["fulfillmentProgress"] = _receipt_percent(fulfilled, target)
     return order
 
 
@@ -626,7 +650,7 @@ def _serialize_received_purchase_order(conn, row):
         **inbound, "orderId": f"warehouse-inbound-{row['id']}",
         "sourceType": "warehouse-inbound", "inboundId": row["id"],
         "orderNo": inbound["documentNo"], "orderDate": inbound["documentDate"],
-        "status": "completed" if completed else "pending",
+        "status": "completed" if completed else "rejected" if row["status"] == "rejected" else "pending",
         "auditedAt": inbound["procurementAuditedAt"], "auditedBy": inbound["procurementAuditedBy"],
         "inboundStatus": inbound["status"], "expectedDate": inbound["documentDate"],
         "items": items, "orderItems": items,
@@ -714,8 +738,8 @@ def _make_order_no(order_date, order_id):
     return f"CG{str(order_date).replace('-', '')[:8]}{int(order_id):04d}"
 
 
-def _reverse_order_bank_payment(conn, order_id):
-    original = conn.execute(
+def _active_order_payment(conn, order_id):
+    return conn.execute(
         """SELECT t.* FROM bank_account_transactions t
            WHERE t.source_type = 'purchase_order_payment' AND t.source_id = ?
              AND t.reversal_of_id IS NULL
@@ -725,6 +749,9 @@ def _reverse_order_bank_payment(conn, order_id):
            ORDER BY t.id DESC LIMIT 1""",
         (order_id,),
     ).fetchone()
+
+def _reverse_order_bank_payment(conn, order_id):
+    original = _active_order_payment(conn, order_id)
     if not original:
         return
     account = conn.execute(
@@ -755,6 +782,14 @@ def _reverse_order_bank_payment(conn, order_id):
 
 def _post_order_bank_payment(conn, order, source_type="purchase_order_payment"):
     payment_cents = cents(order["current_payment"])
+    # Older pending orders may already have a payment. Keep a matching entry intact.
+    previous = _active_order_payment(conn, order["id"])
+    if previous:
+        if (order["payment_method"] == "bank_transfer"
+                and order["payment_account_id"] == previous["bank_account_id"]
+                and order["store_id"] == previous["store_id"] and payment_cents == -previous["delta_cents"]):
+            return
+        _reverse_order_bank_payment(conn, order["id"])
     if order["payment_method"] != "bank_transfer" or payment_cents <= 0:
         return
     account = conn.execute(
@@ -818,8 +853,8 @@ def _convert_independent_receipt(conn, receipt, items, finance):
             auditor, receipt["created_at"], audited_at,
         ),
     ).lastrowid
-    conn.execute("UPDATE purchase_orders SET order_no = ? WHERE id = ?",
-                 (_make_order_no(receipt["document_date"], order_id), order_id))
+    conn.execute("UPDATE purchase_orders SET order_no = ?, purchase_review = ? WHERE id = ?",
+                 (_make_order_no(receipt["document_date"], order_id), receipt["purchase_review"], order_id))
     _insert_items(conn, order_id, order_items)
     for order_item, inbound_item in zip(order_items, items):
         inbound_item["purchase_order_item_id"] = order_item["id"]
@@ -876,7 +911,7 @@ def list_purchase_orders():
                 scoped, inbound_params = scope_sql(alias="stock_inbounds")
                 received = conn.execute(
                     """SELECT * FROM stock_inbounds WHERE purchase_order_id IS NULL AND document_source = 'other'
-                       AND status IN ('draft', 'reviewed', 'posted')
+                       AND status IN ('draft', 'rejected', 'reviewed', 'posted')
                        AND (settlement_type = 'pending_supplier' OR procurement_audited_at IS NOT NULL)"""
                     + scoped + " ORDER BY document_date DESC, id DESC", inbound_params,
                 ).fetchall()
@@ -911,7 +946,7 @@ def get_received_purchase_order(inbound_id):
             if row["purchase_order_id"]:
                 order = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (row["purchase_order_id"],)).fetchone()
                 return jsonify(_serialize_order(conn, order))
-            if row["status"] not in ("draft", "reviewed", "posted") or not (
+            if row["status"] not in ("draft", "rejected", "reviewed", "posted") or not (
                 is_independent_purchase(row) or row["procurement_audited_at"]
             ):
                 raise FinanceError("该单据不在采购审核流程中", 409)
@@ -1035,6 +1070,8 @@ def get_available_inbound(order_id):
             return jsonify({"success": False, "message": "采购订单不存在"}), 404
         if not store_is_visible(conn, row["store_id"]):
             return jsonify({"success": False, "message": "所属门店已停用"}), 404
+        if json.loads(row["short_closure"] or "{}").get("status") == "pending":
+            return jsonify({"success": False, "message": "短收结案待采购确认，暂不能继续收货"}), 409
         if row["status"] not in ("approved", "partial"):
             return jsonify({"success": False, "message": "采购订单未审核或已完成入库，不能创建补充入库"}), 409
         try:
@@ -1107,8 +1144,8 @@ def update_purchase_application(order_id):
                 row, existing = _existing_values(conn, order_id)
                 if not row or row["source_type"] != "inbound-application":
                     return jsonify({"success": False, "message": "采购申请不存在"}), 404
-                if row["status"] not in ("draft", "pending"):
-                    return jsonify({"success": False, "message": "只有草稿或待审核的采购申请可以编辑"}), 409
+                if row["status"] not in ("draft", "pending", "rejected"):
+                    return jsonify({"success": False, "message": "采购申请已审核，不能编辑"}), 409
                 check_scope(row["store_id"])
                 check_version(data, row)
                 if conn.execute(
@@ -1117,6 +1154,7 @@ def update_purchase_application(order_id):
                 ).fetchone():
                     raise FinanceError("采购申请已被入库，不能修改", 409)
                 values = _order_values(conn, application, existing, allow_request_edit=True)
+                complete_audit_notifications(conn, "purchase_application_correction", order_id)
                 now = _now()
                 conn.execute(
                     """
@@ -1139,13 +1177,13 @@ def update_purchase_application(order_id):
                 conn.execute("DELETE FROM purchase_order_items WHERE order_id = ?", (order_id,))
                 _insert_items(conn, order_id, values["items"])
                 updated = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (order_id,)).fetchone()
-                if row["status"] == "pending" and values["status"] != "pending":
+                if row["status"] == "pending":
                     complete_audit_notifications(conn, "purchase_order", order_id)
                 if values["status"] == "pending":
                     create_audit_notifications(
                         conn, "purchase_order", order_id, updated["order_no"],
                         f"采购订单 {updated['order_no']} 已提交，请及时审核。",
-                        event_version=f"submitted:{now}",
+                        event_version=f"submitted:{updated['version']}",
                     )
                 return jsonify({"success": True, "purchaseOrder": _serialize_order(conn, updated)})
     except FinanceError as exc:
@@ -1192,7 +1230,6 @@ def _create_purchase_order(data, source_type):
                     )
                 _insert_items(conn, order_id, values["items"])
                 row = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (order_id,)).fetchone()
-                _post_order_bank_payment(conn, row)
                 if values["status"] == "pending":
                     create_audit_notifications(
                         conn, "purchase_order", order_id, row["order_no"],
@@ -1220,7 +1257,9 @@ def update_purchase_order(order_id):
                 row, existing = _existing_values(conn, order_id)
                 if not row:
                     return jsonify({"success": False, "message": "采购订单不存在"}), 404
-                if row["status"] not in ("draft", "pending"):
+                if row["source_type"] == "inbound-application":
+                    raise FinanceError("请在采购执行中修改采购申请", 409)
+                if row["status"] not in ("draft", "pending", "rejected"):
                     return jsonify({"success": False, "message": "已审核或已入库的采购订单不能编辑"}), 409
                 check_scope(row["store_id"])
                 check_version(data, row)
@@ -1228,7 +1267,6 @@ def update_purchase_order(order_id):
                     return jsonify({"success": False, "message": "已有入库数量的采购订单不能编辑"}), 409
                 values = _order_values(conn, data, existing)
                 now = _now()
-                _reverse_order_bank_payment(conn, order_id)
                 conn.execute(
                     """
                     UPDATE purchase_orders SET order_no = ?, order_date = ?, expected_date = ?, store_id = ?,
@@ -1250,14 +1288,13 @@ def update_purchase_order(order_id):
                 conn.execute("DELETE FROM purchase_order_items WHERE order_id = ?", (order_id,))
                 _insert_items(conn, order_id, values["items"])
                 updated = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (order_id,)).fetchone()
-                _post_order_bank_payment(conn, updated)
-                if row["status"] == "pending" and values["status"] != "pending":
+                if row["status"] == "pending":
                     complete_audit_notifications(conn, "purchase_order", order_id)
                 if values["status"] == "pending":
                     create_audit_notifications(
                         conn, "purchase_order", order_id, updated["order_no"],
                         f"采购订单 {updated['order_no']} 已提交，请及时审核。",
-                        event_version=f"submitted:{now}",
+                        event_version=f"submitted:{updated['version']}",
                     )
                 return jsonify({"success": True, "purchaseOrder": _serialize_order(conn, updated)})
     except FinanceError as exc:
@@ -1330,6 +1367,150 @@ def delete_purchase_inbound_application(order_id):
         return jsonify({"success": False, "message": str(exc)}), exc.status
 
 
+def _review_reason(data):
+    reason = data.get("reason")
+    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 300:
+        raise FinanceError("请填写原因，最多 300 字")
+    return reason.strip()
+
+
+def _require_current_version(data, row):
+    if data.get("version") is None:
+        raise FinanceError("缺少单据版本，请刷新后重试", 409)
+    check_version(data, row)
+
+
+@purchase_orders_bp.post("/purchase-orders/<int:document_id>/reject", defaults={"inbound": False})
+@purchase_orders_bp.post("/purchase-orders/inbound/<int:document_id>/reject", defaults={"inbound": True})
+@require_admin_permission(ADMIN_PURCHASE_ORDER_PERMISSIONS["audit"])
+def reject_purchase_document(document_id, inbound):
+    from routes.supplier_finance import inbound_row
+    from routes.stock_inbounds import _complete_inbound_audit_notifications, _inbound_has_stock_movements
+
+    if not admin_permission_granted(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["orders"]):
+        return jsonify({"success": False, "message": "无权退回采购单据"}), 403
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "message": "退回信息格式有误"}), 400
+    try:
+        with _write_lock, get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if inbound:
+                row, items = inbound_row(conn, document_id)
+                if row["status"] != "draft" or row["procurement_audited_at"] or _inbound_has_stock_movements(conn, row):
+                    raise FinanceError("仅未入库的待审核独立入库单可退回", 409)
+                document_no = row["document_no"]
+            else:
+                row, existing = _existing_values(conn, document_id)
+                if not row:
+                    raise FinanceError("采购单据不存在", 404)
+                check_scope(row["store_id"])
+                if row["status"] != "pending":
+                    raise FinanceError("仅待审核采购单据可退回", 409)
+                items = existing["_items"]
+                document_no = row["order_no"]
+            _require_current_version(data, row)
+            item_id = _optional_int(data.get("itemId"), "明细编号")
+            if item_id is not None and not any(item["id"] == item_id for item in items):
+                raise FinanceError("退回明细与单据不匹配，请刷新")
+            now = _now()
+            reason = _review_reason(data)
+            history = json.loads(row["purchase_review"] or "[]")
+            history.append({
+                "by": current_identity(), "at": now, "version": row["version"], "reason": reason,
+                "lines": [{"number": i, "productName": item["product_name"], "unit": item["unit"],
+                           "quantity": item["received_qty" if inbound else "ordered_qty"],
+                           "batchNo": item.get("batch_no") or "", "flagged": item["id"] == item_id}
+                          for i, item in enumerate(items, 1)],
+            })
+            table = "stock_inbounds" if inbound else "purchase_orders"
+            conn.execute(
+                f"UPDATE {table} SET status = 'rejected', purchase_review = ?, updated_at = ?, version = version + 1 WHERE id = ?",
+                (json.dumps(history, ensure_ascii=False), now, document_id),
+            )
+            if inbound:
+                _complete_inbound_audit_notifications(conn, document_id)
+            else:
+                complete_audit_notifications(conn, "purchase_order", document_id)
+            if inbound or row["source_type"] == "inbound-application":
+                scope = [("store", row["store_id"])]
+                scope.extend(("warehouse", item["warehouse_id"]) for item in items if item["warehouse_id"])
+                create_audit_notifications(
+                    conn, "purchase_inbound_correction" if inbound else "purchase_application_correction",
+                    document_id, document_no, f"{document_no} 已退回，请修改后重新提交。{reason}",
+                    event_version=str(row["version"]), recipient_scope=scope,
+                )
+            return jsonify({"success": True, "message": "已退回修改"})
+    except FinanceError as exc:
+        return jsonify({"success": False, "message": str(exc)}), exc.status
+    except ValueError as exc:
+        return jsonify({"success": False, "message": str(exc)}), 400
+
+
+@purchase_orders_bp.post("/purchase-orders/<int:order_id>/short-close")
+def resolve_short_receipt(order_id):
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "message": "结案信息格式有误"}), 400
+    action = data.get("action")
+    if action not in ("request", "approve", "decline"):
+        return jsonify({"success": False, "message": "请选择短收结案操作"}), 400
+    is_request = action == "request"
+    branch = "inbound" if is_request else "orders"
+    if not admin_permission_granted(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"][branch]) or (
+            not is_request and not admin_permission_granted(ADMIN_PURCHASE_ORDER_PERMISSIONS["audit"])):
+        return jsonify({"success": False, "message": "无权处理短收结案"}), 403
+    try:
+        with _write_lock, get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row, existing = _existing_values(conn, order_id)
+            if not row:
+                raise FinanceError("采购订单不存在", 404)
+            check_scope(row["store_id"], [item["warehouse_id"] for item in existing["_items"] if item["warehouse_id"]])
+            _require_current_version(data, row)
+            closure = json.loads(row["short_closure"] or "{}")
+            if row["status"] != "partial" or row["inbound_deleted_at"]:
+                raise FinanceError("仅部分入库的订单可申请短收结案", 409)
+            if is_request == (closure.get("status") == "pending"):
+                raise FinanceError("短收申请状态已变化，请刷新", 409)
+            now = _now()
+            status = "partial"
+            if is_request:
+                if conn.execute("SELECT 1 FROM stock_inbounds WHERE purchase_order_id = ? AND status = 'draft'",
+                                (order_id,)).fetchone():
+                    raise FinanceError("请先处理未完成的收货草稿", 409)
+                history = closure.pop("history", [])
+                if closure:
+                    history.append(closure)
+                closure = {"status": "pending", "reason": _review_reason(data), "requestedBy": current_identity(),
+                           "requestedAt": now, "history": history}
+                create_audit_notifications(
+                    conn, "purchase_short_close", order_id, row["order_no"],
+                    f"{row['order_no']} 申请短收结案。{closure['reason']}", event_version=str(row["version"]),
+                    recipient_scope=[("store", row["store_id"])],
+                )
+            else:
+                if action == "approve":
+                    summary = _serialize_order(conn, row)
+                    if summary["advanceBilledAmount"] > 0:
+                        raise FinanceError("仍有已开票未到货金额，请先处理发票差额", 409)
+                    status = "completed"
+                else:
+                    closure["declineReason"] = _review_reason(data)
+                closure.update(status="closed" if action == "approve" else "declined",
+                               reviewedAt=now, reviewedBy=current_identity())
+                complete_audit_notifications(conn, "purchase_short_close", order_id)
+            conn.execute(
+                """UPDATE purchase_orders SET status = ?, short_closure = ?, updated_at = ?,
+                   version = version + 1 WHERE id = ?""",
+                (status, json.dumps(closure, ensure_ascii=False), now, order_id),
+            )
+            updated = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (order_id,)).fetchone()
+            return jsonify({"success": True, "purchaseOrder": _serialize_order(conn, updated)})
+    except FinanceError as exc:
+        return jsonify({"success": False, "message": str(exc)}), exc.status
+
+
 @purchase_orders_bp.route("/purchase-orders/<int:order_id>/audit", methods=["POST"])
 @require_admin_permission(ADMIN_PURCHASE_ORDER_PERMISSIONS["audit"])
 def audit_purchase_order(order_id):
@@ -1362,7 +1543,6 @@ def audit_purchase_order(order_id):
                 master_supplier_id = _validate_audit_items(conn, audit_items, audit_values["store_id"] if audit_values else row["store_id"])
                 if audit_values is not None:
                     now = _now()
-                    _reverse_order_bank_payment(conn, order_id)
                     conn.execute(
                         """
                         UPDATE purchase_orders SET order_no = ?, order_date = ?, expected_date = ?,
@@ -1392,8 +1572,7 @@ def audit_purchase_order(order_id):
                 )
                 complete_audit_notifications(conn, "purchase_order", order_id)
                 updated = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (order_id,)).fetchone()
-                if audit_values is not None:
-                    _post_order_bank_payment(conn, updated)
+                _post_order_bank_payment(conn, updated)
                 return jsonify(save_operation(conn, token, {"success": True, "message": "采购订单审核成功", "purchaseOrder": _serialize_order(conn, updated)}))
     except FinanceError as exc:
         return jsonify({"success": False, "message": str(exc)}), exc.status
@@ -1430,6 +1609,10 @@ def reverse_audit_purchase_order(order_id):
             ).fetchone()["quantity"]
             if float(received or 0) > 0:
                 return jsonify({"success": False, "message": "采购订单已有入库数量，不能反审核"}), 409
+            try:
+                _reverse_order_bank_payment(conn, order_id)
+            except FinanceError as exc:
+                return jsonify({"success": False, "message": str(exc)}), exc.status
             now = _now()
             conn.execute(
                 "UPDATE purchase_orders SET status = 'pending', audited_by = NULL, audited_at = NULL, updated_at = ?, version = version + 1 WHERE id = ?",

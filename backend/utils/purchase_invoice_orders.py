@@ -1,5 +1,6 @@
 """Order-backed invoices and their later allocation to actual inbound payables."""
 
+import json
 from decimal import Decimal, ROUND_HALF_UP
 
 from utils.supplier_ledger import FinanceError, amount, cents, check_scope, effective_sql
@@ -44,7 +45,7 @@ def ensure_schema(conn):
 def load_order_source(conn, item_id, supplier_id=None, store_id=None):
     from utils.supplier_settlement import positive_id
     row = conn.execute(
-        """SELECT p.*, o.store_id, o.order_no, o.order_date, o.status order_status
+        """SELECT p.*, o.store_id, o.order_no, o.order_date, o.status order_status, o.short_closure
            FROM purchase_order_items p JOIN purchase_orders o ON o.id = p.order_id
            WHERE p.id = ?""", (positive_id(item_id),),
     ).fetchone()
@@ -58,8 +59,17 @@ def load_order_source(conn, item_id, supplier_id=None, store_id=None):
     if not row["supplier_id"] or row["unit_price"] is None:
         raise FinanceError("采购订单明细必须有供应商和采购单价")
     base, tax = cents(row["amount"] or 0), cents(row["tax_amount"] or 0)
+    closed = row["order_status"] == "completed" and json.loads(row["short_closure"] or "{}").get("status") == "closed"
+    if closed:
+        actual = conn.execute(
+            f"""SELECT COALESCE(SUM(amount_excluding_tax_cents), 0), COALESCE(SUM(tax_amount_cents), 0)
+                FROM supplier_account_transactions t WHERE purchase_order_item_id = ?
+                AND source_type = 'stock_inbound' AND {effective_sql()}""", (row["id"],)
+        ).fetchone()
+        base, tax = actual
     return {
         **dict(row), "purchase_order_id": row["order_id"],
+        "actual_purchase_qty": row["received_qty"] if closed else row["actual_purchase_qty"],
         "amount_excluding_tax_cents": base, "tax_amount_cents": tax,
         "amount_including_tax_cents": base + tax,
     }
@@ -243,7 +253,12 @@ def order_invoice_summary(conn, order_id, actual_billed, actual_total, actual_st
         planned = conn.execute(
             "SELECT COALESCE(SUM(amount + tax_amount), 0) FROM purchase_order_items WHERE order_id = ?", (order_id,),
         ).fetchone()[0]
-        total = max(cents(planned), cents(actual_total))
+        closure = conn.execute(
+            "SELECT short_closure FROM purchase_orders WHERE id = ? AND status = 'completed' AND short_closure IS NOT NULL",
+            (order_id,),
+        ).fetchone()
+        closed = closure and json.loads(closure[0]).get("status") == "closed"
+        total = cents(actual_total) if closed else max(cents(planned), cents(actual_total))
         billed = cents(actual_billed) + pending
         result.update({
             "billedAmount": amount(billed), "unbilledAmount": amount(max(0, total - billed)),

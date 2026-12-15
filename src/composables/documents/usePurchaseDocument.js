@@ -78,6 +78,7 @@ export function usePurchaseDocument(props) {
   }))
   const statusLabel = computed(() => ({
     draft: purchaseOrderId.value ? '草稿' : '待采购审核',
+    rejected: '待修改',
     reviewed: '已入库', posted: '已入库', cancelled: '已作废', 'red-flushed': '已红冲'
   })[form.value.status])
   const totalPackages = computed(() => form.value.items.reduce((sum, item) => sum + (Number(item.expectedQty) || 0), 0))
@@ -210,6 +211,8 @@ export function usePurchaseDocument(props) {
       settlementRemark: data.settlementRemark || '',
       financialStatus: data.financialStatus || 'not_required',
       version: data.version,
+      reviewHistory: data.reviewHistory || [],
+      overReceiptReason: data.overReceiptReason || '',
       taxEnabled: (data.items || []).some(item => Number(item.taxRate) > 0),
       attachments: data.attachments || [],
       items: (data.items || []).map(item => ({
@@ -240,6 +243,7 @@ export function usePurchaseDocument(props) {
       supplierId: data.supplierId ? String(data.supplierId) : '',
       supplierName: data.supplierName || '',
       warehouseId: defaultWarehouse ? String(defaultWarehouse.warehouseId) : '',
+      purchaseOrderVersion: data.version,
       documentDate: localDate(),
       documentNo: data.inboundDocumentNo || '',
       remark: data.remark || '',
@@ -280,6 +284,14 @@ export function usePurchaseDocument(props) {
     normalizeInbound(data)
     readOnly.value = props.action === 'view' || Boolean(data.procurementAuditedAt)
       || Number(data.payableCount || 0) > 0 || isLockedInbound(form.value.status)
+    if (purchaseOrderId.value && !readOnly.value) {
+      const order = await request({ url: `/purchase-orders/${purchaseOrderId.value}/available-inbound`, method: 'GET' })
+      purchaseOrder.value = order
+      form.value.purchaseOrderVersion = order.version
+      for (const item of form.value.items) {
+        item.expectedQty = order.items.find(line => line.orderItemId === item.purchaseOrderItemId)?.remainingQty ?? 0
+      }
+    }
   }
   const restoreDraft = async draft => {
     if (!props.documentId && draft?.savedDocumentId) {
@@ -295,6 +307,8 @@ export function usePurchaseDocument(props) {
     }
     const savedForm = JSON.parse(JSON.stringify(draft?.form || {}))
     if (props.documentId && String(savedForm.version) !== String(form.value.version)) return false
+    if (purchaseOrderId.value && (String(savedForm.purchaseOrderId) !== String(purchaseOrderId.value)
+      || savedForm.purchaseOrderVersion !== form.value.purchaseOrderVersion)) return false
     const savedType = normalizeInboundType(savedForm.type || inboundType.value)
     if (savedType !== inboundType.value) {
       setInboundType(savedType)
@@ -343,13 +357,17 @@ export function usePurchaseDocument(props) {
     validation.dismissValidationHint()
     return !validatePurchase(form.value, validation.showValidationHint)
   }
-  const save = async () => {
+  const save = async (confirmation = {}) => {
     if (readOnly.value || saving.value || loading.value || loadFailed.value) return
     if (!validateForm()) return
     saving.value = true
     try {
       const id = savedDocumentId.value
       const data = purchasePayload(form.value)
+      if (purchaseOrderId.value && confirmation?.confirmOverReceipt === true) {
+        data.confirmOverReceipt = true
+        data.overReceiptReason = confirmation.overReceiptReason
+      }
       const signature = JSON.stringify({ id, data })
       if (pendingSave?.signature !== signature) pendingSave = { signature, key: operationKey() }
       const response = await request({ url: id ? `/stock-inbounds/${id}` : '/stock-inbounds', method: id ? 'PUT' : 'POST', data: { ...data, idempotencyKey: pendingSave.key } })

@@ -55,8 +55,14 @@ def inbound_purchase_finance(document):
 
 def ensure_schema(conn):
     for table, columns in {
-        "purchase_orders": {"version": "INTEGER NOT NULL DEFAULT 1"},
+        "purchase_orders": {
+            "version": "INTEGER NOT NULL DEFAULT 1",
+            "purchase_review": "TEXT",
+            "short_closure": "TEXT",
+        },
         "stock_inbounds": {
+            "purchase_review": "TEXT",
+            "over_receipt_reason": "TEXT",
             "settlement_type": "TEXT NOT NULL DEFAULT 'none'",
             "settlement_remark": "TEXT NOT NULL DEFAULT ''",
             "version": "INTEGER NOT NULL DEFAULT 1",
