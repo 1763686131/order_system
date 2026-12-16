@@ -3920,8 +3920,8 @@ taxAmount = totalAmount - amount
 | `pageSize` | integer | 否 | 每页条数，默认 `20`，可选 `20`、`30`、`50` |
 | `keyword` | string | 否 | 在全部符合权限及门店、仓库条件的单据中搜索编号、用途、单据日期、类型或仓库名称 |
 | `movementType` | string | 否 | `all`（默认）、`in`、`out`、`produced`（关联成品产出的原材料出库） |
-| `sortDirection` | string | 否 | 按业务日期 `desc`（默认）或 `asc` 排序，日期相同按流水 ID 稳定排序 |
-| `limit` | integer | 否 | 兼容旧调用：未传分页参数时返回数组，按过账时间倒序，默认 `200` 条，范围 `1-500`；分页时忽略 |
+| `sortDirection` | string | 否 | 按业务日期 `desc`（默认）或 `asc` 排序；同日按原单据创建时间、单据 ID 与编号排序，同一单据的多次发货/撤销再按流水 ID 排序 |
+| `limit` | integer | 否 | 兼容旧调用：未传分页参数时返回数组，仍按业务日期排序，默认 `200` 条，范围 `1-500`；分页时忽略 |
 
 **请求示例**:
 
@@ -3994,7 +3994,7 @@ GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&p
 | `movementType` | string | `in` 入库，`out` 出库 |
 | `documentDate` | string | 原单据业务日期：入库日期、原材料使用日期、销售订单日期或退货日期；业务日期为空时取原单据创建时间，来源单据不存在时才回退到流水时间 |
 | `createdAt` | string | 实际记账时间，仅在展开详情中查看，不作为明细默认显示及分页排序日期 |
-| `balanceAfter` | number | 本单据过账后的历史结存；按实际流水顺序计算，不受业务日期排序、翻页及搜索影响 |
+| `balanceAfter` | number | 同一门店、仓库中，按业务日期及原单据创建顺序累计到本单后的结存；先合并同一单据的批次，再在全部有效流水上计算，切换正倒序、翻页或搜索不会重算成当前可见记录的合计 |
 | `documentNo` | string | 来源入库单或原材料出库单编号 |
 | `quantity` | number | 本单实际入库或出库数量，始终返回正数，由 `movementType` 表示方向 |
 | `remark` | string | 对应来源单据的备注，包括入库、原材料出库、销售订单及退货单 |
@@ -4004,6 +4004,8 @@ GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&p
 | `batchNos` | string | 本单涉及的库存批次，多个批次使用逗号连接 |
 
 `pagination.total` 为搜索及类型筛选后的单据总数；`summary` 为当前权限、商品、门店及仓库范围内的全部累计统计，不随翻页或关键词、类型筛选变化。表格底部标明“本页合计”，CSV 按钮标明“导出本页 CSV”。搜索采用 250ms 防抖，切换查询或关闭弹窗会取消旧请求。
+
+结存以“当前实际库存 − 全部有效单据的净变动”还原期初，再按单据业务日期从早到晚逐笔累计；最后一笔与对应门店、仓库当前库存一致。同日排序时，将销售订单的 UTC 创建时间换算到与其他单据一致的服务器本地时区。补录早期单据、修改业务日期或撤销过账后，后续业务日期的展示结存随有效流水重新计算。该查询不修改实际库存余额和单据审核时保存的库存快照。
 
 原材料库存明细页面将 `remark` 单独显示在“用途”列，并将大于 0 的 `producedQuantity` 显示在“成品数量”列；为 0 时不显示数量。由于 FIFO 出库可能从多个批次扣减，
 本接口会把同一出库单产生的多条批次流水聚合为一条，避免页面重复显示同一单据。

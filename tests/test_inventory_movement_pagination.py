@@ -78,6 +78,168 @@ class InventoryMovementPaginationTests(unittest.TestCase):
                 VALUES (?, 1, ?, ?, ?)
             """, (product_type, store, store, count * 10))
 
+    def seed_usage_history(self, product_type, count=65):
+        opening = 125.5
+        received = 2000
+        expected = []
+        with db.get_db() as conn:
+            receipt_no = f'RECEIPT-{product_type}'
+            receipt_id = conn.execute("""
+                INSERT INTO stock_inbounds
+                    (document_no, receipt_type, document_date, store_id, warehouse_id, created_at)
+                VALUES (?, ?, '2026-10-01', 1, 1, '2026-12-16 08:00:00')
+            """, (receipt_no, product_type)).lastrowid
+            expected.append({'documentNo': receipt_no, 'movementType': 'in',
+                             'quantity': received, 'balanceAfter': opening + received,
+                             'sourceDocumentId': receipt_id, 'sourceType': 'stock_inbound'})
+            balance = opening + received
+            for index in range(1, count + 1):
+                document_no = f'USE-{product_type}-{index:03}'
+                # Pairs share a business day. Source creation, source IDs and
+                # posting order deliberately disagree to catch audit-based ties.
+                document_date = str(date(2026, 10, 2) + timedelta(days=(index - 1) // 2))
+                created_at = f'2026-12-16 {8 + index // 60:02}:{index % 60:02}:00'
+                quantity = 10 + index * 0.5
+                source_id = count - index + 1
+                if product_type == 'raw-material':
+                    source_type = 'material_outbound'
+                    conn.execute("""
+                        INSERT INTO material_outbounds (
+                            id, document_no, document_date, store_id, warehouse_id,
+                            total_quantity, produced_quantity, created_at
+                        ) VALUES (?, ?, ?, 1, 1, ?, ?, ?)
+                    """, (source_id, document_no, document_date, quantity,
+                          12 if index % 3 == 0 else 0, created_at))
+                else:
+                    source_type = 'sales_shipment'
+                    conn.execute("""
+                        INSERT INTO orders (id, order_number, date, created_at)
+                        VALUES (?, ?, ?, datetime(?, 'utc'))
+                    """, (source_id, document_no, document_date + ' 00:00:00', created_at))
+                balance -= quantity
+                expected.append({'documentNo': document_no, 'movementType': 'out',
+                                 'quantity': quantity, 'balanceAfter': balance,
+                                 'sourceDocumentId': source_id, 'sourceType': source_type})
+            # The receipt is audited last; issues are audited in reverse order.
+            for row in reversed(expected):
+                for batch, fraction in [('a', 0.25), ('b', 0.75)]:
+                    conn.execute("""
+                        INSERT INTO stock_movements (
+                            movement_type, receipt_type, source_type, source_document_id,
+                            source_document_no, source_item_id, product_type, product_id,
+                            warehouse_id, store_id, batch_no, quantity, created_at
+                        ) VALUES (?, ?, ?, ?, ?, 1, ?, 1, 1, 1, ?, ?, '2026-12-17 08:00:00')
+                    """, (row['movementType'], product_type, row['sourceType'], row['sourceDocumentId'],
+                          row['documentNo'], product_type, batch, row['quantity'] * fraction))
+            conn.execute("""
+                INSERT INTO stock_balances (product_type, product_id, warehouse_id, store_id, quantity)
+                VALUES (?, 1, 1, 1, ?)
+            """, (product_type, balance))
+        return expected
+
+    def test_business_balances_follow_dates_and_source_creation_across_pages_and_filters(self):
+        for product_type in ('raw-material', 'finished-product'):
+            with self.subTest(product_type=product_type):
+                expected = self.seed_usage_history(product_type)
+                for size in (20, 30, 50):
+                    for direction in ('asc', 'desc'):
+                        first = self.query(type=product_type, pageSize=size, sortDirection=direction)
+                        actual = list(first['records'])
+                        self.assertEqual(first['pagination']['total'], 66)
+                        for page in range(2, first['pagination']['totalPages'] + 1):
+                            result = self.query(type=product_type, pageSize=size, page=page,
+                                                sortDirection=direction)
+                            self.assertLessEqual(len(result['records']), size)
+                            actual.extend(result['records'])
+                        ordered = expected if direction == 'asc' else list(reversed(expected))
+                        self.assertEqual([(r['documentNo'], r['balanceAfter']) for r in actual],
+                                         [(r['documentNo'], r['balanceAfter']) for r in ordered])
+                expected_balances = {r['documentNo']: r['balanceAfter'] for r in expected}
+                for filters in ({'movementType': 'out'}, {'keyword': 'USE-'},
+                                {'keyword': 'USE-' + product_type + '-007'}):
+                    result = self.query(type=product_type, **filters)
+                    self.assertTrue(result['records'])
+                    for row in result['records']:
+                        self.assertEqual(row['balanceAfter'], expected_balances[row['documentNo']])
+                if product_type == 'raw-material':
+                    produced = self.query(movementType='produced')
+                    self.assertTrue(produced['records'])
+                    for row in produced['records']:
+                        self.assertEqual(row['balanceAfter'], expected_balances[row['documentNo']])
+                with db.get_db() as conn:
+                    self.assertEqual(conn.execute("""
+                        SELECT quantity FROM stock_balances WHERE product_type = ?
+                    """, (product_type,)).fetchone()[0], expected[-1]['balanceAfter'])
+                    self.assertEqual(conn.execute("""
+                        SELECT COUNT(*) FROM stock_movements WHERE product_type = ?
+                    """, (product_type,)).fetchone()[0], 132)
+                # Legacy array callers use the same business balance and order.
+                legacy = self.client.get('/api/stock-movements', query_string={
+                    'type': product_type, 'productId': 1, 'limit': 1,
+                }).get_json()
+                self.assertEqual(legacy[0]['balanceAfter'], expected[-1]['balanceAfter'])
+                self.assertEqual(legacy[0]['documentNo'], expected[-1]['documentNo'])
+
+    def test_same_day_creation_sort_normalizes_sales_order_utc_timestamp(self):
+        with db.get_db() as conn:
+            conn.execute("""
+                INSERT INTO stock_inbounds (
+                    id, document_no, receipt_type, document_date, store_id, warehouse_id, created_at
+                ) VALUES (1, 'RECEIPT-1', 'finished-product', '2026-10-01', 1, 1, '2026-12-16 12:00:00')
+            """)
+            # Orders use SQLite's UTC CURRENT_TIMESTAMP; other source documents
+            # use local time. Compare the original creation times in one zone.
+            conn.execute("""
+                INSERT INTO orders (id, order_number, date, created_at)
+                VALUES (1, 'SALE-1', '2026-10-01 00:00', datetime('2026-12-16 12:01:00', 'utc'))
+            """)
+            conn.executemany("""
+                INSERT INTO stock_movements (
+                    movement_type, receipt_type, source_type, source_document_id,
+                    source_document_no, product_type, product_id, warehouse_id, store_id, quantity
+                ) VALUES (?, 'finished-product', ?, 1, ?, 'finished-product', 1, 1, 1, ?)
+            """, [('out', 'sales_shipment', 'SALE-1', 10), ('in', 'stock_inbound', 'RECEIPT-1', 100)])
+            conn.execute("""
+                INSERT INTO stock_balances (product_type, product_id, warehouse_id, store_id, quantity)
+                VALUES ('finished-product', 1, 1, 1, 90)
+            """)
+        rows = self.query(type='finished-product', sortDirection='asc')['records']
+        self.assertEqual([(r['documentNo'], r['balanceAfter']) for r in rows],
+                         [('RECEIPT-1', 100), ('SALE-1', 90)])
+        # A missing order date falls back to the local creation date too.
+        with db.get_db() as conn:
+            conn.execute("""
+                UPDATE orders SET date = '', created_at = datetime('2026-12-16 00:01:00', 'utc')
+            """)
+        self.assertEqual(self.query(type='finished-product')['records'][0]['documentDate'],
+                         '2026-12-16 00:01:00')
+
+    def test_business_balance_recalculates_after_backdating_and_reversing_documents(self):
+        for product_type in ('raw-material', 'finished-product'):
+            with self.subTest(product_type=product_type):
+                expected = self.seed_usage_history(product_type, count=6)
+                moved = expected[-1]
+                with db.get_db() as conn:
+                    table, date_field = (('material_outbounds', 'document_date')
+                                         if product_type == 'raw-material' else ('orders', 'date'))
+                    conn.execute(f'UPDATE {table} SET {date_field} = ? WHERE id = ?',
+                                 ('2026-09-30', moved['sourceDocumentId']))
+                rows = self.query(type=product_type, sortDirection='asc')['records']
+                self.assertEqual(rows[0]['documentNo'], moved['documentNo'])
+                self.assertEqual(rows[0]['balanceAfter'], 125.5 - moved['quantity'])
+                self.assertEqual(rows[-1]['balanceAfter'], expected[-1]['balanceAfter'])
+                for row, original in zip(rows[1:], expected[:-1]):
+                    self.assertEqual(row['documentNo'], original['documentNo'])
+                    self.assertEqual(row['balanceAfter'], original['balanceAfter'] - moved['quantity'])
+                with db.get_db() as conn:
+                    conn.execute('DELETE FROM stock_movements WHERE product_type = ? AND source_document_no = ?',
+                                 (product_type, moved['documentNo']))
+                    conn.execute('UPDATE stock_balances SET quantity = quantity + ? WHERE product_type = ?',
+                                 (moved['quantity'], product_type))
+                restored = self.query(type=product_type, sortDirection='asc')['records']
+                self.assertEqual([(r['documentNo'], r['balanceAfter']) for r in restored],
+                                 [(r['documentNo'], r['balanceAfter']) for r in expected[:-1]])
+
     def test_pages_are_bounded_grouped_and_keep_full_totals_for_both_product_types(self):
         for product_type in ('raw-material', 'finished-product'):
             with self.subTest(product_type=product_type):
@@ -179,7 +341,7 @@ class InventoryMovementPaginationTests(unittest.TestCase):
                 VALUES (1, 'USE-1', '2026-11-02', 1, 1, 12, '生产用途');
                 INSERT INTO orders (id, order_number, date, created_at, remark)
                 VALUES (1, 'SALE-1', '2026-11-01', '2026-10-31', '销售备注'),
-                       (2, 'SALE-2', '', '2026-10-30 10:00:00', '缺少订单日期');
+                       (2, 'SALE-2', '', datetime('2026-10-30 10:00:00', 'utc'), '缺少订单日期');
                 INSERT INTO return_orders
                     (id, return_number, return_date, store_id, customer_id)
                 VALUES (1, 'RETURN-1', '2026-11-03', 1, 1);

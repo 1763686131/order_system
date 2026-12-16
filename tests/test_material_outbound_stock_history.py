@@ -200,10 +200,11 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
         self.audit(second)
         rows = self.movements(warehouseId=1, storeId=1)
         self.assertEqual(len(rows), 3)
-        self.assertEqual(rows[0]["sourceDocumentId"], second)
+        # The late-posted receipt is dated after both usage documents.
+        self.assertEqual(rows[0]["documentNo"], "LATER-RECEIPT")
         self.assertEqual(rows[0]["balanceAfter"], 90)
-        self.assertEqual(rows[1]["documentNo"], "LATER-RECEIPT")
-        self.assertEqual(rows[1]["balanceAfter"], 100)
+        self.assertEqual(rows[1]["sourceDocumentId"], second)
+        self.assertEqual(rows[1]["balanceAfter"], 40)
         self.assertEqual(rows[2]["sourceDocumentId"], first)
         self.assertEqual(rows[2]["quantity"], 50)
         self.assertEqual(rows[2]["balanceAfter"], 50)
@@ -228,10 +229,10 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
         self.assertEqual(self.snapshots(latest), [(2470, 1708)])
         rows = self.movements(warehouseId=1, storeId=1)
         self.assertEqual([row["balanceAfter"] for row in rows], [
-            3525.5, 4287.5, 4787.5, 5187.5, 5687.5, 1817.5,
+            3525.5, -344.5, -2162, -1400, -900, -500,
         ])
-        self.assertEqual(rows[4]["documentNo"], "RK20261126065")
-        self.assertEqual(rows[4]["balanceAfter"] - rows[4]["quantity"], 1817.5)
+        self.assertEqual(rows[0]["documentNo"], "RK20261126065")
+        self.assertEqual(rows[0]["balanceAfter"] - rows[0]["quantity"], -344.5)
         self.assertEqual(self.movements(limit=1)[0]["balanceAfter"], 3525.5)
 
     def test_movement_detail_reconstructs_legacy_balances_by_location(self):

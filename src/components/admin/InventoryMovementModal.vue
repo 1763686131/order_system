@@ -118,7 +118,7 @@
                   </th>
                   <th scope="col" data-column-key="type" data-min-width="60">类型</th>
                   <th scope="col" class="movement-number" data-column-key="quantity" data-min-width="105">变动数量</th>
-                  <th scope="col" class="movement-number" data-column-key="balanceAfter" data-min-width="110">变动后结存</th>
+                  <th scope="col" class="movement-number" data-column-key="balanceAfter" data-min-width="110" title="按单据日期、同日单据创建顺序累计">变动后结存</th>
                   <th v-if="showWarehouse" scope="col" data-column-key="warehouse" data-column-hideable="false" data-min-width="86">仓库</th>
                   <th scope="col" data-column-key="purpose" data-min-width="94">用途</th>
                   <th scope="col" class="movement-number" data-column-key="producedQuantity" data-min-width="104">成品数量</th>

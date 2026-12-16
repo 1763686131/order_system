@@ -1653,7 +1653,7 @@ def read_finished_inventory(*, user, active_only=False, store_id=None, warehouse
 @stock_inbounds_bp.route('/stock-movements', methods=['GET'])
 @require_login
 def list_stock_movements():
-    """Page posted documents without changing the posting order of balances."""
+    """Page documents and reconstruct balances in business-date order."""
     try:
         product_type = _type(request.args.get('type') or 'raw-material')
     except ValueError as exc:
@@ -1681,9 +1681,11 @@ def list_stock_movements():
         return jsonify({'success': False, 'message': '请提供商品或物料 ID'}), 400
 
     with get_db() as conn:
-        # Use the current ledger for both receipts and issues. Reversing a
-        # posting removes its movements, so audit snapshots can be out of sync.
-        # Calculate later changes per location before limiting the results.
+        # Reconcile with current stock, including any opening stock without a
+        # movement. Calculate balances on grouped documents in business order
+        # before search/pagination; posting IDs only break ties within a source.
+        # Orders default to UTC CURRENT_TIMESTAMP; other documents store local
+        # creation times, so normalize orders before comparing same-day sources.
         sql = '''
             WITH movement_history AS (
                 SELECT movement.*,
@@ -1691,18 +1693,18 @@ def list_stock_movements():
                                 NULLIF(sales_order.date, ''), NULLIF(sales_return.return_date, ''),
                                 NULLIF(purchase_return.business_date, ''),
                                 NULLIF(inbound.created_at, ''), NULLIF(outbound.created_at, ''),
-                                NULLIF(sales_order.created_at, ''), NULLIF(sales_return.created_at, ''),
+                                datetime(NULLIF(sales_order.created_at, ''), 'localtime'),
+                                NULLIF(sales_return.created_at, ''),
                                 NULLIF(purchase_return.created_at, ''), movement.created_at) AS document_date,
+                       COALESCE(NULLIF(inbound.created_at, ''), NULLIF(outbound.created_at, ''),
+                                datetime(NULLIF(sales_order.created_at, ''), 'localtime'),
+                                NULLIF(sales_return.created_at, ''),
+                                NULLIF(purchase_return.created_at, ''), movement.created_at) AS document_created_at,
                        store.name AS store_name,
                        warehouse.name AS warehouse_name,
                        COALESCE(outbound.remark, inbound.remark, sales_order.remark,
                                 sales_return.remark, purchase_return.remark, '') AS remark,
-                       outbound.produced_quantity,
-                       SUM(CASE movement.movement_type WHEN 'in' THEN movement.quantity ELSE -movement.quantity END)
-                           OVER (
-                               PARTITION BY movement.warehouse_id, movement.store_id ORDER BY movement.id DESC
-                               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-                           ) AS later_change
+                       outbound.produced_quantity
                 FROM stock_movements AS movement
                 LEFT JOIN stores AS store ON store.id = movement.store_id
                 LEFT JOIN warehouses AS warehouse ON warehouse.id = movement.warehouse_id
@@ -1751,8 +1753,12 @@ def list_stock_movements():
         if store_id is not None:
             sql += ' AND movement.store_id = ?'
             params.append(store_id)
-        sql += '''
-            ), documents AS (
+        chronology = ('business_date', 'document_created_at', 'source_document_id',
+                      'source_document_no', 'last_movement_id')
+        balance_order = ', '.join(f'{field} DESC' for field in chronology)
+        order = ', '.join(f'{field} {sort_direction}' for field in chronology)
+        sql += f'''
+            ), document_totals AS (
                 SELECT
                     movement.movement_type,
                     movement.receipt_type,
@@ -1780,6 +1786,8 @@ def list_stock_movements():
                     END AS total_amount,
                     MAX(movement.created_at) AS created_at,
                     MAX(movement.document_date) AS document_date,
+                    SUBSTR(MAX(movement.document_date), 1, 10) AS business_date,
+                    MAX(movement.document_created_at) AS document_created_at,
                     MAX(movement.store_name) AS store_name,
                     MAX(movement.warehouse_name) AS warehouse_name,
                     MAX(movement.remark) AS remark,
@@ -1803,6 +1811,14 @@ def list_stock_movements():
                     movement.product_id,
                     movement.warehouse_id,
                     movement.store_id
+            ), documents AS (
+                SELECT document_totals.*,
+                       SUM(CASE movement_type WHEN 'in' THEN quantity ELSE -quantity END)
+                           OVER (
+                               PARTITION BY warehouse_id, store_id ORDER BY {balance_order}
+                               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                           ) AS later_change
+                FROM document_totals
             ), filtered_documents AS (
                 SELECT * FROM documents WHERE 1 = 1
         '''
@@ -1822,9 +1838,8 @@ def list_stock_movements():
                     WHEN 'sales_return' THEN '销售退货' ELSE '' END
             ), ?) > 0'''
             params.append(keyword)
-        # Legacy consumers retain their array response and posting-time order.
-        order = (f'document_date {sort_direction}, last_movement_id {sort_direction}'
-                 if paginated else 'created_at DESC, last_movement_id DESC')
+        # Legacy callers retain their array response; all callers share the
+        # same chronology for display, filtering and running balances.
         sql += f'''
             ), summary AS (
                 SELECT COUNT(*) AS total_count,
@@ -1848,10 +1863,9 @@ def list_stock_movements():
                          AND balance.product_id = documents.product_id
                          AND balance.warehouse_id = documents.warehouse_id
                          AND balance.store_id = documents.store_id
-                   ), 0) - COALESCE(last_movement.later_change, 0) AS balance_after
+                   ), 0) - COALESCE(documents.later_change, 0) AS balance_after
             FROM summary CROSS JOIN filtered_stats
             LEFT JOIN page_documents AS documents ON 1 = 1
-            LEFT JOIN movement_history AS last_movement ON last_movement.id = documents.last_movement_id
             ORDER BY {', '.join('documents.' + field.strip() for field in order.split(','))}
         '''
         params.extend([page_size if paginated else limit, (page - 1) * page_size if paginated else 0])
