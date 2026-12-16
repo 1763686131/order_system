@@ -1,0 +1,339 @@
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createServer } from 'vite'
+
+const root = fileURLToPath(new URL('../../', import.meta.url))
+const browserPath = [
+  process.env.CHROME_BIN,
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  '/usr/bin/chromium'
+].find(path => path && existsSync(path))
+if (!browserPath) throw new Error('Set CHROME_BIN to an installed Chromium browser')
+
+const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<div id="app"></div><pre id="result">pending</pre>
+<script type="module">
+import { createApp, nextTick } from 'vue'
+import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import Admin from '/src/views/Admin.vue'
+import Settings from '/src/views/admin/system/Settings.vue'
+import MaterialOutboundList from '/src/views/admin/products/MaterialOutboundList.vue'
+import tableLayout from '/src/directives/tableLayout.js'
+import request from '/src/api/request.js'
+import { useUserStore } from '/src/stores/user.js'
+import '/src/assets/styles/main.css'
+
+const errors = []
+const checks = []
+window.addEventListener('error', event => errors.push(event.message))
+window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
+window.EventSource = undefined
+let confirm = false
+window.confirm = () => confirm
+
+const calls = []
+let switches = { allowNegativeStock: true, allowNegativeRawMaterial: true }
+let paths = {
+  reportPath: '/reports', documentPath: '/documents', receiptPath: '/receipts',
+  receiptAttachmentPath: '/receipts/attachments', paymentAttachmentPath: '/payments',
+  bankCardBgPath: '/cards/backgrounds', bankIconPath: '/cards/icons'
+}
+let invoice = false
+let ai = { provider: 'test', baseUrl: 'https://mock.invalid/v1', model: 'test-model', configured: false,
+  activeProvider: 'test', activeConfigured: false, providers: [{ id: 'test', name: '测试服务商' }] }
+let sessions = Array.from({ length: 23 }, (_, index) => ({
+  id: index + 1, deviceName: '测试设备-' + (index + 1), currentSession: index === 0,
+  status: index > 1 ? 'expired' : 'active', username: 'tester', ipAddress: '192.0.2.' + (index + 1),
+  browser: 'Chromium', operatingSystem: 'Test', sessionKind: index === 1 ? 'touch' : 'admin'
+}))
+const directoryStatus = { is_directory: true, readable: true, writable: true }
+request.defaults.adapter = async config => {
+  const method = config.method.toUpperCase()
+  const url = config.url
+  const body = config.data ? JSON.parse(config.data) : undefined
+  calls.push({ method, url, body })
+  let data
+  if (url === '/settings/parameters') {
+    if (method === 'PUT') switches = { ...body }
+    data = { success: true, data: switches }
+  } else if (url === '/settings/paths') {
+    if (method === 'PUT') paths = { ...body }
+    data = { success: true, data: { ...paths, reportPathDefault: '/reports', reportStatus: directoryStatus } }
+  } else if (url === '/settings/paths/test') {
+    data = { success: true, data: directoryStatus }
+  } else if (url === '/settings/directories') {
+    const path = config.params?.path || '/'
+    data = { success: true, data: { path, message: '读取成功', parent_path: '/',
+      directories: path === '/' ? [{ name: 'new-reports', path: '/new-reports' }] : [] } }
+  } else if (url === '/settings/ai') {
+    if (method === 'PUT') {
+      ai = { ...ai, baseUrl: body.baseUrl, model: body.model, activeConfigured: true, configured: true, maskedApiKey: 'sk-****' }
+    }
+    data = { success: true, data: ai }
+  } else if (url === '/supplier-finance/rules') {
+    if (method === 'PUT') invoice = body.paymentRequireInvoice
+    data = { paymentRequireInvoice: invoice }
+  } else if (url === '/settings/login-devices') {
+    data = { success: true, data: sessions }
+  } else if (url.startsWith('/settings/login-devices/')) {
+    const id = Number(url.split('/')[3])
+    sessions = method === 'DELETE' ? sessions.filter(item => item.id !== id)
+      : sessions.map(item => item.id === id ? { ...item, status: 'revoked' } : item)
+    data = { success: true }
+  } else if (url === '/admin/notifications') data = { notifications: [] }
+  else if (url === '/admin/messages/conversations') data = { conversations: [] }
+  else if (url === '/admin/peer-transfers/pending') data = { transfers: [] }
+  else if (url.endsWith('/unread-count')) data = { unreadCount: 0 }
+  else if (url === '/settings/logistics-copy') data = { success: true, data: {} }
+  else if (url === '/material-outbounds') data = []
+  else if (url === '/material-outbound-settings') data = { stores: [], warehouses: [], products: [], allowedProductIds: [] }
+  else {
+    errors.push('Unexpected API call: ' + method + ' ' + url)
+    throw new Error('Unmocked URL: ' + url)
+  }
+  return { config, data, status: 200, statusText: 'OK', headers: {} }
+}
+
+const EmptyPage = { render: () => null }
+const router = createRouter({
+  history: createMemoryHistory(),
+  routes: [
+    { path: '/', redirect: '/admin/settings' },
+    { path: '/admin', component: Admin, children: [
+      { path: 'settings', name: 'admin-settings', component: Settings },
+      { path: 'inventory/material-outbounds', name: 'admin-inventory-material-outbounds', component: MaterialOutboundList },
+      ...['roles', 'operation-logs', 'export-templates', 'print-template', 'stores'].map(name => (
+        { path: name, name: 'admin-' + name, component: EmptyPage }
+      ))
+    ] },
+    { path: '/login', name: 'login', component: EmptyPage }
+  ]
+})
+const pinia = createPinia()
+const user = useUserStore(pinia)
+user.$patch({ id: 1, username: 'tester', canAccessAdmin: true, isSuperAdmin: true, authChecked: true })
+const app = createApp(RouterView).use(pinia).use(router)
+app.directive('table-layout', tableLayout)
+await router.push({ name: 'admin-settings' })
+app.mount('#app')
+
+const select = (selector, parent = document) => parent.querySelector(selector)
+const all = (selector, parent = document) => [...parent.querySelectorAll(selector)]
+const assert = (condition, message) => { if (!condition) throw new Error(message) }
+const count = (method, url) => calls.filter(call => call.method === method && call.url === url).length
+const waitFor = async (condition, label) => {
+  for (let i = 0; i < 50; i++) {
+    if (condition()) return
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  throw new Error('Timed out: ' + label)
+}
+const button = (name, parent = document) => all('button', parent).find(el => el.textContent.trim().includes(name))
+const click = (el, label) => {
+  assert(el && !el.disabled, 'Button/link not available: ' + label)
+  el.click()
+}
+const input = (el, value) => {
+  el.value = value
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+}
+async function section(id) {
+  click(select('.sc-nav a[href*="section=' + id + '"]'), id)
+  await waitFor(() => select('#settings-title-' + id), id)
+  assert(all('.sc-panel').length === 1 && all('.sc-nav [aria-current="page"]').length === 1, 'Exactly one panel and navigation item are active')
+}
+
+try {
+  await waitFor(() => select('#allowNegativeStock'), 'initial switch')
+  const nav = select('.sc-nav')
+  assert(all('a', nav).length === 8, 'Super administrator must see eight sections')
+  assert(calls.filter(call => call.url.startsWith('/settings/')).map(call => call.url).join() === '/settings/parameters', 'Only the initial panel should fetch data')
+  assert(nav.getBoundingClientRect().right < select('.sc-panel').getBoundingClientRect().left, 'Desktop panel must appear beside the navigation')
+  const layout = select('.system-settings')
+  layout.style.width = '378px'
+  assert(nav.getBoundingClientRect().bottom < select('.sc-panel').getBoundingClientRect().top && nav.scrollWidth > nav.clientWidth, 'Narrow screens must stack the panel under a horizontally scrollable nav')
+  layout.style.width = ''
+  click(select('#allowNegativeStock'), 'stock switch')
+  await section('path')
+  await waitFor(() => all('.path-card').length === 7, 'path cards')
+  const cards = all('.path-card').map(el => el.getBoundingClientRect())
+  assert(cards[0].top === cards[1].top && cards[0].left < cards[1].left && cards[2].top > cards[0].top, 'Path cards must form two columns on desktop')
+  click(button('选择目录', select('.path-card')), 'directory picker')
+  await waitFor(() => select('dialog[open] .directory-item'), 'server directories')
+  click(select('.directory-item'), 'new-reports')
+  await waitFor(() => select('dialog[open] code')?.textContent === '/new-reports', 'selected directory')
+  click(button('使用当前目录', select('dialog[open]')), 'apply directory')
+  await nextTick()
+  assert(!select('dialog[open]') && select('#settings-reportPath').value === '/new-reports'
+    && select('#settings-receiptAttachmentPath').value === paths.receiptAttachmentPath, 'Picker must write only to the selected field')
+  click(button('一键测试全部'), 'test all paths')
+  await waitFor(() => select('#settings-paths-form').querySelectorAll('[role="status"]').length === 7, 'path test results')
+  assert(calls.filter(call => call.url === '/settings/paths/test').map(call => call.body.path).join() === Object.values({ ...paths, reportPath: '/new-reports' }).join(), 'Test all must use the seven drafted paths')
+  click(button('保存路径配置'), 'save paths')
+  await waitFor(() => paths.reportPath === '/new-reports' && button('保存路径配置').disabled, 'stored path')
+  await section('parameters')
+  assert(!select('#allowNegativeStock').checked && count('GET', '/settings/parameters') === 1, 'Changed toggle must stay in memory after switching tabs')
+  click(button('保存参数'), 'save switches')
+  await waitFor(() => !switches.allowNegativeStock && button('保存参数').disabled, 'stored switches')
+  assert(switches.allowNegativeRawMaterial, 'Unchanged switch must not be altered')
+  checks.push('desktop/mobile layout', 'deferred API reads', 'path-picker target', 'seven tests and save', 'switch draft retained and saved')
+
+  await router.push({ name: 'admin-settings', query: { section: 'nomi' } })
+  await waitFor(() => select('#settings-ai-key'), 'AI deep link')
+  input(select('#settings-ai-key'), 'sk-test-value')
+  await nextTick()
+  click(button('验证并启用'), 'validate/enable AI')
+  await waitFor(() => ai.configured && select('#settings-ai-key').value === '', 'AI save and secret cleared')
+  assert(select('#settings-ai-key').type === 'password' && select('#settings-ai-key').placeholder === 'sk-****', 'Saved key must only be displayed masked')
+  await section('message')
+  click(button('查看通知'), 'open audit notifications')
+  await waitFor(() => select('.is-notification-panel'), 'shell notification panel')
+  click(button('查看留言'), 'open messages')
+  await waitFor(() => select('.message-inbox-panel:not(.is-notification-panel)'), 'shell messages panel')
+  await section('security')
+  assert(!select('.sc-panel input') && select('.sc-panel').textContent.includes('系统内置'), 'Built-in security policies must not be editable mock inputs')
+  await section('templates')
+  click(button('设置字段'), 'copy settings')
+  await waitFor(() => select('.logistics-copy-settings-dialog'), 'shell copy settings dialog')
+  click(select('.logistics-copy-settings-dialog [aria-label="关闭"]'), 'close copy settings')
+  await section('business')
+  assert(select('.sc-panel a[href="/admin/stores"]'), 'Store configuration must link to the existing store manager')
+  await waitFor(() => select('#settings-invoice-rule'), 'invoice rule')
+  click(select('#settings-invoice-rule'), 'change invoice rule')
+  await nextTick()
+  click(button('保存业务规则'), 'save invoice rule')
+  await waitFor(() => invoice, 'stored invoice rule')
+  click(select('.sc-panel a[href*="settings=touch"]'), 'open touch configuration')
+  await waitFor(() => select('#outboundSettingsTitle'), 'existing material-outbound dialog')
+  checks.push('AI deep link and masked key', 'notification/message/copy shortcuts', 'read-only security policy', 'invoice save', 'touch settings shortcut')
+
+  await router.push({ name: 'admin-settings', query: { section: 'devices' } })
+  const rows = () => all('.device-table tbody tr')
+  await waitFor(() => rows().length === 20, 'first device page')
+  click(select('[aria-label="下一页"]'), 'next device page')
+  await waitFor(() => rows().length === 3, 'second device page')
+  const search = select('.device-search input')
+  input(search, '192.0.2.2')
+  click(button('有效', select('.device-filters')), 'active session filter')
+  await waitFor(() => rows().length === 1 && rows()[0].textContent.includes('触屏端'), 'filter by status and IP')
+  click(button('撤销登录', rows()[0]), 'cancel device confirmation')
+  assert(count('POST', '/settings/login-devices/2/revoke') === 0, 'Cancelling confirmation must not revoke the device')
+  confirm = true
+  click(button('撤销登录', rows()[0]), 'confirm revoke')
+  await waitFor(() => count('POST', '/settings/login-devices/2/revoke') === 1 && rows().length === 0, 'revoked device leaves active filter')
+  await waitFor(() => !button('刷新').disabled, 'device list refreshed')
+  click(button('已撤销', select('.device-filters')), 'revoked filter')
+  await waitFor(() => rows().length === 1, 'revoked session record')
+  click(button('删除记录', rows()[0]), 'delete revoked session')
+  await waitFor(() => count('DELETE', '/settings/login-devices/2') === 1 && rows().length === 0, 'deleted record')
+  await waitFor(() => !button('刷新').disabled, 'device list refreshed after deletion')
+  const reads = count('GET', '/settings/login-devices')
+  user.isSuperAdmin = false
+  await waitFor(() => select('#settings-title-parameters'), 'permission-based fallback')
+  assert(!select('.sc-nav a[href*="section=devices"]') && count('GET', '/settings/login-devices') === reads, 'Restricted device section must be hidden and not read')
+  user.isSuperAdmin = true
+  await waitFor(() => rows().length === 20, 'device access restored')
+  click(button('撤销登录', rows()[0]), 'revoke own session')
+  await waitFor(() => router.currentRoute.value.name === 'login' && !user.isLoggedIn, 'current device exits to login')
+  checks.push('device filters and pagination', 'confirm/revoke/delete', 'super-admin restriction', 'current-session sign-out')
+} catch (error) {
+  errors.push(String(error.stack || error))
+}
+document.querySelector('#result').textContent = JSON.stringify({ checks, errors, pass: !errors.length })
+</script></html>`
+
+const route = '/__system-settings-check'
+const unexpectedRequests = []
+const server = await createServer({
+  root,
+  server: { host: '127.0.0.1', port: 0, open: false },
+  plugins: [{
+    name: 'system-settings-check',
+    configureServer(vite) {
+      // Never allow an unmocked browser request to fall through to the project's API proxy.
+      vite.middlewares.use((req, res, next) => {
+        if (!/^\/(api|uploads)(\/|\?|$)/.test(req.url)) return next()
+        unexpectedRequests.push(req.method + ' ' + req.url)
+        res.writeHead(500).end()
+      })
+      vite.middlewares.use(route, async (_req, res, next) => {
+        try {
+          res.setHeader('Content-Type', 'text/html; charset=utf-8')
+          res.end(await vite.transformIndexHtml(route, html))
+        } catch (error) { next(error) }
+      })
+    }
+  }]
+})
+const profile = await mkdtemp(join(tmpdir(), 'system-settings-check-'))
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+try {
+  await server.listen()
+  const child = spawn(browserPath, [
+    '--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--disable-extensions', '--user-data-dir=' + profile, '--window-size=1760,1000', '--remote-debugging-port=0',
+    'http://127.0.0.1:' + server.httpServer.address().port + route
+  ], { windowsHide: true })
+  let stderr = ''
+  child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-3000) })
+  const closed = new Promise(resolve => { child.once('close', resolve) })
+  child.once('error', error => { stderr += error.message })
+  let socket
+  try {
+    let port
+    for (let i = 0; i < 100 && !port; i++) {
+      try { port = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]) }
+      catch { await pause(100) }
+    }
+    if (!port) throw new Error('Failed to open Chromium: ' + stderr)
+    const targets = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json()
+    socket = new WebSocket(targets.find(target => target.type === 'page').webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      socket.addEventListener('open', resolve, { once: true })
+      socket.addEventListener('error', reject, { once: true })
+    })
+    let id = 0
+    const send = (method, params = {}) => new Promise(resolve => {
+      const requestId = ++id
+      const receive = event => {
+        const response = JSON.parse(event.data)
+        if (response.id !== requestId) return
+        socket.removeEventListener('message', receive)
+        resolve(response.result)
+      }
+      socket.addEventListener('message', receive)
+      socket.send(JSON.stringify({ id: requestId, method, params }))
+    })
+    let result
+    for (let i = 0; i < 220; i++) {
+      const response = await send('Runtime.evaluate', { expression: 'document.querySelector("#result")?.textContent', returnByValue: true })
+      result = response?.result?.value
+      if (result && result !== 'pending') break
+      await pause(100)
+    }
+    if (!result || result === 'pending') throw new Error('Settings regression timed out: ' + stderr)
+    console.log(result)
+    if (unexpectedRequests.length) throw new Error('Unmocked network requests: ' + unexpectedRequests.join(', '))
+    if (!JSON.parse(result).pass) process.exitCode = 1
+  } finally {
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ id: -1, method: 'Browser.close' }))
+      await Promise.race([closed, pause(1500)])
+    }
+    socket?.close()
+    if (child.exitCode === null) child.kill()
+    await closed
+  }
+} finally {
+  await server.close()
+  if (!resolve(profile).toLowerCase().startsWith((resolve(tmpdir()) + sep).toLowerCase())) {
+    throw new Error('Refusing to remove a profile outside the temporary directory')
+  }
+  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+}

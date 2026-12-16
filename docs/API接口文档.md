@@ -4455,6 +4455,9 @@ GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&p
 
 模块前缀：`/api/settings`
 
+后台「设置 → 系统设置」按栏目加载数据。默认打开「参数开关」；「路径参数设置」「固固助手 AI 配置」和超级管理员的「登录设备」分别支持 `?section=path`、`?section=nomi`、`?section=devices` 直达。
+「业务规则设置」复用供应商见票付款规则、门店管理与原材料触屏录入设置；「消息通知设置」「系统安全设置」只提供已支持的入口和只读规则，不提供尚未实现的通知策略或安全开关。「模板与复制」中的入口沿用对应功能的权限。
+
 系统路径配置保存在 SQLite 的 `system_settings` 表中。检测报告模块使用键 `reports.path` 保存报告根目录；银行卡背景图和银行图标分别使用 `bank_cards.bg_path`、`bank_cards.icon_path`；收款单附件和供应商付款单附件分别使用 `payment_receipts.attachment_path`、`supplier_payments.attachment_path`。相关上传接口读取当前目录，附件记录保留各文件原存储目录，因此修改配置不影响历史附件访问。默认目录分别为 `uploads/payment-receipts` 和 `uploads/supplier-payments`。
 
 固固助手服务商配置的读取和写入均要求 `admin.route.system.settings` 权限。见[第 20 章](#20-固固助手gugu与-ai-配置)。

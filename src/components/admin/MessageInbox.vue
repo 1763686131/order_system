@@ -5,6 +5,7 @@
     @keydown.esc="close"
   >
     <button
+      ref="triggerRef"
       :class="['icon-btn', 'message-inbox-trigger', { 'is-notification': isNotificationMode }]"
       type="button"
       :title="triggerTitle"
@@ -157,6 +158,7 @@ const props = defineProps({
 const emit = defineEmits(['open-chat', 'open-change', 'open-notification'])
 
 const inboxRef = ref(null)
+const triggerRef = ref(null)
 const inboxOpen = ref(false)
 const sourceItems = ref([])
 const loading = ref(false)
@@ -248,11 +250,15 @@ const close = () => {
   emit('open-change', false)
 }
 
-const toggle = () => {
-  inboxOpen.value = !inboxOpen.value
-  emit('open-change', inboxOpen.value)
-  if (inboxOpen.value) loadItems()
+const open = () => {
+  if (inboxOpen.value) return
+  inboxOpen.value = true
+  emit('open-change', true)
+  triggerRef.value?.focus({ preventScroll: true })
+  loadItems()
 }
+
+const toggle = () => inboxOpen.value ? close() : open()
 
 const openMessage = async item => {
   if (item.unread) {
@@ -288,6 +294,7 @@ const handleClickOutside = event => {
 }
 
 defineExpose({
+  open,
   close,
   refresh: loadItems
 })

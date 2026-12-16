@@ -610,6 +610,7 @@ const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 const loading = ref(false)
+const settingsLoaded = ref(false)
 const loadError = ref('')
 const records = ref([])
 const settings = ref({
@@ -893,6 +894,7 @@ const loadData = async () => {
   }
   if (results[1].status === 'fulfilled') {
     settings.value = results[1].value || settings.value
+    settingsLoaded.value = true
   } else if (!loadError.value) {
     loadError.value = results[1].reason?.response?.data?.message || '触屏端配置加载失败。'
   }
@@ -1201,6 +1203,9 @@ const openNotifiedDocument = async id => {
 }
 
 watch(() => route.query.documentId, openNotifiedDocument)
+watch([() => route.query.settings, settingsLoaded], ([target, loaded]) => {
+  if (route.name === 'admin-inventory-material-outbounds' && loaded && target === 'touch') openSettings()
+})
 onMounted(() => {
   loadData()
   openNotifiedDocument(route.query.documentId)

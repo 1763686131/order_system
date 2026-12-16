@@ -442,7 +442,7 @@
 </template>
 
 <script setup>
-import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, provide, watch } from 'vue'
 import { BookOpen, Boxes, ChevronDown, ChevronsLeft, ChevronsRight, FilePenLine, FilePlus2, PackageCheck, RotateCcw } from '@lucide/vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/user'
@@ -552,6 +552,12 @@ const openLogisticsCopySettings = () => {
   notificationInboxRef.value?.close()
   logisticsCopySettingsVisible.value = true
 }
+
+provide('adminSettingsShortcuts', {
+  openNotifications: () => notificationInboxRef.value?.open(),
+  openMessages: () => messageInboxRef.value?.open(),
+  openCopySettings: openLogisticsCopySettings
+})
 
 const closeLogisticsCopySettings = () => {
   logisticsCopySettingsVisible.value = false
