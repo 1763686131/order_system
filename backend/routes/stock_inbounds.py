@@ -1653,7 +1653,7 @@ def read_finished_inventory(*, user, active_only=False, store_id=None, warehouse
 @stock_inbounds_bp.route('/stock-movements', methods=['GET'])
 @require_login
 def list_stock_movements():
-    """Return posted inventory movements for a material/location detail view."""
+    """Page posted documents without changing the posting order of balances."""
     try:
         product_type = _type(request.args.get('type') or 'raw-material')
     except ValueError as exc:
@@ -1664,6 +1664,18 @@ def list_stock_movements():
     store_id = request.args.get('storeId', type=int)
     limit = request.args.get('limit', default=200, type=int)
     limit = min(max(limit or 200, 1), 500)
+    paginated = 'page' in request.args or 'pageSize' in request.args
+    page = request.args.get('page', type=int) if 'page' in request.args else 1
+    page_size = request.args.get('pageSize', type=int) if 'pageSize' in request.args else 20
+    movement_type = request.args.get('movementType', 'all')
+    sort_direction = request.args.get('sortDirection', 'desc')
+    keyword = request.args.get('keyword', '').strip().lower()
+
+    if (page is None or not 1 <= page <= 1000000000
+            or page_size not in (20, 30, 50)
+            or movement_type not in ('all', 'in', 'out', 'produced')
+            or sort_direction not in ('asc', 'desc')):
+        return jsonify({'success': False, 'message': '库存流水分页或筛选参数无效'}), 400
 
     if product_id is None:
         return jsonify({'success': False, 'message': '请提供商品或物料 ID'}), 400
@@ -1675,10 +1687,16 @@ def list_stock_movements():
         sql = '''
             WITH movement_history AS (
                 SELECT movement.*,
-                       COALESCE(inbound.document_date, outbound.document_date, movement.created_at) AS document_date,
+                       COALESCE(NULLIF(inbound.document_date, ''), NULLIF(outbound.document_date, ''),
+                                NULLIF(sales_order.date, ''), NULLIF(sales_return.return_date, ''),
+                                NULLIF(purchase_return.business_date, ''),
+                                NULLIF(inbound.created_at, ''), NULLIF(outbound.created_at, ''),
+                                NULLIF(sales_order.created_at, ''), NULLIF(sales_return.created_at, ''),
+                                NULLIF(purchase_return.created_at, ''), movement.created_at) AS document_date,
                        store.name AS store_name,
                        warehouse.name AS warehouse_name,
-                       COALESCE(outbound.remark, inbound.remark, '') AS remark,
+                       COALESCE(outbound.remark, inbound.remark, sales_order.remark,
+                                sales_return.remark, purchase_return.remark, '') AS remark,
                        outbound.produced_quantity,
                        SUM(CASE movement.movement_type WHEN 'in' THEN movement.quantity ELSE -movement.quantity END)
                            OVER (
@@ -1698,6 +1716,22 @@ def list_stock_movements():
                  AND (movement.source_type = 'material_outbound' OR movement.source_type = 'legacy')
                  AND outbound.id = movement.source_document_id
                  AND outbound.document_no = movement.source_document_no
+                LEFT JOIN orders AS sales_order
+                  ON (movement.source_type IN ('sales_shipment', 'sales_shipment_reversal')
+                      OR (movement.source_type = 'legacy' AND movement.movement_type = 'out'))
+                 AND sales_order.id = movement.source_document_id
+                 AND sales_order.order_number = movement.source_document_no
+                LEFT JOIN return_orders AS sales_return
+                  ON (movement.source_type = 'sales_return'
+                      OR (movement.source_type = 'legacy' AND movement.movement_type = 'in'))
+                 AND sales_return.id = movement.source_document_id
+                 AND sales_return.return_number = movement.source_document_no
+                LEFT JOIN purchase_returns AS purchase_return
+                  ON (movement.source_type = 'purchase_return'
+                      OR (movement.source_type = 'legacy'
+                          AND movement.receipt_type IN ('purchase-return', 'purchase-return-reversal')))
+                 AND purchase_return.id = movement.source_document_id
+                 AND purchase_return.document_no = movement.source_document_no
                 WHERE movement.product_type = ?
                   AND movement.product_id = ?
                   AND movement.movement_type IN ('in', 'out')
@@ -1706,9 +1740,7 @@ def list_stock_movements():
         for dimension in ('store', 'warehouse'):
             allowed = accessible_scope_ids(get_current_user(), dimension)
             if allowed is not None:
-                if not allowed:
-                    return jsonify([])
-                sql += f' AND movement.{dimension}_id IN ({",".join("?" for _ in allowed)})'
+                sql += f' AND movement.{dimension}_id IN ({",".join("?" for _ in allowed) or "NULL"})'
                 params.extend(sorted(allowed))
         sql += store_visibility_sql(
             'COALESCE(NULLIF(movement.store_id, 0), inbound.store_id, outbound.store_id, warehouse.store_id)'
@@ -1771,10 +1803,45 @@ def list_stock_movements():
                     movement.product_id,
                     movement.warehouse_id,
                     movement.store_id
-                ORDER BY created_at DESC, last_movement_id DESC
-                LIMIT ?
+            ), filtered_documents AS (
+                SELECT * FROM documents WHERE 1 = 1
+        '''
+        if movement_type in ('in', 'out'):
+            sql += ' AND movement_type = ?'
+            params.append(movement_type)
+        elif movement_type == 'produced':
+            sql += " AND movement_type = 'out' AND produced_quantity > 0"
+        if keyword:
+            # instr treats % and _ literally, matching the UI substring search.
+            sql += ''' AND instr(lower(
+                COALESCE(source_document_no, '') || ' ' || COALESCE(remark, '') || ' ' ||
+                COALESCE(document_date, '') || ' ' || COALESCE(warehouse_name, '') || ' ' ||
+                CASE movement_type WHEN 'in' THEN '入库' ELSE '出库' END || ' ' ||
+                CASE source_type WHEN 'sales_shipment' THEN '销售发货'
+                    WHEN 'sales_shipment_reversal' THEN '撤销发货'
+                    WHEN 'sales_return' THEN '销售退货' ELSE '' END
+            ), ?) > 0'''
+            params.append(keyword)
+        # Legacy consumers retain their array response and posting-time order.
+        order = (f'document_date {sort_direction}, last_movement_id {sort_direction}'
+                 if paginated else 'created_at DESC, last_movement_id DESC')
+        sql += f'''
+            ), summary AS (
+                SELECT COUNT(*) AS total_count,
+                       COUNT(CASE WHEN movement_type = 'in' THEN 1 END) AS in_count,
+                       COALESCE(SUM(CASE WHEN movement_type = 'in' THEN quantity ELSE 0 END), 0) AS in_quantity,
+                       COUNT(CASE WHEN movement_type = 'out' THEN 1 END) AS out_count,
+                       COALESCE(SUM(CASE WHEN movement_type = 'out' THEN quantity ELSE 0 END), 0) AS out_quantity,
+                       COUNT(CASE WHEN movement_type = 'out' AND produced_quantity > 0 THEN 1 END) AS produced_count,
+                       COALESCE(SUM(CASE WHEN movement_type = 'out' AND produced_quantity > 0
+                                         THEN produced_quantity ELSE 0 END), 0) AS produced_quantity_sum
+                FROM documents
+            ), filtered_stats AS (
+                SELECT COUNT(*) AS filtered_count FROM filtered_documents
+            ), page_documents AS (
+                SELECT * FROM filtered_documents ORDER BY {order} LIMIT ? OFFSET ?
             )
-            SELECT documents.*,
+            SELECT documents.*, summary.*, filtered_stats.filtered_count,
                    COALESCE((
                        SELECT SUM(balance.quantity) FROM stock_balances AS balance
                        WHERE balance.product_type = documents.product_type
@@ -1782,13 +1849,14 @@ def list_stock_movements():
                          AND balance.warehouse_id = documents.warehouse_id
                          AND balance.store_id = documents.store_id
                    ), 0) - COALESCE(last_movement.later_change, 0) AS balance_after
-            FROM documents
-            JOIN movement_history AS last_movement ON last_movement.id = documents.last_movement_id
-            ORDER BY documents.created_at DESC, documents.last_movement_id DESC
+            FROM summary CROSS JOIN filtered_stats
+            LEFT JOIN page_documents AS documents ON 1 = 1
+            LEFT JOIN movement_history AS last_movement ON last_movement.id = documents.last_movement_id
+            ORDER BY {', '.join('documents.' + field.strip() for field in order.split(','))}
         '''
-        params.append(limit)
+        params.extend([page_size if paginated else limit, (page - 1) * page_size if paginated else 0])
         rows = conn.execute(sql, params).fetchall()
-        return jsonify([
+        records = [
             {
                 'movementType': row['movement_type'],
                 'receiptType': row['receipt_type'],
@@ -1821,5 +1889,20 @@ def list_stock_movements():
                 ),
                 'batchNos': row['batch_nos'] or '',
             }
-            for row in rows
-        ])
+            for row in rows if row['last_movement_id'] is not None
+        ]
+        if not paginated:
+            return jsonify(records)
+        meta = rows[0]
+        total = meta['filtered_count']
+        return jsonify({
+            'records': records,
+            'pagination': {'page': page, 'pageSize': page_size, 'total': total,
+                           'totalPages': max(1, (total + page_size - 1) // page_size)},
+            'summary': {
+                'totalCount': meta['total_count'],
+                'inCount': meta['in_count'], 'inQuantity': meta['in_quantity'],
+                'outCount': meta['out_count'], 'outQuantity': meta['out_quantity'],
+                'producedCount': meta['produced_count'], 'producedQuantity': meta['produced_quantity_sum'],
+            },
+        })

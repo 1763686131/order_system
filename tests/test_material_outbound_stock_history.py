@@ -50,7 +50,19 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
             CREATE TABLE warehouses (id INTEGER PRIMARY KEY, name TEXT, store_id INTEGER);
             CREATE TABLE stock_inbounds (
                 id INTEGER PRIMARY KEY, document_no TEXT, document_date TEXT,
-                store_id INTEGER, remark TEXT
+                store_id INTEGER, remark TEXT, created_at TEXT
+            );
+            CREATE TABLE orders (
+                id INTEGER PRIMARY KEY, order_number TEXT, date TEXT,
+                created_at TEXT, remark TEXT
+            );
+            CREATE TABLE return_orders (
+                id INTEGER PRIMARY KEY, return_number TEXT, return_date TEXT,
+                created_at TEXT, remark TEXT
+            );
+            CREATE TABLE purchase_returns (
+                id INTEGER PRIMARY KEY, document_no TEXT, business_date TEXT,
+                created_at TEXT, remark TEXT
             );
             INSERT INTO stores VALUES (1, 'Store A', 'active'), (2, 'Store B', 'inactive');
             INSERT INTO warehouses VALUES (1, 'Warehouse A', 1), (2, 'Warehouse B', 1);
@@ -164,7 +176,7 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
 
     def post_receipt(self, document_no, quantity, batch):
         cursor = self.conn.execute(
-            "INSERT INTO stock_inbounds VALUES (NULL, ?, '2026-11-26', 1, '')",
+            "INSERT INTO stock_inbounds (document_no, document_date, store_id, remark) VALUES (?, '2026-11-26', 1, '')",
             (document_no,),
         )
         _post_items(
@@ -228,7 +240,7 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
         self.add_stock(999, store=2)
         self.add_stock(1000, product=2)
         self.conn.executescript("""
-            INSERT INTO stock_inbounds VALUES
+            INSERT INTO stock_inbounds (id, document_no, document_date, store_id, remark) VALUES
                 (1, 'RECEIPT', '2026-11-01', 1, 'Receipt note');
             INSERT INTO stock_movements (
                 movement_type, receipt_type, source_document_id, source_document_no,

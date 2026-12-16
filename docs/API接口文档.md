@@ -1581,7 +1581,7 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
 | `InventoryList.vue` | `/admin/inventory`、`finished-product`；旧 `/admin/products` 跳转至此 | `/api/products/inventory` 查询库存与档案；`/api/products` 新增、修改和删除档案 |
 | `ProductFormModal.vue` | 根据路由或 `mode` 自动切换 | 上述对应接口 |
 | `InventoryList.vue` | `/admin/inventory/materials`、`raw-material`；旧 `/admin/materials` 跳转至此 | `/api/raw-material-products` 维护档案；`/api/stock-balances`、`/api/stock-movements` 查询库存与流水 |
-| `InventoryMovementModal.vue` | 原材料模式的流水详情 | 由库存列表通过 `/api/stock-movements` 读取并传入数据 |
+| `InventoryMovementModal.vue` | 原材料、成品模式的流水详情 | 库存列表通过 `/api/stock-movements` 分页查询，默认 20 条，可选 30、50 条 |
 
 成品和原材料库存路由共用 `InventoryList.vue`，分别传入 `mode="finished-product"` 和 `mode="raw-material"`；
 共用 `ProductFormModal.vue` 维护各自档案，不再提供独立入库按钮。成品模式保留商品属性及零售价格，
@@ -3906,7 +3906,7 @@ taxAmount = totalAmount - amount
 
 - **URL**: `/api/stock-movements`
 - **Method**: `GET`
-- **说明**: 查询已经实际影响库存的入库与出库流水。结果按来源单据、物料、门店和仓库聚合，并按流水时间倒序返回。草稿和已反审核单据不会出现在结果中。
+- **说明**: 查询已经实际影响库存的入库与出库流水。结果按来源单据、物料、门店和仓库聚合。原材料、成品库存明细均使用后端分页，默认每页 20 条，按来源单据的业务日期倒序展示。草稿和已经撤销过账的流水不计入结果。
 
 **Query 参数**:
 
@@ -3916,59 +3916,75 @@ taxAmount = totalAmount - amount
 | `type` | string | 否 | `raw-material` 或 `finished-product`，默认 `raw-material` |
 | `storeId` | integer | 否 | 按门店 ID 筛选 |
 | `warehouseId` | integer | 否 | 按仓库 ID 筛选 |
-| `limit` | integer | 否 | 最大返回数量，默认 `200`，范围 `1-500` |
+| `page` | integer | 否 | 页码，从 `1` 开始；传入 `page` 或 `pageSize` 启用分页响应 |
+| `pageSize` | integer | 否 | 每页条数，默认 `20`，可选 `20`、`30`、`50` |
+| `keyword` | string | 否 | 在全部符合权限及门店、仓库条件的单据中搜索编号、用途、单据日期、类型或仓库名称 |
+| `movementType` | string | 否 | `all`（默认）、`in`、`out`、`produced`（关联成品产出的原材料出库） |
+| `sortDirection` | string | 否 | 按业务日期 `desc`（默认）或 `asc` 排序，日期相同按流水 ID 稳定排序 |
+| `limit` | integer | 否 | 兼容旧调用：未传分页参数时返回数组，按过账时间倒序，默认 `200` 条，范围 `1-500`；分页时忽略 |
 
 **请求示例**:
 
 ```http
-GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&limit=200
+GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&page=1&pageSize=20
 ```
 
 **响应示例**:
 
 ```json
-[
-  {
-    "movementType": "out",
-    "receiptType": "raw-material",
-    "sourceDocumentId": 5,
-    "documentNo": "YLCK202609160005",
-    "productType": "raw-material",
-    "productId": 3,
-    "warehouseId": 1,
-    "storeId": 2,
-    "quantity": 800.0,
-    "unitPrice": null,
-    "totalAmount": null,
-    "createdAt": "2026-09-16 08:21:30",
-    "documentDate": "2026-09-16",
-    "storeName": "中固",
-    "warehouseName": "中固车间",
-    "remark": "灌缝胶",
-    "producedQuantity": 800.0,
-    "batchNos": "2026-09-09"
+{
+  "pagination": { "page": 1, "pageSize": 20, "total": 2, "totalPages": 1 },
+  "summary": {
+    "totalCount": 2,
+    "inCount": 1, "inQuantity": 200,
+    "outCount": 1, "outQuantity": 800,
+    "producedCount": 1, "producedQuantity": 800
   },
-  {
-    "movementType": "in",
-    "receiptType": "raw-material",
-    "sourceDocumentId": 11,
-    "documentNo": "RK20260909349",
-    "productType": "raw-material",
-    "productId": 3,
-    "warehouseId": 1,
-    "storeId": 2,
-    "quantity": 200.0,
-    "unitPrice": 15.0,
-    "totalAmount": 3390.0,
-    "createdAt": "2026-09-16 08:06:58",
-    "documentDate": "2026-09-09",
-    "storeName": "中固",
-    "warehouseName": "中固车间",
-    "remark": "",
-    "producedQuantity": null,
-    "batchNos": "2026-09-09"
-  }
-]
+  "records": [
+    {
+      "movementType": "out",
+      "receiptType": "raw-material",
+      "sourceDocumentId": 5,
+      "documentNo": "YLCK202609160005",
+      "productType": "raw-material",
+      "productId": 3,
+      "warehouseId": 1,
+      "storeId": 2,
+      "quantity": 800.0,
+      "balanceAfter": 100,
+      "unitPrice": null,
+      "totalAmount": null,
+      "createdAt": "2026-09-16 08:21:30",
+      "documentDate": "2026-09-16",
+      "storeName": "中固",
+      "warehouseName": "中固车间",
+      "remark": "灌缝胶",
+      "producedQuantity": 800.0,
+      "batchNos": "2026-09-09"
+    },
+    {
+      "movementType": "in",
+      "receiptType": "raw-material",
+      "sourceDocumentId": 11,
+      "documentNo": "RK20260909349",
+      "productType": "raw-material",
+      "productId": 3,
+      "warehouseId": 1,
+      "storeId": 2,
+      "quantity": 200.0,
+      "balanceAfter": 900,
+      "unitPrice": 15.0,
+      "totalAmount": 3390.0,
+      "createdAt": "2026-09-16 08:06:58",
+      "documentDate": "2026-09-09",
+      "storeName": "中固",
+      "warehouseName": "中固车间",
+      "remark": "",
+      "producedQuantity": null,
+      "batchNos": "2026-09-09"
+    }
+  ]
+}
 ```
 
 **字段说明**:
@@ -3976,18 +3992,23 @@ GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&l
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `movementType` | string | `in` 入库，`out` 出库 |
+| `documentDate` | string | 原单据业务日期：入库日期、原材料使用日期、销售订单日期或退货日期；业务日期为空时取原单据创建时间，来源单据不存在时才回退到流水时间 |
+| `createdAt` | string | 实际记账时间，仅在展开详情中查看，不作为明细默认显示及分页排序日期 |
+| `balanceAfter` | number | 本单据过账后的历史结存；按实际流水顺序计算，不受业务日期排序、翻页及搜索影响 |
 | `documentNo` | string | 来源入库单或原材料出库单编号 |
 | `quantity` | number | 本单实际入库或出库数量，始终返回正数，由 `movementType` 表示方向 |
-| `remark` | string | 来源单据备注；出库取 `material_outbounds.remark`，入库取 `stock_inbounds.remark` |
+| `remark` | string | 对应来源单据的备注，包括入库、原材料出库、销售订单及退货单 |
 | `producedQuantity` | number/null | 原材料出库单的成品数量；入库流水返回 `null` |
 | `unitPrice` | number/null | 入库加权单价；出库流水返回 `null` |
 | `totalAmount` | number/null | 入库金额合计；出库流水返回 `null` |
 | `batchNos` | string | 本单涉及的库存批次，多个批次使用逗号连接 |
 
+`pagination.total` 为搜索及类型筛选后的单据总数；`summary` 为当前权限、商品、门店及仓库范围内的全部累计统计，不随翻页或关键词、类型筛选变化。表格底部标明“本页合计”，CSV 按钮标明“导出本页 CSV”。搜索采用 250ms 防抖，切换查询或关闭弹窗会取消旧请求。
+
 原材料库存明细页面将 `remark` 单独显示在“用途”列，并将大于 0 的 `producedQuantity` 显示在“成品数量”列；为 0 时不显示数量。由于 FIFO 出库可能从多个批次扣减，
 本接口会把同一出库单产生的多条批次流水聚合为一条，避免页面重复显示同一单据。
 
-`productId` 缺失时返回 HTTP `400`；`type` 无效时同样返回 HTTP `400`。
+`productId` 缺失、`type` 无效，或页码、每页条数、排序方向及类型筛选参数无效时返回 HTTP `400`。空结果仍返回分页信息和累计统计，`records` 为空数组。
 
 ### 11.12 审核规则与数据写入
 

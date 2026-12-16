@@ -302,8 +302,12 @@
     <InventoryMovementModal
       :item="movementDetailItem"
       :records="movementRecords"
+      :query="movementQuery"
+      :pagination="movementPagination"
+      :summary="movementSummary"
       :loading="movementDetailLoading"
       :error="movementDetailError"
+      @query-change="changeMovementQuery"
       @close="closeMovementDetail"
     />
   </div>
@@ -387,10 +391,15 @@ const deleteConfirmationMessage = computed(() =>
 )
 const movementDetailItem = ref(null)
 const movementRecords = ref([])
+const createMovementQuery = () => ({ page: 1, pageSize: 20, keyword: '', movementType: 'all', sortDirection: 'desc' })
+const movementQuery = ref(createMovementQuery())
+const movementPagination = ref({ page: 1, pageSize: 20, total: 0, totalPages: 1 })
+const movementSummary = ref({})
 const movementDetailLoading = ref(false)
 const movementDetailError = ref('')
 let loadVersion = 0
 let movementVersion = 0
+let movementController
 let modeVersion = 0
 let disposed = false
 
@@ -768,29 +777,55 @@ const handleExport = () => {
 
 const closeMovementDetail = () => {
   movementVersion++
+  movementController?.abort()
   movementDetailItem.value = null
   movementRecords.value = []
   movementDetailError.value = ''
   movementDetailLoading.value = false
 }
-const openMovementDetail = async item => {
-  if (loading.value) return
+const loadMovementDetail = async () => {
+  const item = movementDetailItem.value
+  if (!item) return
   const version = ++movementVersion
-  movementDetailItem.value = item
-  movementRecords.value = []
+  movementController?.abort()
+  const controller = new AbortController()
+  movementController = controller
   movementDetailError.value = ''
   movementDetailLoading.value = true
   try {
-    const params = { type: props.mode, productId: item.id, limit: 200 }
+    const params = { type: props.mode, productId: item.id, ...movementQuery.value }
     if (selectedStoreId.value !== null) params.storeId = selectedStoreId.value
     if (filters.value.warehouseId !== null) params.warehouseId = filters.value.warehouseId
-    const response = await request({ url: '/stock-movements', method: 'GET', params })
-    if (!disposed && version === movementVersion) movementRecords.value = Array.isArray(response) ? response : []
+    const response = await request({ url: '/stock-movements', method: 'GET', params, signal: controller.signal })
+    if (disposed || version !== movementVersion) return
+    movementRecords.value = response.records
+    movementPagination.value = response.pagination
+    movementSummary.value = response.summary
+    // A document can be reversed while the dialog is open; return to the last available page.
+    if (movementQuery.value.page > response.pagination.totalPages) {
+      movementQuery.value = { ...movementQuery.value, page: response.pagination.totalPages }
+      await loadMovementDetail()
+    }
   } catch (error) {
-    if (!disposed && version === movementVersion) movementDetailError.value = error?.response?.data?.message || '库存流水加载失败。'
+    if (!disposed && version === movementVersion && !controller.signal.aborted) {
+      movementDetailError.value = error?.response?.data?.message || '库存流水加载失败。'
+    }
   } finally {
     if (!disposed && version === movementVersion) movementDetailLoading.value = false
   }
+}
+const changeMovementQuery = patch => {
+  movementQuery.value = { ...movementQuery.value, ...patch, page: patch.page ?? 1 }
+  loadMovementDetail()
+}
+const openMovementDetail = item => {
+  if (loading.value) return
+  movementDetailItem.value = item
+  movementRecords.value = []
+  movementQuery.value = createMovementQuery()
+  movementPagination.value = { page: 1, pageSize: 20, total: 0, totalPages: 1 }
+  movementSummary.value = {}
+  loadMovementDetail()
 }
 const handleRowSpace = (event, item) => {
   if (!isRawMaterial.value) return
@@ -832,6 +867,7 @@ onBeforeUnmount(() => {
   disposed = true
   loadVersion++
   movementVersion++
+  movementController?.abort()
 })
 defineExpose({ reload: loadInventory })
 </script>

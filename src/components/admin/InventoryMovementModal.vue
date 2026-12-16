@@ -24,7 +24,7 @@
               class="movement-metric"
               :class="[`metric-${metric.key}`, { 'is-active': filterType === metric.key }]"
               :aria-pressed="filterType === metric.key"
-              @click="filterType = metric.key"
+              @click="changeQuery({ movementType: metric.key })"
             >
               <span class="metric-label">
                 {{ metric.label }}
@@ -36,10 +36,6 @@
               </span>
             </button>
           </div>
-
-          <p v-if="records.length >= 200" class="movement-limit-note">
-            当前显示最近 {{ records.length }} 笔流水，累计及合计按已加载流水计算。
-          </p>
 
           <div class="movement-toolbar">
             <div class="movement-toolbar-group movement-search-group">
@@ -68,13 +64,15 @@
               </label>
               <button class="movement-export" type="button" :disabled="loading || !!error || !filteredRecords.length" @click="exportCsv">
                 <Download :size="14" aria-hidden="true" />
-                导出 CSV
+                导出本页 CSV
               </button>
             </div>
           </div>
 
           <div v-if="loading" class="movement-state" role="status">正在加载库存流水…</div>
-          <div v-else-if="error" class="movement-state movement-out" role="alert">{{ error }}</div>
+          <div v-else-if="error" class="movement-state movement-out" role="alert">
+            {{ error }} <button class="movement-reset" type="button" @click="changeQuery({ page: query.page })">重新加载</button>
+          </div>
           <div
             v-else
             class="movement-table-wrap"
@@ -104,18 +102,17 @@
                     scope="col"
                     data-column-key="date"
                     data-min-width="92"
-                    :aria-sort="dateSortDirection === 'asc' ? 'ascending' : dateSortDirection === 'desc' ? 'descending' : 'none'"
+                    :aria-sort="dateSortDirection === 'asc' ? 'ascending' : 'descending'"
                   >
                     <button
                       class="movement-date-sort"
                       type="button"
-                      :aria-label="dateSortDirection === 'asc' ? '实际过账日期正序，点击切换为倒序' : dateSortDirection === 'desc' ? '实际过账日期倒序，点击切换为正序' : '按实际过账日期倒序'"
-                      :title="dateSortDirection === 'asc' ? '当前按实际过账日期正序，点击切换倒序' : dateSortDirection === 'desc' ? '当前按实际过账日期倒序，点击切换正序' : '按实际过账日期倒序'"
+                      :aria-label="dateSortDirection === 'asc' ? '单据日期正序，点击切换为倒序' : '单据日期倒序，点击切换为正序'"
+                      :title="dateSortDirection === 'asc' ? '当前按单据日期正序，点击切换倒序' : '当前按单据日期倒序，点击切换正序'"
                       @click="toggleDateSort"
                     >
-                      日期
-                      <ArrowUpDown v-if="!dateSortDirection" :size="13" aria-hidden="true" />
-                      <ArrowDown v-else-if="dateSortDirection === 'desc'" :size="13" aria-hidden="true" />
+                      单据日期
+                      <ArrowDown v-if="dateSortDirection === 'desc'" :size="13" aria-hidden="true" />
                       <ArrowUp v-else :size="13" aria-hidden="true" />
                     </button>
                   </th>
@@ -154,7 +151,7 @@
                         </button>
                       </div>
                     </td>
-                    <td class="movement-date" :title="movement.createdAt || undefined">{{ movement.date || '—' }}</td>
+                    <td class="movement-date" :title="movement.documentDate || undefined">{{ movement.date || '—' }}</td>
                     <td><span :class="['movement-type', movement.tone]">{{ movement.typeLabel }}</span></td>
                     <td :class="['movement-number', movement.tone]">
                       <span>{{ formatSigned(movement.delta) }}</span><small v-if="materialUnit">{{ materialUnit }}</small>
@@ -196,7 +193,7 @@
               </tbody>
               <tfoot v-if="filteredRecords.length">
                 <tr>
-                  <td colspan="3">合计 · 共 <strong>{{ filteredRecords.length }}</strong> 笔流水</td>
+                  <td colspan="3">本页合计 · <strong>{{ filteredRecords.length }}</strong> 笔流水</td>
                   <td class="movement-number">
                     <strong :class="quantityTone(filteredTotals.delta)">{{ formatSigned(filteredTotals.delta) }}</strong><small v-if="materialUnit">{{ materialUnit }}</small>
                   </td>
@@ -208,9 +205,27 @@
               </tfoot>
             </table>
             <div v-if="!filteredRecords.length" class="movement-state movement-table-empty" role="status">
-              {{ movements.length ? '暂无匹配的库存流水' : '暂无已审核的入库或出库记录' }}
+              {{ summary.totalCount ? '暂无匹配的库存流水' : '暂无已审核的入库或出库记录' }}
             </div>
           </div>
+          <footer class="movement-pagination" aria-label="库存流水分页">
+            <span class="movement-page-count" role="status">
+              {{ loading ? '正在加载…' : `共 ${pagination.total} 条 · ${pageRange}` }}
+            </span>
+            <div class="movement-page-controls">
+              <label class="movement-page-size">
+                每页
+                <select :value="query.pageSize" :disabled="loading" aria-label="库存流水每页条数" @change="changeQuery({ pageSize: Number($event.target.value) })">
+                  <option v-for="size in [20, 30, 50]" :key="size" :value="size">{{ size }} 条</option>
+                </select>
+              </label>
+              <button type="button" aria-label="库存流水首页" :disabled="loading || !!error || query.page <= 1" @click="changeQuery({ page: 1 })"><ChevronsLeft :size="15" /></button>
+              <button type="button" aria-label="库存流水上一页" :disabled="loading || !!error || query.page <= 1" @click="changeQuery({ page: query.page - 1 })"><ChevronLeft :size="15" /></button>
+              <span class="movement-page-position">第 {{ query.page }} / {{ pagination.totalPages }} 页</span>
+              <button type="button" aria-label="库存流水下一页" :disabled="loading || !!error || query.page >= pagination.totalPages" @click="changeQuery({ page: query.page + 1 })"><ChevronRight :size="15" /></button>
+              <button type="button" aria-label="库存流水末页" :disabled="loading || !!error || query.page >= pagination.totalPages" @click="changeQuery({ page: pagination.totalPages })"><ChevronsRight :size="15" /></button>
+            </div>
+          </footer>
         </div>
         <div v-if="copyFeedback.message" class="movement-copy-notice" role="status">{{ copyFeedback.message }}</div>
       </section>
@@ -220,26 +235,30 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, Check, Copy, Download, Package, Search, X } from '@lucide/vue'
+import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, Package, Search, X } from '@lucide/vue'
 import { copyToClipboard } from '@/utils/tools'
 
 const props = defineProps({
   item: { type: Object, default: null },
   records: { type: Array, default: () => [] },
+  query: { type: Object, default: () => ({ page: 1, pageSize: 20, movementType: 'all', keyword: '', sortDirection: 'desc' }) },
+  pagination: { type: Object, default: () => ({ total: 0, totalPages: 1 }) },
+  summary: { type: Object, default: () => ({}) },
   loading: { type: Boolean, default: false },
   error: { type: String, default: '' }
 })
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'query-change'])
 const dialog = ref(null)
 const closeButton = ref(null)
 const searchInput = ref(null)
-const filterType = ref('all')
+const filterType = computed(() => props.query.movementType)
 const keyword = ref('')
 const showWarehouse = ref(false)
-const dateSortDirection = ref(null)
+const dateSortDirection = computed(() => props.query.sortDirection)
 const expandedKey = ref(null)
 const copyFeedback = ref({})
 let copyTimer
+let searchTimer
 
 const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 })
 const formatNumber = value => value === null ? '—' : numberFormat.format(value)
@@ -248,20 +267,18 @@ const nullableNumber = value => value == null || value === '' || !Number.isFinit
 const quantityTone = quantity => quantity > 0 ? 'movement-in' : quantity < 0 ? 'movement-out' : ''
 const materialUnit = computed(() => props.item?.unit === '未设置' ? '' : props.item?.unit || '')
 
-const movements = computed(() => props.records.map((record, movementIndex) => {
+const filteredRecords = computed(() => props.records.map(record => {
   const incoming = record.movementType === 'in'
   const quantity = Math.abs(nullableNumber(record.quantity) ?? 0)
   const delta = incoming ? quantity : -quantity
   const balanceAfter = nullableNumber(record.balanceAfter)
   const produced = nullableNumber(record.producedQuantity)
-  const postedAt = String(record.createdAt || record.documentDate || '')
+  const documentDate = String(record.documentDate || record.createdAt || '')
   return {
     ...record,
-    movementIndex,
     key: record.movementId ?? [record.movementType, record.receiptType, record.sourceDocumentId, record.documentNo, record.warehouseId, record.storeId].join('-'),
-    date: postedAt.slice(0, 10),
-    documentDate: String(record.documentDate || '').slice(0, 10),
-    sortAt: postedAt,
+    date: documentDate.slice(0, 10),
+    documentDate: documentDate.slice(0, 10),
     typeLabel: incoming ? '入库' : '出库',
     tone: incoming ? 'movement-in' : 'movement-out',
     delta,
@@ -274,37 +291,23 @@ const movements = computed(() => props.records.map((record, movementIndex) => {
 }))
 
 const metrics = computed(() => {
-  const incoming = movements.value.filter(row => row.movementType === 'in')
-  const outgoing = movements.value.filter(row => row.movementType === 'out')
-  const produced = outgoing.filter(row => row.produced !== null)
-  const count = rows => props.loading || props.error ? '—' : `${rows.length} 笔`
+  const summary = props.summary
+  const count = value => props.loading || props.error ? '—' : `${value ?? 0} 笔`
   return [
-    { key: 'all', label: '当前库存', value: nullableNumber(props.item?.stock), count: `全部 ${count(movements.value)}`, unit: materialUnit.value },
-    { key: 'in', label: '累计入库', value: incoming.reduce((sum, row) => sum + row.delta, 0), count: count(incoming), unit: materialUnit.value, signed: true },
-    { key: 'out', label: '累计出库', value: outgoing.reduce((sum, row) => sum + row.delta, 0), count: count(outgoing), unit: materialUnit.value, signed: true },
-    { key: 'produced', label: '关联成品产出', value: produced.reduce((sum, row) => sum + row.produced, 0), count: count(produced), unit: '公斤' }
+    { key: 'all', label: '当前库存', value: nullableNumber(props.item?.stock), count: `全部 ${count(summary.totalCount)}`, unit: materialUnit.value },
+    { key: 'in', label: '累计入库', value: summary.inQuantity ?? 0, count: count(summary.inCount), unit: materialUnit.value, signed: true },
+    { key: 'out', label: '累计出库', value: -(summary.outQuantity ?? 0), count: count(summary.outCount), unit: materialUnit.value, signed: true },
+    { key: 'produced', label: '关联成品产出', value: summary.producedQuantity ?? 0, count: count(summary.producedCount), unit: '公斤' }
   ].map(metric => ({
     ...metric,
     value: metric.key !== 'all' && (props.loading || props.error) ? null : metric.value
   }))
 })
 
-const filteredRecords = computed(() => {
-  const query = keyword.value.trim().toLowerCase()
-  const filtered = movements.value.filter(row => {
-    if (filterType.value === 'produced' && row.produced === null) return false
-    if (['in', 'out'].includes(filterType.value) && row.movementType !== filterType.value) return false
-    return !query || [row.documentNo, row.purpose, row.date, row.documentDate, row.typeLabel, row.warehouseName]
-      .some(value => String(value || '').toLowerCase().includes(query))
-  })
-  if (!dateSortDirection.value) return filtered
-
-  const direction = dateSortDirection.value === 'asc' ? 1 : -1
-  return filtered.sort((left, right) => {
-    const dateOrder = left.sortAt.localeCompare(right.sortAt)
-    if (dateOrder) return dateOrder * direction
-    return (left.movementIndex - right.movementIndex) * -direction
-  })
+const pageRange = computed(() => {
+  if (!props.pagination.total) return '第 0–0 条'
+  const start = (props.query.page - 1) * props.query.pageSize + 1
+  return `第 ${start}–${start + props.records.length - 1} 条`
 })
 
 const filteredTotals = computed(() => filteredRecords.value.reduce((total, row) => ({
@@ -318,10 +321,8 @@ function close() {
 
 watch(() => props.item, (item, _, onCleanup) => {
   if (!item) return
-  filterType.value = 'all'
   keyword.value = ''
   showWarehouse.value = false
-  dateSortDirection.value = null
   expandedKey.value = null
   copyFeedback.value = {}
   const previousFocus = document.activeElement
@@ -330,13 +331,27 @@ watch(() => props.item, (item, _, onCleanup) => {
   closeButton.value?.focus({ preventScroll: true })
   onCleanup(() => {
     clearTimeout(copyTimer)
+    clearTimeout(searchTimer)
     document.body.style.overflow = previousOverflow
     if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true })
   })
 }, { flush: 'post' })
 
+watch(keyword, value => {
+  clearTimeout(searchTimer)
+  if (!props.item || value.trim() === props.query.keyword) return
+  searchTimer = setTimeout(() => changeQuery({ keyword: value.trim() }), 250)
+})
+watch(() => props.records, () => { expandedKey.value = null })
+
+function changeQuery(patch) {
+  clearTimeout(searchTimer)
+  expandedKey.value = null
+  emit('query-change', { keyword: keyword.value.trim(), ...patch })
+}
+
 function trapFocus(event) {
-  const focusable = [...dialog.value.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex]')]
+  const focusable = [...dialog.value.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]')]
     .filter(element => element.tabIndex >= 0 && element.getClientRects().length)
   const first = focusable[0]
   const last = focusable.at(-1)
@@ -351,17 +366,18 @@ function trapFocus(event) {
 
 function clearSearch() {
   keyword.value = ''
+  changeQuery({ keyword: '' })
   searchInput.value?.focus()
 }
 
 function resetFilters() {
-  filterType.value = 'all'
-  expandedKey.value = null
-  clearSearch()
+  keyword.value = ''
+  changeQuery({ movementType: 'all', keyword: '' })
+  searchInput.value?.focus()
 }
 
 function toggleDateSort() {
-  dateSortDirection.value = dateSortDirection.value === 'desc' ? 'asc' : 'desc'
+  changeQuery({ sortDirection: dateSortDirection.value === 'desc' ? 'asc' : 'desc' })
 }
 
 function toggleDetails(key) {
@@ -395,7 +411,7 @@ function exportCsv() {
   const url = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8;' }))
   const link = document.createElement('a')
   link.href = url
-  link.download = `${props.item.productName}库存明细_${rows.length}笔.csv`
+  link.download = `${props.item.productName}库存明细_第${props.query.page}页_${rows.length}笔.csv`
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
@@ -492,7 +508,7 @@ function exportCsv() {
 
 .inventory-detail-close { width: 32px; height: 32px; }
 .movement-icon-button:hover { color: var(--accent); background: var(--accent-soft); }
-.inventory-detail-modal :is(button, input, [tabindex]):focus-visible {
+.inventory-detail-modal :is(button, input, select, [tabindex]):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -562,7 +578,16 @@ function exportCsv() {
   overflow-wrap: anywhere;
 }
 
-.movement-limit-note { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+.movement-pagination { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding-top: 14px; color: var(--secondary); font-size: 12px; }
+.movement-page-controls, .movement-page-size { display: flex; align-items: center; gap: 6px; }
+.movement-page-controls { min-width: 0; max-width: 100%; flex-wrap: wrap; }
+.movement-page-size { margin-right: 6px; white-space: nowrap; }
+.movement-page-controls button, .movement-page-size select { height: 30px; color: var(--secondary); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.movement-page-controls button { display: inline-grid; width: 30px; place-items: center; cursor: pointer; }
+.movement-page-controls button:hover:not(:disabled) { color: var(--accent); background: var(--accent-soft); }
+.movement-page-controls button:disabled { opacity: 0.4; cursor: default; }
+.movement-page-size select { padding: 0 6px; }
+.movement-page-position { min-width: 72px; text-align: center; white-space: nowrap; }
 .movement-toolbar,
 .movement-toolbar-group { display: flex; align-items: center; gap: 12px; }
 .movement-toolbar { flex: 0 0 auto; justify-content: space-between; flex-wrap: wrap; margin: 16px 0 14px; }
