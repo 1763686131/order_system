@@ -28,9 +28,15 @@ from utils.document_numbers import (
 from utils.permission_catalog import ADMIN_SALES_ORDER_PERMISSIONS
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.receipt_images import remove_receipt_image, replace_receipt_image
+from utils.sales_stock import (
+    LEGACY_REVIEW_MESSAGE, SalesStockError, check_location_scope, grouped_items, match_quantities,
+    order_quantity, order_reservations, positive_id, reserve_order, reverse_shipment, ship_order,
+    shipment_movements, shipped_quantities, stock_revision, stock_state,
+)
 from utils.store_visibility import ORDER_STORE_ID_SQL, active_stores_only, store_is_visible, store_visibility_sql
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from hashlib import sha256
 import json
 import threading
 from queue import Queue, Empty
@@ -370,11 +376,13 @@ def add_order():
         return jsonify({"success": False, "message": "订单数据无效"}), 400
     try:
         with orders_lock:
-            if 'items' in req_data and 'customerId' in req_data:
+            if 'items' in req_data:
                 return create_new_format_order(req_data)
             return create_old_format_order(req_data)
     except DocumentNumberError as error:
         return jsonify(error.payload), error.status
+    except SalesStockError as error:
+        return _stock_error(error)
 
 
 def create_old_format_order(req_data):
@@ -412,66 +420,126 @@ def create_old_format_order(req_data):
 
 def _order_contact_and_account(conn, customer_id, store_id, settlement_account):
     customer = conn.execute(
-        "SELECT customer_name, receivable FROM customers WHERE id = ?", (customer_id,)
+        "SELECT customer_name, receivable, store_id FROM customers WHERE id = ?", (customer_id,)
     ).fetchone()
+    if customer is None or customer['store_id'] not in (None, store_id):
+        raise SalesStockError('客户不存在或与单据门店不匹配', 400)
     store = conn.execute("SELECT name FROM stores WHERE id = ?", (store_id,)).fetchone()
-    store_name = store['name'] if store else ''
+    if store is None:
+        raise SalesStockError('门店不存在', 400)
+    store_name = store['name']
     account = resolve_settlement_account(conn, store_id, settlement_account, f'{store_name}结算账户')
-    return customer['customer_name'] if customer else '', customer['receivable'] if customer else 0, account
+    return customer['customer_name'], customer['receivable'], account
+
+
+def _stock_error(error):
+    return jsonify(success=False, message=str(error), code=error.code), error.status
+
+
+def _sales_goods(req_data):
+    items = req_data.get('items')
+    if not isinstance(items, list) or not items:
+        raise SalesStockError('至少需要添加一条商品明细', 400)
+    tax_enabled = bool(req_data.get('taxEnabled', False))
+    goods = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise SalesStockError('商品明细无效', 400)
+        goods.append({
+            'product_id': positive_id(item.get('productId'), '商品'),
+            'goods_name': item.get('goodsName', ''),
+            'spec': item.get('spec', ''),
+            'unit': item.get('unit', ''),
+            'warehouse_id': positive_id(item.get('warehouseId'), '商品仓库'),
+            'packages': item.get('packages', 0),
+            'quantity': order_quantity(item.get('quantity')),
+            'price': item.get('price', 0),
+            'tax_rate': item.get('taxRate', 0) if tax_enabled else 0,
+            'tax_included_price': item.get('taxIncludedPrice', 0) if tax_enabled else 0,
+            'amount': item.get('amount', 0),
+            'total_amount': item.get('totalAmount', 0) if tax_enabled else 0,
+            'remark': item.get('remark', ''),
+        })
+    return goods
+
+
+def _header_warehouse(conn, req_data, store_id, user):
+    value = req_data.get('warehouseId')
+    if value in (None, ''):
+        return None
+    warehouse_id = positive_id(value, '单据仓库')
+    check_location_scope(user, [(None, store_id, warehouse_id)])
+    row = conn.execute('SELECT store_id FROM warehouses WHERE id = ?', (warehouse_id,)).fetchone()
+    if row is None or row['store_id'] != store_id:
+        raise SalesStockError('单据仓库必须属于所选门店', 400)
+    return warehouse_id
+
+
+def _goods_description(goods):
+    name = '、'.join(f'{item["goods_name"]} {item["spec"]} x{item["quantity"]:g}' for item in goods)
+    quantity = sum(item['quantity'] for item in goods)
+    return name, f'{quantity:g}{goods[0]["unit"]}'
+
+
+def _create_request(req_data):
+    key = req_data.get('idempotencyKey')
+    if key is None:
+        return None
+    if not isinstance(key, str) or not 0 < len(key.strip()) <= 128:
+        raise SalesStockError('提交凭据无效，请重新打开销售单', 400)
+    payload = {name: value for name, value in req_data.items() if name != 'idempotencyKey'}
+    fingerprint = sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    return get_current_user()['id'], key.strip(), fingerprint
+
+
+def _replay_create(conn, create_request):
+    actor_id, key, fingerprint = create_request
+    row = conn.execute('''
+        SELECT request_hash, order_id FROM sales_order_create_requests WHERE actor_id = ? AND request_key = ?
+    ''', (actor_id, key)).fetchone()
+    if row is None:
+        return None
+    if row['request_hash'] != fingerprint:
+        raise SalesStockError('同一提交凭据已用于另一份订单，请重新提交')
+    order_row = conn.execute('SELECT * FROM orders WHERE id = ?', (row['order_id'],)).fetchone()
+    if order_row is None:
+        raise SalesStockError('该次提交对应的订单已取消')
+    order = serialize_order(order_row)
+    user = get_current_user()
+    if not can_access_scope(user, 'store', order_store_id(order)):
+        raise SalesStockError('无权访问该订单', 403)
+    state = stock_state(conn, order['id'])
+    if state['shipped']:
+        locations = shipped_quantities(shipment_movements(conn, order['id'], state['shipment_cycle']))
+    else:
+        locations = order_reservations(conn, order['id'])
+    check_location_scope(user, locations)
+    order['stock_state'] = 'shipped' if state['shipped'] else 'reserved'
+    order['stock_revision'] = stock_revision(state)
+    return order
+
+
+def _created_order_response(order):
+    return jsonify(success=True, message='订单保存成功', orderId=order['id'],
+                   orderNumber=order['order_number'], data=order)
 
 
 def create_new_format_order(req_data):
     """创建新格式订单 - 新旧字段并存"""
     now = business_now()
     order_date = numbering_date(req_data.get('orderDate'), now.date().isoformat())
-    customer_id = req_data.get('customerId')
-    store_id = req_data.get('storeId')
+    customer_id = positive_id(req_data.get('customerId'), '客户')
+    store_id = positive_id(req_data.get('storeId'), '门店')
+    create_request = _create_request(req_data)
 
     # 处理商品明细
-    items = req_data.get('items', [])
     tax_enabled = bool(req_data.get('taxEnabled', False))
-    order_goods = []
-    goods_name_parts = []
-    total_quantity = 0
-
-    for item in items:
-        product_id = item.get('productId')
-        quantity = item.get('quantity', 0)
-        warehouse_id = item.get('warehouseId')
-
-        # 只校验商品ID，数量和仓库允许为空
-        if not product_id:
-            continue
-
-        # 构建商品明细
-        order_goods.append({
-            "product_id": product_id,
-            "goods_name": item.get('goodsName', ''),
-            "spec": item.get('spec', ''),
-            "unit": item.get('unit', ''),
-            "warehouse_id": warehouse_id,
-            "packages": item.get('packages', 0),
-            "quantity": quantity,
-            "price": item.get('price', 0),
-            "tax_rate": item.get('taxRate', 0) if tax_enabled else 0,
-            "tax_included_price": item.get('taxIncludedPrice', 0) if tax_enabled else 0,
-            "amount": item.get('amount', 0),
-            "total_amount": item.get('totalAmount', 0) if tax_enabled else 0,
-            "remark": item.get('remark', '')
-        })
-
-        # 累加统计
-        goods_name_parts.append(f"{item.get('goodsName', '')} {item.get('spec', '')} x{quantity}")
-        total_quantity += quantity
+    order_goods = _sales_goods(req_data)
 
     # 使用前端传递的总件数（用户手动修改后的值），如果没有则累加计算
     total_packages = req_data.get('totalPackages')
     if total_packages is None:
-        total_packages = sum(item.get('packages', 0) for item in items)
-
-    # 如果没有有效商品，返回错误
-    if not order_goods:
-        return jsonify({"success": False, "message": "至少需要添加一条商品明细"}), 400
+        total_packages = sum(item['packages'] for item in order_goods)
 
     # 计算财务字段
     subtotal_amount = sum(item['amount'] for item in order_goods)
@@ -488,8 +556,7 @@ def create_new_format_order(req_data):
     current_debt = should_receive - current_payment
 
     # 拼接旧格式字段
-    goods_name = '、'.join(goods_name_parts)
-    goods_weight = f"{total_quantity}{order_goods[0]['unit']}" if order_goods else ""
+    goods_name, goods_weight = _goods_description(order_goods)
     goods_quantity = f"{total_packages}件"
 
     # 构建完整订单数据（新旧字段并存）
@@ -526,7 +593,6 @@ def create_new_format_order(req_data):
 
         # 新字段（规范化结构）
         "customer_id": customer_id,
-        "warehouse_id": req_data.get('warehouseId'),
         "contact_person": req_data.get('contactPerson', ''),
         "contact_phone": req_data.get('contactPhone', ''),
         "contact_address": req_data.get('contactAddress', ''),
@@ -552,10 +618,13 @@ def create_new_format_order(req_data):
 
     with get_db() as conn:
         conn.execute('BEGIN IMMEDIATE')
-        for product_id in {item['product_id'] for item in order_goods}:
-            if conn.execute('SELECT id FROM products WHERE id = ?', (product_id,)).fetchone() is None:
-                return jsonify({"success": False, "message": f"商品ID {product_id} 不存在"}), 400
-
+        if create_request:
+            existing_order = _replay_create(conn, create_request)
+            if existing_order:
+                return _created_order_response(existing_order)
+        quantities = grouped_items(order_goods, store_id)
+        user = get_current_user()
+        check_location_scope(user, quantities)
         customer_name, customer_receivable, settlement_account = _order_contact_and_account(
             conn, customer_id, store_id, req_data.get('settlementAccount')
         )
@@ -563,41 +632,30 @@ def create_new_format_order(req_data):
         new_order.update(
             order_client=customer_name, customer_receivable=customer_receivable,
             settlement_account=settlement_account, order_number=order_number,
+            warehouse_id=_header_warehouse(conn, req_data, store_id, user),
         )
         new_id = save_order(conn, new_order)
-        new_order['id'] = new_id
-
-        for item in order_goods:
-            delta = -max(item['quantity'], 0)
-            conn.execute(
-                """
-                INSERT INTO inventory (product_id, stock, min_stock, max_stock, updated_at)
-                VALUES (?, ?, 0, 0, ?)
-                ON CONFLICT(product_id) DO UPDATE SET
-                    stock = COALESCE(inventory.stock, 0) + excluded.stock,
-                    updated_at = excluded.updated_at
-                WHERE excluded.stock < 0
-                """,
-                (item['product_id'], delta, now.strftime('%Y-%m-%d %H:%M:%S')),
-            )
+        reserve_order(conn, new_id, quantities, user)
+        new_order.update(id=new_id, stock_state='reserved', stock_revision=0)
+        if create_request:
+            conn.execute('''
+                INSERT INTO sales_order_create_requests (actor_id, request_key, request_hash, order_id)
+                VALUES (?, ?, ?, ?)
+            ''', (*create_request, new_id))
 
     broadcast_order_event('created', order=new_order)
-    return jsonify({
-        "success": True,
-        "message": "订单保存成功",
-        "orderId": new_id,
-        "orderNumber": order_number,
-        "data": new_order
-    })
+    return _created_order_response(new_order)
 
 @orders_bp.route('/<int:order_id>', methods=['PUT'])
 @require_login
 def update_order_status(order_id):
     """更新订单 - 支持状态更新和完整编辑"""
-    req_data = request.json
+    req_data = request.get_json(silent=True)
+    if not isinstance(req_data, dict):
+        return jsonify(success=False, message='订单数据无效'), 400
 
     # 判断是完整编辑（新格式）还是状态更新
-    is_full_edit = 'items' in req_data and 'customerId' in req_data
+    is_full_edit = 'items' in req_data
 
     if is_full_edit:
         if not admin_permission_granted(
@@ -609,7 +667,12 @@ def update_order_status(order_id):
                 "permission": ADMIN_SALES_ORDER_PERMISSIONS["edit"],
             }), 403
         # 完整订单编辑
-        return update_full_order(order_id, req_data)
+        try:
+            return update_full_order(order_id, req_data)
+        except SalesStockError as error:
+            return _stock_error(error)
+        except DocumentNumberError as error:
+            return jsonify(error.payload), error.status
     else:
         if 'audit_state' in req_data and 'status' not in req_data:
             admin_permission_code = (
@@ -639,6 +702,7 @@ def update_order_status(order_id):
                 len(permission_codes) > 1
                 and admin_permission_granted(permission_codes[1])
             )
+            or (req_data.get('status') == 'completed' and permission_granted('touch.shipment.audit'))
         ):
             return jsonify(
                 {
@@ -648,7 +712,10 @@ def update_order_status(order_id):
                 }
             ), 403
         # 状态更新（原有逻辑）
-        return update_order_status_only(order_id, req_data)
+        try:
+            return update_order_status_only(order_id, req_data)
+        except SalesStockError as error:
+            return _stock_error(error)
 
 
 def update_order_audit_state(order_id, audited):
@@ -660,6 +727,7 @@ def update_order_audit_state(order_id, audited):
     with orders_lock:
         with get_db() as conn:
             conn.execute('BEGIN IMMEDIATE')
+            _order_for_write(conn, order_id, check_warehouses=False)
             operator = operator_account
             order = conn.execute(
                 '''
@@ -1002,13 +1070,7 @@ def update_order_audit_state(order_id, audited):
                     event_version=f"reverse:{now}",
                 )
 
-    updated_order = next(
-        (
-            item for item in read_orders().get('orders', [])
-            if item.get('id') == order_id
-        ),
-        None
-    )
+    updated_order = next(iter(read_orders(order_id=order_id)['orders']), None)
     if updated_order:
         broadcast_order_event('updated', order=updated_order)
 
@@ -1036,95 +1098,68 @@ def update_order_status_only(order_id, req_data):
             "message": "不支持的订单状态"
         }), 400
 
-    orders_data = read_orders()
-    orders_list = orders_data.get('orders', [])
-    changed_order = None
-    for x in orders_list:
-        if x['id'] == order_id:
-            is_account_order = (
-                bool(str(x.get('order_number') or '').strip())
-                and isinstance(x.get('order_goods'), list)
-                and len(x.get('order_goods')) > 0
-            )
-            if (
-                is_account_order
-                and 'status' in req_data
-                and bool(req_data.get('audit_state'))
-            ):
-                return jsonify({
-                    "success": False,
-                    "message": "销售订单审核请单独提交审核操作"
-                }), 400
+    with orders_lock, get_db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        changed_order = _order_for_write(conn, order_id, check_warehouses=False)
+        state = stock_state(conn, order_id)
+        previous = changed_order['status']
+        transition = ns is not None and ns != previous
+        if ns == 'completed' and previous != 'shipped' and not (
+            permission_granted('touch.order.complete') or admin_permission_granted(ADMIN_SALES_ORDER_PERMISSIONS['complete'])
+        ) and transition:
+            raise SalesStockError('当前账号没有完成订单的权限', 403)
+        current_revision = stock_revision(state)
+        requested_revision = req_data.get('stockRevision')
+        if ns is not None and state is not None and requested_revision is not None:
+            if type(requested_revision) is not int or requested_revision < 0:
+                raise SalesStockError('库存状态版本无效，请刷新单据', 400)
+            if requested_revision != current_revision:
+                if not transition and requested_revision == current_revision - 1:
+                    changed_order.update(stock_state=_stock_status(changed_order, state), stock_revision=current_revision)
+                    return jsonify(success=True, data=changed_order)
+                raise SalesStockError('单据的发货状态已变更，请刷新后再操作', code='stock_revision_changed')
+        if _has_order_goods(changed_order) and ns is not None and req_data.get('audit_state'):
+            return jsonify(success=False, message='销售订单审核请单独提交审核操作'), 400
+        if ns is not None and changed_order['audit_state'] == 1:
+            return jsonify(success=False, message='已过账单据请先反审核，再修改订单状态'), 409
 
-            # 如果只是更新物流单号和运费，不改变状态
-            if 'logistics_no' in req_data and 'status' not in req_data:
-                x['logistics_no'] = req_data.get('logistics_no')
-                if 'shipping_method' in req_data:
-                    x['shipping_method'] = req_data.get('shipping_method')
-                if 'shipping_custom' in req_data:
-                    x['shipping_custom'] = req_data.get('shipping_custom', '')
-                if 'freight_costs' in req_data:
-                    x['freight_costs'] = req_data.get('freight_costs', [])
-                changed_order = dict(x)
-                break
-
-            # 正常的状态更新流程
-            if x.get('audit_state') == 1:
-                return jsonify({
-                    "success": False,
-                    "message": "已过账单据请先反审核，再修改订单状态"
-                }), 409
-            x['status'] = ns
-
-            if ns == 'completed':
-                x['completed_date'] = datetime.now().strftime('%Y-%m-%d %H:%M')
-                x['completed_by'] = current_identity()
-                x['shipped_date'] = ""
-                x['shipping_method'] = ""
-                x['shipping_custom'] = ""
-                x['logistics_no'] = ""
-                x['audit_state'] = 0
-
-            elif ns == 'shipped':
-                if 'shipping_method' in req_data:
-                    x['shipping_method'] = req_data.get('shipping_method')
-                if 'shipping_custom' in req_data:
-                    x['shipping_custom'] = req_data.get('shipping_custom', '')
-                if 'audit_state' in req_data:
-                    x['audit_state'] = req_data.get('audit_state', 0)
-                    # 🎯 核心修复：在审核操作时，必须接住前端传来的物流单号并更新进数据库！
-                    if 'logistics_no' in req_data:
-                        x['logistics_no'] = req_data.get('logistics_no')
-                    # 保存运费数据
-                    if 'freight_costs' in req_data:
-                        x['freight_costs'] = req_data.get('freight_costs', [])
+        user = get_current_user()
+        if transition and (ns == 'shipped' or previous == 'shipped'):
+            if state is None and _has_order_goods(changed_order):
+                raise SalesStockError(LEGACY_REVIEW_MESSAGE if ns == 'shipped' else
+                                      '该历史销售单缺少出库流水，请先核对实际出库记录',
+                                      code='legacy_stock_review')
+            if state is not None:
+                if ns == 'shipped':
+                    ship_order(conn, changed_order, state, user)
                 else:
-                    x['shipping_method'] = req_data.get('shipping_method', 4)
-                    x['shipping_custom'] = req_data.get('shipping_custom', '')
-                    x['logistics_no'] = req_data.get('logistics_no', '暂未录入单号')
-                    x['shipped_date'] = req_data.get('shipped_date', datetime.now().strftime('%Y-%m-%d %H:%M'))
-                    x['completed_date'] = x['shipped_date']
-                    x['audit_state'] = 0
-                    # 保存运费数据
-                    if 'freight_costs' in req_data:
-                        x['freight_costs'] = req_data.get('freight_costs', [])
+                    if ns != 'completed':
+                        raise SalesStockError('请先撤销发货，恢复到待发货状态')
+                    if not permission_granted('touch.shipment.audit'):
+                        raise SalesStockError('当前账号没有撤销发货的权限', 403)
+                    reverse_shipment(conn, changed_order, state, user)
 
-            elif ns == 'pending':
-                x['completed_date'] = ""
-                x['completed_by'] = ""
-                x['shipped_date'] = ""
-                x['logistics_no'] = ""
-                x['shipping_method'] = ""
-                x['shipping_custom'] = ""
-                x['audit_state'] = 0
-            changed_order = dict(x)
-            break
+        now = business_now().strftime('%Y-%m-%d %H:%M')
+        if transition:
+            changed_order['status'] = ns
+            if ns == 'shipped':
+                change_date = req_data.get('shipped_date') or now
+                changed_order.update(shipped_date=change_date, completed_date=change_date, audit_state=0,
+                                     shipping_method=4, shipping_custom='', logistics_no='暂未录入单号')
+            else:
+                changed_order.update(
+                    completed_date=now if ns == 'completed' else '',
+                    completed_by=current_identity() if ns == 'completed' else '',
+                    shipped_date='', shipping_method='', shipping_custom='', logistics_no='', audit_state=0,
+                )
+        if ns == 'shipped' or ns is None:
+            for field in ('logistics_no', 'shipping_method', 'shipping_custom', 'freight_costs'):
+                if field in req_data:
+                    changed_order[field] = req_data[field]
+        if ns == 'shipped' and not _has_order_goods(changed_order) and 'audit_state' in req_data:
+            changed_order['audit_state'] = int(bool(req_data['audit_state']))
 
-    if changed_order is None:
-        return jsonify({"success": False, "message": "订单不存在"}), 404
-
-    with get_db() as conn:
-        cursor = conn.execute(
+        conn.execute(
             """
             UPDATE orders
             SET status = ?,
@@ -1156,9 +1191,7 @@ def update_order_status_only(order_id, req_data):
                 order_id,
             ),
         )
-        if cursor.rowcount != 1:
-            return jsonify({"success": False, "message": "订单不存在"}), 404
-        if 'status' in req_data and changed_order.get('status') == 'shipped':
+        if transition and ns == 'shipped':
             document_no = changed_order.get('order_number') or str(order_id)
             create_audit_notifications(
                 conn,
@@ -1167,68 +1200,96 @@ def update_order_status_only(order_id, req_data):
                 document_no,
                 f"销售订单 {document_no} 已发货，请及时审核。",
             )
-        elif 'status' in req_data:
+        elif transition and previous == 'shipped':
             complete_audit_notifications(conn, "sales_order", order_id)
+        state = stock_state(conn, order_id)
+        changed_order.update(stock_state=_stock_status(changed_order, state), stock_revision=stock_revision(state))
 
     broadcast_order_event('updated', order=changed_order)
     return jsonify({"success": True, "data": changed_order})
+
+
+def _has_order_goods(order):
+    return isinstance(order.get('order_goods'), list) and bool(order['order_goods'])
+
+
+def _stock_status(order, state):
+    if state is not None:
+        return 'shipped' if state['shipped'] else 'reserved'
+    return 'needs_review' if _has_order_goods(order) else None
+
+
+def _order_for_write(conn, order_id, *, check_warehouses=True):
+    if not 0 < order_id < 2**63:
+        raise SalesStockError('找不到订单或无权访问', 404)
+    row = conn.execute('SELECT * FROM orders WHERE id = ?', (order_id,)).fetchone()
+    user = get_current_user()
+    if row is None or not can_access_scope(user, 'store', order_store_id(dict(row))):
+        raise SalesStockError('找不到订单或无权访问', 404)
+    order = serialize_order(row)
+    if check_warehouses and _has_order_goods(order):
+        locations = (
+            (None, order_store_id(order), item.get('warehouse_id', item.get('warehouseId')))
+            for item in order['order_goods'] if isinstance(item, dict)
+            and (item.get('warehouse_id') or item.get('warehouseId'))
+        )
+        check_location_scope(user, locations)
+    return order
+
+
+def _check_legacy_quantities(order, quantities):
+    try:
+        previous = grouped_items([
+            {'product_id': positive_id(item.get('product_id', item.get('productId')), '商品'),
+             'warehouse_id': positive_id(item.get('warehouse_id', item.get('warehouseId')), '商品仓库'),
+             'quantity': order_quantity(item.get('quantity'))}
+            for item in order['order_goods']
+        ], order_store_id(order))
+    except (AttributeError, TypeError, SalesStockError):
+        previous = {}
+    if not match_quantities(previous, quantities):
+        message = ('该历史销售单已发货且缺少出库流水，请先核对实际出库记录'
+                   if order['status'] == 'shipped' else LEGACY_REVIEW_MESSAGE)
+        raise SalesStockError(message, code='legacy_stock_review')
+
 
 def update_full_order(order_id, req_data):
     """完整更新订单（编辑模式）"""
     with orders_lock, get_db() as conn:
         conn.execute('BEGIN IMMEDIATE')
-        row = conn.execute('SELECT * FROM orders WHERE id = ?', (order_id,)).fetchone()
-        if row is None:
-            return jsonify({"success": False, "message": "订单不存在"}), 404
-
-        old_order = serialize_order(row)
+        old_order = _order_for_write(conn, order_id)
         if old_order.get('audit_state') == 1:
             return jsonify({"success": False, "message": "已过账单据不可修改，请先反审核"}), 409
 
-        customer_id = req_data.get('customerId')
-        store_id = req_data.get('storeId')
+        customer_id = positive_id(req_data.get('customerId'), '客户')
+        store_id = positive_id(req_data.get('storeId'), '门店')
+        user = get_current_user()
+        order_goods = _sales_goods(req_data)
+        quantities = grouped_items(order_goods, store_id)
+        check_location_scope(user, quantities)
+        state = stock_state(conn, order_id)
+        if state is not None and state['shipped']:
+            shipped = shipped_quantities(shipment_movements(conn, order_id, state['shipment_cycle']))
+            if not match_quantities(shipped, quantities):
+                raise SalesStockError('该单已发货，请撤销发货后再修改商品、数量或仓库')
+        elif state is None and old_order['status'] == 'shipped':
+            _check_legacy_quantities(old_order, quantities)
+        elif state is None and _has_order_goods(old_order) and req_data.get('confirmLegacyStock') is not True:
+            _check_legacy_quantities(old_order, quantities)
+        else:
+            reserve_order(conn, order_id, quantities, user)
+
         customer_name, customer_receivable, settlement_account = _order_contact_and_account(
             conn, customer_id, store_id, req_data.get('settlementAccount')
         )
 
         # 处理商品明细
-        items = req_data.get('items', [])
         tax_enabled = bool(req_data.get('taxEnabled', False))
-        order_goods = []
-        goods_name_parts = []
-        total_quantity = 0
-
-        for item in items:
-            # 只校验商品ID，数量和件数允许为空
-            if not item.get('productId'):
-                continue
-
-            order_goods.append({
-                "product_id": item.get('productId'),
-                "goods_name": item.get('goodsName', ''),
-                "spec": item.get('spec', ''),
-                "unit": item.get('unit', ''),
-                "warehouse_id": item.get('warehouseId'),
-                "packages": item.get('packages', 0),
-                "quantity": item.get('quantity', 0),
-                "price": item.get('price', 0),
-                "tax_rate": item.get('taxRate', 0) if tax_enabled else 0,
-                "tax_included_price": item.get('taxIncludedPrice', 0) if tax_enabled else 0,
-                "amount": item.get('amount', 0),
-                "total_amount": item.get('totalAmount', 0) if tax_enabled else 0,
-                "remark": item.get('remark', '')
-            })
-
-            goods_name_parts.append(f"{item.get('goodsName', '')} {item.get('spec', '')} x{item.get('quantity', 0)}")
-            total_quantity += item.get('quantity', 0)
 
         # 使用前端传递的总件数（用户手动修改后的值），如果没有则累加计算
         total_packages = req_data.get('totalPackages')
         if total_packages is None:
-            total_packages = sum(item.get('packages', 0) for item in items)
-
-        if not order_goods:
-            return jsonify({"success": False, "message": "至少需要添加一条商品明细"}), 400
+            total_packages = sum(item['packages'] for item in order_goods)
 
         # 计算财务字段
         subtotal_amount = sum(item['amount'] for item in order_goods)
@@ -1245,22 +1306,20 @@ def update_full_order(order_id, req_data):
         current_debt = should_receive - current_payment
 
         # 拼接旧格式字段
-        goods_name = '、'.join(goods_name_parts)
-        goods_weight = f"{total_quantity}{order_goods[0]['unit']}" if order_goods else ""
+        goods_name, goods_weight = _goods_description(order_goods)
         goods_quantity = f"{total_packages}件"
 
         original_date, _, original_time = (old_order.get('date') or '').partition(' ')
         order_date = req_data.get('orderDate', original_date)
         order_time = original_time or business_now().strftime('%H:%M')
         order_number = old_order.get('order_number') or ''
-        try:
-            requested_number = entered_number(req_data.get('orderNumber', order_number))
-            if requested_number.upper() != order_number.strip().upper():
-                order_number = claim_document_number(
-                    conn, "ZG", numbering_date(order_date), requested_number, allow_custom=True,
-                )
-        except DocumentNumberError as error:
-            return jsonify(error.payload), error.status
+        requested_number = entered_number(req_data.get('orderNumber', order_number))
+        if requested_number.upper() != order_number.strip().upper():
+            if old_order['status'] == 'shipped' and state is not None:
+                raise SalesStockError('该单已发货，请撤销发货后再修改单号')
+            order_number = claim_document_number(
+                conn, "ZG", numbering_date(order_date), requested_number, allow_custom=True,
+            )
 
         updated_order = {
             # 保留原有字段
@@ -1298,7 +1357,7 @@ def update_full_order(order_id, req_data):
 
             # 更新新字段
             "customer_id": customer_id,
-            "warehouse_id": req_data.get('warehouseId'),
+            "warehouse_id": _header_warehouse(conn, req_data, store_id, user),
             "order_number": order_number,
             "contact_person": req_data.get('contactPerson', ''),
             "contact_phone": req_data.get('contactPhone', ''),
@@ -1330,6 +1389,8 @@ def update_full_order(order_id, req_data):
         }
 
         save_order(conn, updated_order)
+        state = stock_state(conn, order_id)
+        updated_order.update(stock_state=_stock_status(updated_order, state), stock_revision=stock_revision(state))
 
     broadcast_order_event('updated', order=updated_order)
     return jsonify({
@@ -1342,7 +1403,7 @@ def update_full_order(order_id, req_data):
 @orders_bp.route('/<int:order_id>', methods=['DELETE'])
 @require_login
 def delete_order(order_id):
-    """删除订单，并恢复该订单占用的库存。"""
+    """Cancel a sales order and discard only its actual reservations."""
     if not (
         permission_granted('touch.order.delete')
         or admin_permission_granted(
@@ -1363,52 +1424,21 @@ def delete_order(order_id):
 
     with orders_lock, get_db() as conn:
         conn.execute('BEGIN IMMEDIATE')
-        target_row = conn.execute(
-            'SELECT type, store_id, audit_state, order_number, order_goods FROM orders WHERE id = ?',
-            (order_id,)
-        ).fetchone()
-        if target_row is None or not can_access_scope(
-            get_current_user(), 'store', order_store_id(dict(target_row))
-        ):
-            return jsonify({"success": False, "message": "找不到订单或无权访问"}), 404
-
         try:
-            order_goods = json.loads(target_row['order_goods'] or '[]')
-        except (TypeError, ValueError):
-            order_goods = []
-        if not isinstance(order_goods, list):
-            order_goods = []
-        if str(target_row['order_number'] or '').strip() and order_goods and target_row['audit_state'] == 1:
+            target = _order_for_write(conn, order_id)
+            check_location_scope(get_current_user(), order_reservations(conn, order_id))
+        except SalesStockError as error:
+            return _stock_error(error)
+        if target['audit_state'] == 1:
             return jsonify({"success": False, "message": "已过账单据不可删除，请先反审核"}), 409
+        state = stock_state(conn, order_id)
+        if state is not None and state['shipped']:
+            return jsonify(success=False, message='该单已出库，请先撤销发货再取消'), 409
+        if _has_order_goods(target) and target['status'] == 'shipped':
+            return jsonify(success=False, message='该历史销售单仍需核对出库记录，无法直接删除'), 409
 
         complete_audit_notifications(conn, "sales_order", order_id)
         conn.execute('DELETE FROM orders WHERE id = ?', (order_id,))
-
-        # Restore the stock reserved when the sales order was created.
-        for item in order_goods:
-            if not isinstance(item, dict):
-                continue
-            product_id = item.get('product_id', item.get('productId'))
-            try:
-                quantity = float(item.get('quantity', 0) or 0)
-                product_id = int(product_id)
-            except (TypeError, ValueError):
-                continue
-            if quantity == 0:
-                continue
-
-            conn.execute(
-                '''
-                INSERT INTO inventory (
-                    product_id, stock, min_stock, max_stock, updated_at
-                )
-                VALUES (?, ?, 0, 0, CURRENT_TIMESTAMP)
-                ON CONFLICT(product_id) DO UPDATE SET
-                    stock = COALESCE(inventory.stock, 0) + excluded.stock,
-                    updated_at = CURRENT_TIMESTAMP
-                ''',
-                (product_id, quantity),
-            )
 
     broadcast_order_event('deleted', order_id=order_id)
     return jsonify({"success": True, "message": "删除成功"})
@@ -1420,10 +1450,14 @@ def edit_order_content(order_id):
     req_data = request.json
     with orders_lock, get_db() as conn:
         conn.execute('BEGIN IMMEDIATE')
-        row = conn.execute('SELECT * FROM orders WHERE id = ?', (order_id,)).fetchone()
-        if row is None:
-            return jsonify({"success": True})
-        changed_order = serialize_order(row)
+        try:
+            changed_order = _order_for_write(conn, order_id)
+        except SalesStockError as error:
+            return _stock_error(error)
+        if _has_order_goods(changed_order) or stock_state(conn, order_id) is not None:
+            return jsonify(success=False, message='请在销售单编辑页面修改此单据'), 409
+        if not can_access_scope(get_current_user(), 'store', req_data.get('type', 1)):
+            return jsonify(success=False, message='无权操作该门店'), 403
         for field in (
             'title', 'date', 'order_client', 'receiver_name', 'receiver_phone',
             'receiver_address', 'goods_name', 'goods_weight', 'goods_quantity',
@@ -1463,6 +1497,8 @@ def _save_receipt_url(order, image_url):
                 return False
             saved = conn.execute('SELECT * FROM orders WHERE id = ?', (order['id'],)).fetchone()
             event_order = serialize_order(saved)
+            state = stock_state(conn, order['id'])
+            event_order.update(stock_state=_stock_status(event_order, state), stock_revision=stock_revision(state))
 
         broadcast_order_event('updated', order=event_order)
         return True

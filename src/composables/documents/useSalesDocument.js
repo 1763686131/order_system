@@ -9,6 +9,7 @@ import { captureDocumentViewport, restoreDocumentViewport } from './useDocumentD
 import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
 import { filterActiveStores } from '@/utils/storeHelper'
 import { currentBusinessDate as getCurrentOrderDate, documentNumberProblem, previewSalesOrderNumber } from '@/utils/documentNumbers'
+import { createSalesSubmitKey, getSalesStock, salesProductMatchesLocation } from '@/utils/salesStock'
 
 export function useSalesDocument(props) {
   const router = useRouter()
@@ -18,6 +19,9 @@ export function useSalesDocument(props) {
   const loading = ref(true)
   const loadFailed = ref(false)
   const readOnly = ref(props.action === 'view')
+  const needsStockReview = ref(false)
+  const confirmLegacyStock = ref(false)
+  let salesSubmitKey = createSalesSubmitKey()
   const currentCreatorName = computed(() =>
     String(userStore.name || userStore.username || '').trim()
   )
@@ -707,23 +711,8 @@ export function useSalesDocument(props) {
   
   // 过滤商品（根据当前选择的门店和仓库）
   const productsForItem = item => {
-    let result = products.value
-  
-    // 根据门店筛选
-    if (formData.value.storeId) {
-      result = result.filter(p =>
-        p.storeIds && Array.isArray(p.storeIds) &&
-        p.storeIds.some(storeId => String(storeId) === String(formData.value.storeId))
-      )
-    }
-  
-    // 根据仓库筛选
     const warehouseId = item?.warehouseId || formData.value.warehouseId
-    if (warehouseId) {
-      result = result.filter(product => !product.warehouseId || String(product.warehouseId) === String(warehouseId))
-    }
-  
-    return result
+    return products.value.filter(product => salesProductMatchesLocation(product, formData.value.storeId, warehouseId))
   }
   const filteredProducts = computed(() => productsForItem())
   
@@ -931,6 +920,8 @@ export function useSalesDocument(props) {
   
       if (response) {
         if (props.action === 'edit' && response.is_audited) readOnly.value = true
+        needsStockReview.value = props.action === 'edit' && response.stock_state === 'needs_review' && response.status !== 'shipped'
+        confirmLegacyStock.value = false
         // 填充基础信息
         formData.value.storeId = response.store_id || ''
         formData.value.customerId = response.customer_id || ''
@@ -1280,7 +1271,7 @@ export function useSalesDocument(props) {
     item.warehouseName = warehouses.value.find(warehouse => String(warehouse.id) === String(item.warehouseId))?.name || ''
   
     // 获取当前库存
-    item.currentStock = product.stock || 0
+    item.currentStock = getSalesStock(product, formData.value.storeId, item.warehouseId)
   
     item.showDropdown = false
     item.historyPriceLoading = false
@@ -1344,7 +1335,7 @@ export function useSalesDocument(props) {
       const product = products.value.find(p => p.id === item.productId)
       if (product) {
         // 更新库存
-        item.currentStock = product.stock || 0
+        item.currentStock = getSalesStock(product, formData.value.storeId, item.warehouseId)
   
         // 更新仓库名称
         if (item.warehouseId) {
@@ -1685,7 +1676,7 @@ export function useSalesDocument(props) {
     try {
       saving.value = true
   
-      // 3. 过滤有效商品（只要求填写商品ID，件数、数量、单价都可以为空）
+      // 3. 保留已选商品的明细行。
       const validItems = formData.value.items.filter(item =>
         item.productId
       )
@@ -1742,6 +1733,7 @@ export function useSalesDocument(props) {
       let response
       if (isEditMode.value) {
         // 编辑模式：PUT 请求
+        if (needsStockReview.value && confirmLegacyStock.value) requestData.confirmLegacyStock = true
         response = await request({
           url: `/orders/${props.orderId}`,
           method: 'PUT',
@@ -1749,6 +1741,7 @@ export function useSalesDocument(props) {
         })
       } else {
         // 新增模式：POST 请求
+        requestData.idempotencyKey = salesSubmitKey(requestData)
         response = await request({
           url: '/orders',
           method: 'POST',
@@ -1758,6 +1751,10 @@ export function useSalesDocument(props) {
   
       // 6. 处理结果
       if (response && response.success) {
+        if (response.data?.stock_state === 'reserved') {
+          needsStockReview.value = false
+          confirmLegacyStock.value = false
+        }
         persistOrderFormDefaults()
         const savedOrderNumber = response.orderNumber ||
           response.data?.order_number ||
@@ -1774,6 +1771,7 @@ export function useSalesDocument(props) {
         printPreviewAutoPrint.value = false
   
         if (!isEditMode.value) {
+          salesSubmitKey = createSalesSubmitKey()
           discardDraft()
           resetOrderFields()
           formData.value.orderNumber = ''
@@ -1782,7 +1780,7 @@ export function useSalesDocument(props) {
         printTemplateDialogOpen.value = true
   
         if (!isEditMode.value) {
-          await generateNewOrderNumber()
+          await Promise.all([generateNewOrderNumber(), loadProducts()])
           draftReady.value = true
           persistDraft()
         }
@@ -1907,8 +1905,7 @@ export function useSalesDocument(props) {
     }
     const selectedProducts = draft.items.map(item => products.value.find(product =>
       String(product.id) === String(item.productId) &&
-      product.storeIds?.some(id => String(id) === String(store.id)) &&
-      (!product.warehouseId || String(product.warehouseId) === String(warehouse.id))
+      salesProductMatchesLocation(product, store.id, warehouse.id)
     ))
     if (selectedProducts.some((product, index) =>
       !product || !draft.items[index].unit || !Number.isFinite(Number(draft.items[index].packages)) ||
@@ -2080,6 +2077,9 @@ export function useSalesDocument(props) {
     loading,
     loadFailed,
     readOnly,
+    needsStockReview,
+    confirmLegacyStock,
+    getProductStock: (product, item) => getSalesStock(product, formData.value.storeId, item?.warehouseId || formData.value.warehouseId),
     openPrint: () => { printTemplateDialogOpen.value = true },
     router,
     route,

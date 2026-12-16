@@ -1845,6 +1845,8 @@ def _ensure_stock_inbound_schema(conn):
             "CREATE INDEX IF NOT EXISTS idx_stock_movements_source "
             "ON stock_movements(source_type, movement_type, source_document_id)"
         )
+        from utils.sales_stock import ensure_schema
+        ensure_schema(conn)
         conn.commit()
         _stock_inbound_schema_ready = True
 

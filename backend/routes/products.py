@@ -3,7 +3,15 @@
 """
 from flask import Blueprint, request, jsonify
 from datetime import datetime
+from math import isfinite
+
+from routes.stock_inbounds import read_finished_inventory, stock_read_filters
+from utils.access_scope import can_access_scope
+from utils.auth import get_current_user, require_login, require_admin_permission
+from utils.db import get_db
 from utils.db_helper import read_products, write_products
+from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
+from utils.sales_stock import positive_id
 
 products_bp = Blueprint('products', __name__, url_prefix='/api/products')
 
@@ -74,7 +82,7 @@ def add_unit():
         'measurements': measurements,
         'packagings': packagings
     }
-    write_products(data)
+    write_products({'units': data['units']})
 
     return jsonify({'success': True, 'unit': new_unit})
 
@@ -101,7 +109,7 @@ def delete_unit(unit_id):
             unit for unit in packagings if unit['id'] != unit_id
         ]
     }
-    write_products(data)
+    write_products({'units': data['units']})
 
     return jsonify({'success': True, 'message': '删除成功'})
 
@@ -137,7 +145,7 @@ def add_attribute():
 
     attributes.append(new_attr)
     data['attributes'] = attributes
-    write_products(data)
+    write_products({'attributes': data['attributes']})
 
     return jsonify({'success': True, 'attribute': new_attr})
 
@@ -163,7 +171,7 @@ def update_attribute(attr_id):
         return jsonify({'success': False, 'message': '属性不存在'}), 404
 
     data['attributes'] = attributes
-    write_products(data)
+    write_products({'attributes': data['attributes']})
 
     return jsonify({'success': True})
 
@@ -177,7 +185,7 @@ def delete_attribute(attr_id):
         return jsonify({'success': False, 'message': '属性不存在'}), 404
 
     data['attributes'] = [a for a in attributes if a['id'] != attr_id]
-    write_products(data)
+    write_products({'attributes': data['attributes']})
 
     return jsonify({'success': True, 'message': '删除成功'})
 
@@ -210,7 +218,7 @@ def add_attribute_option(attr_id):
         return jsonify({'success': False, 'message': '属性不存在'}), 404
 
     data['attributes'] = attributes
-    write_products(data)
+    write_products({'attributes': data['attributes']})
 
     return jsonify({'success': True, 'option': new_option})
 
@@ -235,7 +243,7 @@ def delete_attribute_option(attr_id, option_id):
         return jsonify({'success': False, 'message': '属性选项不存在'}), 404
 
     data['attributes'] = attributes
-    write_products(data)
+    write_products({'attributes': data['attributes']})
 
     return jsonify({'success': True, 'message': '删除成功'})
 
@@ -273,9 +281,7 @@ def add_product():
         'createdAt': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     }
 
-    products.append(new_product)
-    data['products'] = products
-    write_products(data)
+    write_products({'products': [new_product]})
 
     return jsonify({'success': True, 'product': new_product})
 
@@ -310,127 +316,92 @@ def update_product(product_id):
     if not found:
         return jsonify({'success': False, 'message': '商品不存在'}), 404
 
-    data['products'] = products
-    write_products(data)
-
     updated_product = next(product for product in products if product['id'] == product_id)
+    write_products({'products': [updated_product]})
     return jsonify({'success': True, 'product': updated_product})
 
 @products_bp.route('/<int:product_id>', methods=['DELETE'])
+@require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS['inventory']['products'])
 def delete_product(product_id):
     """删除商品"""
-    data = read_products()
-    products = data.get('products', [])
-
-    if not any(product.get('id') == product_id for product in products):
-        return jsonify({'success': False, 'message': '商品不存在'}), 404
-
-    data['products'] = [p for p in products if p['id'] != product_id]
-    write_products(data)
-
+    with get_db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        if conn.execute('SELECT 1 FROM products WHERE id = ?', (product_id,)).fetchone() is None:
+            return jsonify(success=False, message='商品不存在'), 404
+        if any(conn.execute(sql, (product_id,)).fetchone() for sql in (
+            'SELECT 1 FROM sales_stock_reservations WHERE product_id = ? LIMIT 1',
+            "SELECT 1 FROM stock_balances WHERE product_type = 'finished-product' AND product_id = ? AND quantity <> 0 LIMIT 1",
+            "SELECT 1 FROM stock_movements WHERE product_type = 'finished-product' AND product_id = ? LIMIT 1",
+            'SELECT 1 FROM inventory WHERE product_id = ? AND stock <> 0',
+        )):
+            return jsonify(success=False, message='商品已有库存记录或销售预占，请改为停用'), 409
+        conn.execute('DELETE FROM inventory WHERE product_id = ?', (product_id,))
+        conn.execute('DELETE FROM products WHERE id = ?', (product_id,))
     return jsonify({'success': True, 'message': '删除成功'})
 
 # ==================== 库存管理 ====================
 
 @products_bp.route('/inventory', methods=['GET'])
+@require_login
 def get_inventory():
     """获取库存列表（带库存信息的商品数据）"""
-    data = read_products()
-    products = data.get('products', [])
-    inventory_list = data.get('inventory', )
+    return jsonify(read_finished_inventory(**stock_read_filters()))
 
-    result = []
-    for product in products:
-        product_id = str(product['id'])
-        # 获取该商品的库存信息，如果不存在则使用默认值
-        inventory_info = inventory_list.get(product_id, {
-            'stock': 0,
-            'minStock': 0,
-            'maxStock': 0,
-            'updatedAt': product.get('createdAt', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
-        })
 
-        # 合并商品信息和库存信息
-        result.append({
-            **product,
-            'stock': inventory_info.get('stock', 0),
-            'minStock': inventory_info.get('minStock', 0),
-            'maxStock': inventory_info.get('maxStock', 0),
-            'inventoryUpdatedAt': inventory_info.get('updatedAt', product.get('createdAt', ''))
-        })
-
-    return jsonify(result)
+def _save_stock_limits(updates):
+    if not isinstance(updates, list) or any(not isinstance(item, dict) for item in updates):
+        raise ValueError('库存预警设置无效')
+    if any('stock' in item for item in updates):
+        raise ValueError('在库数量由入库、发货和退货单据更新。此接口只接受库存预警设置')
+    user = get_current_user()
+    with get_db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        for item in updates:
+            product_id = positive_id(item.get('productId'), '商品')
+            product = conn.execute('''
+                SELECT p.warehouse_id, w.store_id FROM products p LEFT JOIN warehouses w ON w.id = p.warehouse_id
+                WHERE p.id = ?
+            ''', (product_id,)).fetchone()
+            if product is None or not all(can_access_scope(user, dimension, product[f'{dimension}_id'])
+                                            for dimension in ('store', 'warehouse')):
+                raise ValueError('商品不存在或无权操作其库存设置')
+            minimum = float(item.get('minStock', 0))
+            maximum = float(item.get('maxStock', 0))
+            if any(not isfinite(value) or value < 0 for value in (minimum, maximum)):
+                raise ValueError('库存预警阈值必须为有限的非负数')
+            conn.execute('''
+                INSERT INTO inventory (product_id, min_stock, max_stock) VALUES (?, ?, ?)
+                ON CONFLICT(product_id) DO UPDATE SET min_stock = excluded.min_stock, max_stock = excluded.max_stock
+            ''', (product_id, minimum, maximum))
 
 @products_bp.route('/inventory/<int:product_id>', methods=['PUT'])
+@require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS['inventory']['products'])
 def update_inventory(product_id):
-    """更新商品库存信息"""
-    req_data = request.json
-    data = read_products()
-
-    # 获取或初始化 inventory 字典
-    if 'inventory' not in data:
-        data['inventory'] = {}
-
-    inventory_list = data['inventory']
-    product_id_str = str(product_id)
-
-    # 更新库存信息
-    inventory_list[product_id_str] = {
-        'stock': req_data.get('stock', 0),
-        'minStock': req_data.get('minStock', 0),
-        'maxStock': req_data.get('maxStock', 0),
-        'updatedAt': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    }
-
-    data['inventory'] = inventory_list
-    write_products(data)
-
-    return jsonify({'success': True, 'inventory': inventory_list[product_id_str]})
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(success=False, message='库存预警设置无效'), 400
+    try:
+        _save_stock_limits([{**payload, 'productId': product_id}])
+    except (TypeError, ValueError) as error:
+        return jsonify(success=False, message=str(error)), 400
+    return jsonify(success=True, message='库存预警设置已保存')
 
 @products_bp.route('/inventory/batch', methods=['PUT'])
+@require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS['inventory']['products'])
 def batch_update_inventory():
-    """批量更新库存"""
-    req_data = request.json
-    updates = req_data.get('updates', [])
-
-    data = read_products()
-    if 'inventory' not in data:
-        data['inventory'] = {}
-
-    inventory_list = data['inventory']
-    updated_count = 0
-
-    for update_item in updates:
-        product_id = str(update_item.get('productId'))
-        if product_id:
-            inventory_list[product_id] = {
-                'stock': update_item.get('stock', 0),
-                'minStock': update_item.get('minStock', 0),
-                'maxStock': update_item.get('maxStock', 0),
-                'updatedAt': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            }
-            updated_count += 1
-
-    data['inventory'] = inventory_list
-    write_products(data)
-
-    return jsonify({'success': True, 'message': f'成功更新 {updated_count} 条库存记录'})
+    payload = request.get_json(silent=True)
+    updates = payload.get('updates') if isinstance(payload, dict) else None
+    try:
+        _save_stock_limits(updates)
+    except (TypeError, ValueError) as error:
+        return jsonify(success=False, message=str(error)), 400
+    return jsonify(success=True, message=f'已更新 {len(updates)} 条库存预警设置')
 
 @products_bp.route('/inventory/<int:product_id>', methods=['DELETE'])
+@require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS['inventory']['products'])
 def delete_inventory(product_id):
-    """删除商品库存信息"""
-    data = read_products()
-
-    if 'inventory' not in data:
-        data['inventory'] = {}
-
-    inventory_list = data['inventory']
-    product_id_str = str(product_id)
-
-    if product_id_str in inventory_list:
-        del inventory_list[product_id_str]
-        data['inventory'] = inventory_list
-        write_products(data)
-        return jsonify({'success': True, 'message': '库存信息已删除'})
-    else:
-        return jsonify({'success': False, 'message': '库存信息不存在'}), 404
+    try:
+        _save_stock_limits([{'productId': product_id, 'minStock': 0, 'maxStock': 0}])
+    except (TypeError, ValueError) as error:
+        return jsonify(success=False, message=str(error)), 400
+    return jsonify(success=True, message='库存预警设置已重置')

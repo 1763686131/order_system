@@ -1,6 +1,10 @@
 <template>
   <section class="business-document-form" :class="{ 'purchase-document-form': isPurchaseOrder || isPurchaseReturn, 'purchase-application-form': isPurchaseApplication }" :data-document-type="documentType" :data-document-action="action" :aria-label="ui.config.title" :aria-busy="ui.loading">
     <form novalidate @submit.prevent="submitDocument" @wheel="handleNumberWheel">
+      <label v-if="isSale && ui.needsStockReview && !ui.readOnly" class="sales-stock-review">
+        <input v-model="ui.confirmLegacyStock" type="checkbox" :disabled="ui.saving" />
+        <span>旧单待核对。确认商品、发货仓库和数量后勾选，保存时建立库存预占。</span>
+      </label>
       <div class="top-info-bar">
         <fieldset class="header-fields" :disabled="fieldsDisabled">
           <h2>{{ ui.config.title }}</h2>
@@ -161,7 +165,7 @@
             </colgroup>
             <thead><tr>
               <th>序号</th><th>操作</th><th v-if="isPurchaseOrder">所属仓库</th><th v-if="isPurchaseOrder">分类</th><th>{{ isPurchaseOrder ? '商品信息' : isMaterial ? '物料信息' : '商品信息' }}<b v-if="isPurchaseOrder"> *</b></th><th v-if="isPurchaseApplication">当前库存</th><th v-if="isPurchaseOrder">编码</th><th>规格型号</th><th>单位</th>
-              <template v-if="!isPurchaseOrder"><th>所属仓库</th><th>当前库存</th><th v-if="showInboundExpectedQty">{{ isPurchase ? (ui.readOnly ? '应收数量' : '剩余待收') : '件数' }}</th></template>
+              <template v-if="!isPurchaseOrder"><th>所属仓库</th><th>{{ isSale ? '可用库存' : '当前库存' }}</th><th v-if="showInboundExpectedQty">{{ isPurchase ? (ui.readOnly ? '应收数量' : '剩余待收') : '件数' }}</th></template>
               <th :class="{ right: isPurchaseOrder && !isPurchaseApplication }">{{ isWarehouseInboundAudit ? '仓库实收数量' : isPurchaseOrder ? '申请数量' : isPurchase ? '实收数量' : '数量' }}<b v-if="isPurchaseOrder"> *</b></th>
               <th v-if="isPurchaseOrder && !isPurchaseApplication" class="right">实际采购数量<b v-if="ui.auditMode"> *</b></th>
               <th v-if="isPurchaseOrder && !isPurchaseApplication">采购供应商<b v-if="ui.auditMode && (!isWarehouseInboundAudit || ui.form.settlementType !== 'none')"> *</b></th><th v-if="showLineAmounts" :class="{ right: isPurchaseOrder }">{{ isPurchaseOrder ? '采购单价 (元)' : '单价 (元)' }}<b v-if="isPurchaseOrder && ui.auditMode && (!isWarehouseInboundAudit || ui.form.settlementType !== 'none')"> *</b></th>
@@ -433,7 +437,7 @@
         </div>
       </div>
       <div v-if="(isSalesDocument || isPurchaseOrder) && ui.activeProductRow && !ui.readOnly" :ref="ui.setProductDropdownRef" class="document-dropdown product-dropdown" :style="ui.productDropdownStyle" @pointerdown.stop @mousedown.prevent>
-        <div class="product-option dropdown-heading"><span>编号</span><span>名称</span><span>规格</span><span>单位</span><span>库存</span><span>备注</span></div>
+        <div class="product-option dropdown-heading"><span>编号</span><span>名称</span><span>规格</span><span>单位</span><span>{{ isSale ? '可用' : '库存' }}</span><span>备注</span></div>
         <div class="product-dropdown-results">
           <button v-for="product in productDropdownOptions" :key="`${product.productType || ''}:${product.id}`" type="button" class="product-option" @click="ui.selectProduct(ui.focusedRow, product)"><span>{{ product.code || '-' }}</span><span>{{ product.name }}</span><span>{{ product.specification || '-' }}</span><span>{{ ui.getUnitName(product.unitId) || product.unit || '-' }}</span><span>{{ money(ui.getProductStock(product, ui.activeProductRow)) }}</span><span :title="product.notes || product.remark">{{ product.notes || product.remark || '-' }}</span></button>
           <div v-if="!productDropdownOptions.length" class="dropdown-empty">暂无匹配商品</div>
@@ -767,6 +771,8 @@ defineExpose({ ui })
 </script>
 
 <style scoped>
+.sales-stock-review { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: #fff7ed; color: #92400e; border-bottom: 1px solid #fed7aa; }
+.sales-stock-review input { flex: none; accent-color: #08755e; }
 .fill-remaining, .receipt-delta { display: block; margin: 0 auto 4px; font-size: 12px; line-height: 18px; color: #08755e; }
 .fill-remaining { cursor: pointer; background: #ebf8f3; border: 0; border-radius: 4px; padding: 1px 6px; }
 .fill-remaining:hover { background: #cfefe2; }

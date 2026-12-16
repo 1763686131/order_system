@@ -1,10 +1,6 @@
-"""Stock-in documents, suppliers and inventory posting APIs.
+"""Stock-in documents, suppliers and inventory posting APIs."""
 
-The legacy product inventory endpoint is intentionally left intact.  These
-routes provide a document-oriented write path so drafts do not change stock
-and a posted document can be audited/replayed from its movement rows.
-"""
-
+from collections import defaultdict
 import json
 import threading
 from datetime import datetime
@@ -12,11 +8,14 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from flask import Blueprint, jsonify, request
 
+from utils.access_scope import accessible_scope_ids, can_access_scope
 from utils.db import get_db
+from utils.db_helper import read_products
 from utils.store_visibility import active_store_sql, active_stores_only, store_is_visible, store_visibility_sql
 from utils.purchase_pricing import purchase_line_amounts
 from utils.notifications import create_audit_notifications, complete_audit_notifications
-from utils.auth import admin_permission_granted, require_admin_permission, current_identity
+from utils.auth import admin_permission_granted, get_current_user, require_admin_permission, require_login, current_identity
+from utils.sales_stock import REVERSAL_SOURCE, ensure_stock_removable
 from utils.supplier_ledger import (
     FinanceError, balance, business_date, check_scope, check_version, idempotent_result,
     post_inbound_payables, reverse_inbound_payables, save_operation, source_summary,
@@ -833,6 +832,7 @@ def _reverse_posted_items(conn, document_row):
         ).fetchone()
         if not balance or float(balance['quantity'] or 0) + 0.0000001 < quantity:
             raise ValueError('当前库存不足，无法反审核该入库单')
+        ensure_stock_removable(conn, movement, quantity)
         conn.execute(
             '''
             UPDATE stock_balances
@@ -1481,12 +1481,25 @@ def reverse_audit_stock_inbound(inbound_id):
 
 
 @stock_inbounds_bp.route('/stock-balances', methods=['GET'])
+@require_login
 def list_stock_balances():
-    return jsonify(read_stock_balances(request.args.get('type'), active_only=active_stores_only()))
+    try:
+        return jsonify(read_stock_balances(request.args.get('type'), **stock_read_filters()))
+    except ValueError as exc:
+        return jsonify(success=False, message=str(exc)), 400
 
 
-def read_stock_balances(receipt_type=None, *, active_only=False):
-    """Read the same inventory valuation used by stock pages and the dashboard."""
+def stock_read_filters(*, active_only=None):
+    return {
+        'user': get_current_user(),
+        'store_id': request.args.get('storeId', type=int),
+        'warehouse_id': request.args.get('warehouseId', type=int),
+        'active_only': active_stores_only() if active_only is None else active_only,
+    }
+
+
+def read_stock_balances(receipt_type=None, *, active_only=False, user=None, store_id=None, warehouse_id=None):
+    """Aggregate posted and reserved quantities using one inventory snapshot."""
     with get_db() as conn:
         sql = '''
             WITH inbound_costs AS (
@@ -1498,7 +1511,7 @@ def read_stock_balances(receipt_type=None, *, active_only=False):
                        ) AS priced_amount,
                        SUM(quantity) AS inbound_quantity
                 FROM stock_movements
-                WHERE movement_type = 'in'
+                WHERE movement_type = 'in' AND source_type <> ?
                 GROUP BY product_type, product_id, warehouse_id, store_id, bin_code, batch_no
             ),
             valued_balances AS (
@@ -1517,28 +1530,42 @@ def read_stock_balances(receipt_type=None, *, active_only=False):
                  AND costs.store_id = balance.store_id
                  AND costs.bin_code = balance.bin_code
                  AND costs.batch_no = balance.batch_no
+            ),
+            warehouse_totals AS (
+                SELECT product_type, product_id, warehouse_id, store_id, SUM(quantity) AS quantity,
+                       CASE WHEN ABS(SUM(quantity)) > 0.0000001
+                            THEN SUM(quantity * average_unit_cost) / SUM(quantity)
+                            ELSE 0 END AS average_unit_cost,
+                       SUM(quantity * average_unit_cost) AS inventory_amount, MAX(updated_at) AS updated_at
+                FROM valued_balances
+                GROUP BY product_type, product_id, warehouse_id, store_id
+            ),
+            reservations AS (
+                SELECT product_id, store_id, warehouse_id, SUM(quantity) AS reserved_quantity
+                FROM sales_stock_reservations GROUP BY product_id, store_id, warehouse_id
             )
-            SELECT product_type, product_id, warehouse_id, store_id,
-                   SUM(quantity) AS quantity,
-                   CASE WHEN ABS(SUM(quantity)) > 0.0000001
-                        THEN SUM(quantity * average_unit_cost) / SUM(quantity)
-                        ELSE 0 END AS average_unit_cost,
-                   SUM(quantity * average_unit_cost) AS inventory_amount,
-                   MAX(updated_at) AS updated_at
-            FROM valued_balances
-            WHERE 1 = 1
+            SELECT b.*, COALESCE(r.reserved_quantity, 0) AS reserved_quantity,
+                   b.quantity - COALESCE(r.reserved_quantity, 0) AS available_quantity
+            FROM warehouse_totals b
+            LEFT JOIN reservations r ON b.product_type = 'finished-product'
+                AND r.product_id = b.product_id AND r.store_id = b.store_id AND r.warehouse_id = b.warehouse_id
+            LEFT JOIN warehouses w ON w.id = b.warehouse_id
+            LEFT JOIN stores s ON s.id = w.store_id
+            WHERE (b.product_type <> 'finished-product' OR (s.id > 0 AND w.id > 0 AND s.id = b.store_id))
         '''
-        params = []
+        params = [REVERSAL_SOURCE]
         if active_only:
-            # Older stock rows use 0 for an unrecorded store.
-            sql += active_store_sql(
-                'COALESCE(NULLIF(store_id, 0), (SELECT w.store_id FROM warehouses w '
-                'WHERE w.id = valued_balances.warehouse_id))'
-            )
+            sql += active_store_sql('COALESCE(NULLIF(b.store_id, 0), w.store_id)')
         if receipt_type:
-            sql += ' AND product_type = ?'
+            sql += ' AND b.product_type = ?'
             params.append(_type(receipt_type))
-        sql += ' GROUP BY product_type, product_id, warehouse_id, store_id ORDER BY product_id'
+        if store_id is not None:
+            sql += ' AND b.store_id = ?'
+            params.append(store_id)
+        if warehouse_id is not None:
+            sql += ' AND b.warehouse_id = ?'
+            params.append(warehouse_id)
+        sql += ' ORDER BY b.product_id, b.store_id, b.warehouse_id'
         rows = conn.execute(sql, params).fetchall()
         return [
             {
@@ -1546,16 +1573,77 @@ def read_stock_balances(receipt_type=None, *, active_only=False):
                 'productId': row['product_id'],
                 'warehouseId': row['warehouse_id'],
                 'storeId': row['store_id'],
-                'quantity': row['quantity'] or 0,
+                'quantity': round(row['quantity'], 7),
+                'reservedQuantity': round(row['reserved_quantity'], 7),
+                'availableQuantity': round(row['available_quantity'], 7),
                 'averageUnitCost': round(row['average_unit_cost'] or 0, 6),
                 'inventoryAmount': round(row['inventory_amount'] or 0, 2),
                 'updatedAt': row['updated_at'],
             }
-            for row in rows
+            for row in rows if user is None or (
+                can_access_scope(user, 'store', row['store_id'])
+                and can_access_scope(user, 'warehouse', row['warehouse_id'])
+            )
         ]
 
 
+def read_finished_inventory(*, user, active_only=False, store_id=None, warehouse_id=None, balances=None):
+    """Product catalog with scoped stock and thresholds for forms and alerts."""
+    if balances is None:
+        balances = read_stock_balances('finished-product', user=user, active_only=active_only,
+                                       store_id=store_id, warehouse_id=warehouse_id)
+    by_product = defaultdict(list)
+    for balance in balances:
+        if balance['productType'] == 'finished-product':
+            by_product[balance['productId']].append(balance)
+
+    with get_db() as conn:
+        stores = {row['id'] for row in conn.execute(
+            'SELECT id FROM stores' + (" WHERE status = 'active'" if active_only else '')
+        ) if can_access_scope(user, 'store', row['id'])}
+        warehouse_stores = {row['id']: row['store_id'] for row in conn.execute('SELECT id, store_id FROM warehouses')}
+
+    all_stores = can_access_scope(user, 'store', None)
+    data = read_products()
+    result = []
+    for product in data['products']:
+        warehouse = product['warehouseId']
+        default_store = warehouse_stores.get(warehouse)
+        assigned_stores = {str(value) for value in (product['storeIds'] or [])}
+        if default_store is not None:
+            assigned_stores.add(str(default_store))
+        store_matches = any(str(value) in assigned_stores for value in stores)
+        if store_id is not None:
+            store_matches = store_id in stores and str(store_id) in assigned_stores
+        elif not assigned_stores:
+            store_matches = all_stores or bool(stores)
+        warehouse_matches = can_access_scope(user, 'warehouse', warehouse) or warehouse is None
+        if warehouse_id is not None:
+            warehouse_matches = warehouse_matches and warehouse == warehouse_id
+        rows = by_product[product['id']]
+        if not rows and not (store_matches and warehouse_matches):
+            continue
+
+        thresholds = data['inventory'].get(str(product['id']), {})
+        on_hand = round(sum(row['quantity'] for row in rows), 7)
+        reserved = round(sum(row['reservedQuantity'] for row in rows), 7)
+        available = round(sum(row['availableQuantity'] for row in rows), 7)
+        result.append({
+            **product,
+            'stock': on_hand,   # Legacy response field stays a physical stock number.
+            'onHandQuantity': on_hand,
+            'reservedQuantity': reserved,
+            'availableQuantity': available,
+            'stockByWarehouse': rows,
+            'minStock': thresholds.get('minStock') or 0,
+            'maxStock': thresholds.get('maxStock') or 0,
+            'inventoryUpdatedAt': max((row['updatedAt'] or '' for row in rows), default=''),
+        })
+    return result
+
+
 @stock_inbounds_bp.route('/stock-movements', methods=['GET'])
+@require_login
 def list_stock_movements():
     """Return posted inventory movements for a material/location detail view."""
     try:
@@ -1570,7 +1658,7 @@ def list_stock_movements():
     limit = min(max(limit or 200, 1), 500)
 
     if product_id is None:
-        return jsonify({'success': False, 'message': '请提供原材料ID'}), 400
+        return jsonify({'success': False, 'message': '请提供商品或物料 ID'}), 400
 
     with get_db() as conn:
         # Use the current ledger for both receipts and issues. Reversing a
@@ -1607,6 +1695,13 @@ def list_stock_movements():
                   AND movement.movement_type IN ('in', 'out')
         '''
         params = [product_type, product_id]
+        for dimension in ('store', 'warehouse'):
+            allowed = accessible_scope_ids(get_current_user(), dimension)
+            if allowed is not None:
+                if not allowed:
+                    return jsonify([])
+                sql += f' AND movement.{dimension}_id IN ({",".join("?" for _ in allowed)})'
+                params.extend(sorted(allowed))
         sql += store_visibility_sql(
             'COALESCE(NULLIF(movement.store_id, 0), inbound.store_id, outbound.store_id, warehouse.store_id)'
         )
@@ -1623,6 +1718,8 @@ def list_stock_movements():
                     movement.receipt_type,
                     movement.source_type,
                     movement.source_document_id,
+                    CASE WHEN movement.source_type IN ('sales_shipment', 'sales_shipment_reversal')
+                         THEN movement.source_item_id END AS shipment_cycle,
                     movement.source_document_no,
                     movement.product_type,
                     movement.product_id,
@@ -1660,6 +1757,7 @@ def list_stock_movements():
                     movement.receipt_type,
                     movement.source_type,
                     movement.source_document_id,
+                    shipment_cycle,
                     movement.source_document_no,
                     movement.product_type,
                     movement.product_id,
@@ -1687,6 +1785,7 @@ def list_stock_movements():
                 'movementType': row['movement_type'],
                 'receiptType': row['receipt_type'],
                 'sourceType': row['source_type'],
+                'movementId': row['last_movement_id'],
                 'sourceDocumentId': row['source_document_id'],
                 'documentNo': row['source_document_no'],
                 'productType': row['product_type'],

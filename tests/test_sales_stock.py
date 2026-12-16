@@ -1,0 +1,297 @@
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from flask import Flask, g, request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
+
+from routes.dashboard import dashboard_bp
+from routes.orders import orders_bp
+from routes.products import products_bp
+from routes.returns import returns_bp
+from routes.stock_inbounds import stock_inbounds_bp
+from tools.report_sales_stock_differences import build_report
+from utils import db
+from utils.base_schema import initialize_base_schema
+from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS, ADMIN_ROUTE_PERMISSIONS
+
+
+class SalesStockTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / 'sales-stock.db'
+        flags = {key: False for key, value in vars(db).items()
+                 if key.endswith('_schema_ready') and isinstance(value, bool)}
+        self.enterContext(patch.multiple(db, DB_PATH=str(self.path), **flags))
+        initialize_base_schema(self.path)
+        with db.get_db() as conn:
+            conn.executemany('INSERT INTO stores (id, name) VALUES (?, ?)', [(1, '门店一'), (2, '门店二')])
+            conn.executemany('INSERT INTO warehouses (id, name, store_id) VALUES (?, ?, ?)', [
+                (1, '一号仓', 1), (2, '二号仓', 1), (3, '三号仓', 2),
+            ])
+            conn.executemany("INSERT INTO products (id, name, store_ids, warehouse_id) VALUES (?, ?, '[1,2]', 1)",
+                             [(1, '套件'), (2, '配件')])
+            conn.execute("INSERT INTO customers (id, customer_name, store_id) VALUES (1, '临时客户', 1)")
+
+        self.app = Flask(__name__)
+        self.app.testing = True
+
+        @self.app.before_request
+        def set_user():
+            if request.headers.get('Test-Scope') == 'warehouse-1':
+                g.current_user = {
+                    'id': 3, 'displayName': '仓库一', 'canAccessAdmin': True, 'isSuperAdmin': False,
+                    'storeIds': [1], 'warehouseIds': [1], 'permissions': [
+                        ADMIN_ROUTE_PERMISSIONS['dashboard'],
+                        ADMIN_ROUTE_BRANCH_PERMISSIONS['inventory']['products'], 'touch.shipment.audit',
+                    ],
+                }
+            else:
+                g.current_user = {'id': 1, 'displayName': '测试账号', 'isSuperAdmin': True, 'canAccessAdmin': True}
+
+        for blueprint in (orders_bp, products_bp, dashboard_bp, stock_inbounds_bp, returns_bp):
+            self.app.register_blueprint(blueprint)
+        self.client = self.app.test_client()
+
+    def _receipt(self, *lines, store=1, warehouse=1):
+        created = self.client.post('/api/stock-inbounds', json={
+            'warehouseId': warehouse, 'storeId': store, 'documentDate': '2026-12-15',
+            'type': 'finished-product', 'documentSource': 'production',
+            'items': [{'productId': product, 'warehouseId': warehouse, 'receivedQty': qty,
+                       'binCode': bin_code, 'batchNo': batch, 'unitPrice': 7}
+                      for product, qty, bin_code, batch in lines],
+        })
+        self.assertEqual(created.status_code, 201, created.get_json())
+        record = created.get_json()['stockIn']
+        posted = self.client.post(f"/api/stock-inbounds/{record['id']}/audit", json={'version': record['version']})
+        self.assertEqual(posted.status_code, 200, posted.get_json())
+        return posted.get_json()['stockIn']
+
+    def _payload(self, *lines, key=None, store=1):
+        payload = {
+            'storeId': store, 'warehouseId': lines[0][1], 'customerId': 1, 'orderDate': '2026-12-15',
+            'contactPerson': '收货人', 'contactPhone': '13800000000',
+            'items': [{'productId': product, 'warehouseId': warehouse, 'quantity': quantity,
+                       'goodsName': '套件', 'unit': '件', 'amount': 2 * quantity}
+                      for product, warehouse, quantity in lines],
+        }
+        if key:
+            payload['idempotencyKey'] = key
+        return payload
+
+    def _order(self, *lines, **kwargs):
+        response = self.client.post('/api/orders', json=self._payload(*lines, **kwargs))
+        self.assertEqual(response.status_code, 200, response.get_json())
+        return response.get_json()['data']
+
+    def _assert_balance(self, expected, *, warehouse=1, product=1):
+        response = self.client.get('/api/stock-balances', query_string={
+            'type': 'finished-product', 'warehouseId': warehouse,
+        })
+        self.assertEqual(response.status_code, 200, response.get_json())
+        balance = next(row for row in response.get_json() if row['productId'] == product)
+        self.assertEqual(tuple(balance[k] for k in ('quantity', 'reservedQuantity', 'availableQuantity')), expected)
+
+    def test_roadmap_flow_and_finance_audit_independent_of_shipment(self):
+        self._receipt((1, 100, '', 'B01'))
+        self._assert_balance((100, 0, 100))
+        order = self._order((1, 1, 10))
+        endpoint = f"/api/orders/{order['id']}"
+        self._assert_balance((100, 10, 90))
+        changed = self.client.put(endpoint, json=self._payload((1, 1, 15)))
+        self.assertEqual(changed.status_code, 200, changed.get_json())
+        self._assert_balance((100, 15, 85))
+        self.assertEqual(self.client.put(endpoint, json={'status': 'completed'}).status_code, 200)
+        self._assert_balance((100, 15, 85))
+        for _ in range(2):
+            shipped = self.client.put(endpoint, json={'status': 'shipped', 'logistics_no': 'TEST-OUT'})
+            self.assertEqual(shipped.status_code, 200, shipped.get_json())
+            self.assertEqual(shipped.get_json()['data']['stock_state'], 'shipped')
+        self._assert_balance((85, 0, 85))
+
+        for state in (1, 0, 1):
+            audited = self.client.put(endpoint, json={'audit_state': state})
+            self.assertEqual(audited.status_code, 200, audited.get_json())
+            self._assert_balance((85, 0, 85))
+
+        created = self.client.post('/api/returns', json={
+            'storeId': 1, 'customerId': 1, 'originalOrderNumber': order['order_number'],
+            'returnDate': '2026-12-15', 'items': [{'productId': 1, 'warehouseId': 1, 'quantity': 3, 'amount': 6}],
+        })
+        self.assertEqual(created.status_code, 201, created.get_json())
+        self._assert_balance((85, 0, 85))
+        returned = self.client.post(f"/api/returns/{created.get_json()['returnId']}/audit")
+        self.assertEqual(returned.status_code, 200, returned.get_json())
+        self._assert_balance((88, 0, 88))
+        with db.get_db() as conn:
+            rows = conn.execute("SELECT source_type, quantity FROM stock_movements ORDER BY id").fetchall()
+            self.assertEqual([tuple(row) for row in rows], [('stock_inbound', 100), ('sales_shipment', 15), ('sales_return', 3)])
+            self.assertEqual(conn.execute('SELECT stock FROM inventory WHERE product_id=1').fetchone()[0], 88)
+
+    def test_move_warehouse_and_product_cancel_only_actual_reservation(self):
+        self._receipt((1, 100, '', 'A'))
+        self._receipt((1, 4, '', 'B'), (2, 25, '', 'C'), warehouse=2)
+        order = self._order((1, 1, 10), (1, 1, 5))
+        endpoint = f"/api/orders/{order['id']}"
+        failed = self.client.put(endpoint, json=self._payload((1, 2, 6), (2, 2, 25)))
+        self.assertEqual(failed.status_code, 409, failed.get_json())
+        self._assert_balance((100, 15, 85))
+        self._assert_balance((4, 0, 4), warehouse=2)
+        self._assert_balance((25, 0, 25), warehouse=2, product=2)
+        for _ in range(2):
+            moved = self.client.put(endpoint, json=self._payload((1, 2, 3), (2, 2, 20)))
+            self.assertEqual(moved.status_code, 200, moved.get_json())
+        self._assert_balance((100, 0, 100))
+        self._assert_balance((4, 3, 1), warehouse=2)
+        self._assert_balance((25, 20, 5), warehouse=2, product=2)
+        self.assertEqual(self.client.delete(endpoint).status_code, 200)
+        self.assertEqual(self.client.delete(endpoint).status_code, 404)
+        self._assert_balance((4, 0, 4), warehouse=2)
+        self._assert_balance((25, 0, 25), warehouse=2, product=2)
+
+    def test_create_retries_and_concurrent_reservation(self):
+        self._receipt((1, 10, '', 'A'))
+        barrier = threading.Barrier(2)
+
+        def submit(key):
+            with self.app.test_client() as session:
+                barrier.wait(timeout=5)
+                response = session.post('/api/orders', json=self._payload((1, 1, 10), key=key))
+                return key, response.status_code, response.get_json()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(submit, ['first', 'second']))
+        self.assertEqual(sorted(row[1] for row in results), [200, 409], results)
+        key, _, original = next(row for row in results if row[1] == 200)
+        replayed = self.client.post('/api/orders', json=self._payload((1, 1, 10), key=key))
+        self.assertEqual(replayed.get_json()['orderId'], original['orderId'])
+        mismatch = self.client.post('/api/orders', json=self._payload((1, 1, 9), key=key))
+        self.assertEqual(mismatch.status_code, 409)
+        self._assert_balance((10, 10, 0))
+        with db.get_db() as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM orders').fetchone()[0], 1)
+        self.assertEqual(self.client.delete(f"/api/orders/{original['orderId']}").status_code, 200)
+        self.assertEqual(self.client.post('/api/orders', json=self._payload((1, 1, 10), key=key)).status_code, 409)
+        self._assert_balance((10, 0, 10))
+
+    def test_reversal_restores_exact_lots_and_returns_to_reserved(self):
+        self._receipt((1, 4, 'A01', 'A'), (1, 6, 'A02', 'B'))
+        order = self._order((1, 1, 7))
+        endpoint = f"/api/orders/{order['id']}"
+        self.assertEqual(self.client.put(endpoint, json={'status': 'shipped', 'stockRevision': 0}).status_code, 200)
+        self.assertEqual(self.client.delete(endpoint).status_code, 409)
+        self.assertEqual(self.client.put(endpoint, json=self._payload((1, 1, 8))).status_code, 409)
+        self.assertEqual(self.client.put(endpoint, json=self._payload((1, 1, 7))).status_code, 200)
+        for _ in range(2):
+            self.assertEqual(self.client.put(endpoint, json={'status': 'completed', 'stockRevision': 1}).status_code, 200)
+        self._assert_balance((10, 7, 3))
+        with db.get_db() as conn:
+            lot_rows = conn.execute('SELECT bin_code, batch_no, quantity FROM stock_balances ORDER BY id').fetchall()
+            self.assertEqual([tuple(row) for row in lot_rows], [('A01', 'A', 4), ('A02', 'B', 6)])
+        delayed = self.client.put(endpoint, json={'status': 'shipped', 'stockRevision': 0})
+        self.assertEqual(delayed.status_code, 409, delayed.get_json())
+        self._assert_balance((10, 7, 3))
+        self.assertEqual(self.client.put(endpoint, json={'status': 'shipped', 'stockRevision': 2}).status_code, 200)
+        self.assertEqual(self.client.get(endpoint).get_json()['stock_revision'], 3)
+        movements = self.client.get('/api/stock-movements?productId=1&type=finished-product').get_json()
+        history = [(row['sourceType'], row['quantity'], row['balanceAfter']) for row in movements[:3]]
+        self.assertEqual(history, [('sales_shipment', 7, 3), ('sales_shipment_reversal', 7, 10), ('sales_shipment', 7, 3)])
+
+    def test_stock_remains_reserved_when_receipt_rollback_would_leave_shortfall(self):
+        receipt = self._receipt((1, 10, '', 'B1'))
+        order = self._order((1, 1, 6))
+        endpoint = f"/api/stock-inbounds/{receipt['id']}/audit"
+        reverse = self.client.delete(endpoint, json={'version': receipt['version']})
+        self.assertEqual(reverse.status_code, 409, reverse.get_json())
+        self.assertIn('已有销售预占', reverse.get_json()['message'])
+        self._assert_balance((10, 6, 4))
+        self.assertEqual(self.client.delete(f"/api/orders/{order['id']}").status_code, 200)
+        self.assertEqual(self.client.delete(endpoint, json={'version': receipt['version']}).status_code, 200)
+
+    def test_inventory_and_dashboard_use_same_scoped_quantities(self):
+        self._receipt((1, 100, '', 'A'))
+        self._receipt((1, 50, '', 'B'), warehouse=2)
+        self._receipt((1, 30, '', 'C'), store=2, warehouse=3)
+        self._order((1, 1, 10), (1, 2, 5))
+        with db.get_db() as conn:
+            conn.execute('UPDATE inventory SET stock=9999, min_stock=95 WHERE product_id=1')
+            conn.execute('UPDATE products SET enabled=0 WHERE id=2')
+            conn.execute("INSERT INTO stock_balances (product_type, product_id, store_id, warehouse_id, quantity) "
+                         "VALUES ('finished-product', 1, 0, 1, 33)")
+        for headers, query, expected in (
+            ({}, {}, (180, 15, 165, 0)),
+            ({'Test-Scope': 'warehouse-1'}, {}, (100, 10, 90, 1)),
+            ({}, {'storeId': 1, 'warehouseId': 1}, (100, 10, 90, 1)),
+            ({}, {'storeId': 1, 'warehouseId': 2}, (50, 5, 45, 1)),
+        ):
+            inventory = self.client.get('/api/products/inventory', query_string=query, headers=headers).get_json()
+            product = next(row for row in inventory if row['id'] == 1)
+            dashboard = self.client.get('/api/admin/dashboard/inventory', query_string=query, headers=headers)
+            self.assertEqual(dashboard.status_code, 200, dashboard.get_json())
+            totals = dashboard.get_json()['products']
+            fields = ('onHandQuantity', 'reservedQuantity', 'availableQuantity')
+            self.assertEqual(tuple(product[k] for k in fields), expected[:3])
+            self.assertEqual(totals['lowStock'], expected[3])
+            self.assertEqual(product['stock'], expected[0])
+
+    def test_invalid_qty_warehouse_and_shipment_scope(self):
+        self._receipt((1, 25, '', 'A'), warehouse=2)
+        for overrides in ({'quantity': 0}, {'quantity': 'NaN'}, {'warehouseId': 3}):
+            payload = self._payload((1, 2, 5))
+            payload['items'][0].update(overrides)
+            response = self.client.post('/api/orders', json=payload)
+            self.assertEqual(response.status_code, 400, response.get_json())
+        order = self._order((1, 2, 5))
+        forbidden = self.client.put(f"/api/orders/{order['id']}", json={'status': 'shipped'},
+                                    headers={'Test-Scope': 'warehouse-1'})
+        self.assertEqual(forbidden.status_code, 403, forbidden.get_json())
+        self._assert_balance((25, 5, 20), warehouse=2)
+
+        self._receipt((1, 20, '', 'B'))
+        order = self._order((1, 1, 5))
+        endpoint = f"/api/orders/{order['id']}"
+        warehouse_user = {'Test-Scope': 'warehouse-1'}
+        self.assertEqual(self.client.put(endpoint, json={'status': 'completed'}, headers=warehouse_user).status_code, 403)
+        self.assertEqual(self.client.put(endpoint, json={'status': 'completed'}).status_code, 200)
+        self.assertEqual(self.client.put(endpoint, json={'status': 'shipped', 'stockRevision': 0},
+                                         headers=warehouse_user).status_code, 200)
+        self._assert_balance((15, 0, 15))
+        self.assertEqual(self.client.put(endpoint, json={'status': 'completed', 'stockRevision': 1},
+                                         headers=warehouse_user).status_code, 200)
+        self._assert_balance((20, 5, 15))
+
+    def test_legacy_order_and_unknown_stock_remain_unmodified_until_explicit_confirmation(self):
+        self._receipt((1, 100, '', 'A'))
+        with db.get_db() as conn:
+            conn.execute('UPDATE inventory SET stock=90 WHERE product_id=1')
+            conn.execute("INSERT INTO stock_balances (product_type, product_id, store_id, warehouse_id, quantity) "
+                         "VALUES ('finished-product', 1, 0, 0, 12)")
+            order_id = conn.execute('''
+                INSERT INTO orders (order_number, date, status, customer_id, warehouse_id, store_id, order_goods)
+                VALUES ('LEGACY-1', '2026-12-14', 'completed', 1, 1, 1, ?)
+            ''', (json.dumps([{'product_id': 1, 'warehouse_id': 1, 'quantity': 15}]),)).lastrowid
+        endpoint = f'/api/orders/{order_id}'
+        self.assertEqual(self.client.get(endpoint).get_json()['stock_state'], 'needs_review')
+        self.assertEqual(self.client.put(endpoint, json={'status': 'shipped'}).get_json()['code'], 'legacy_stock_review')
+        self.assertEqual(self.client.put(endpoint, json=self._payload((1, 1, 17))).get_json()['code'], 'legacy_stock_review')
+        self._assert_balance((100, 0, 100))
+        before_report = self.path.read_bytes()
+        report = build_report(self.path)
+        self.assertEqual(self.path.read_bytes(), before_report)
+        self.assertEqual(report['legacy_sales_orders_to_review'][0]['saved_lines'][0]['quantity'], 15)
+        self.assertEqual(report['legacy_vs_posted_by_product'][0]['difference'], -22)
+        self.assertEqual(report['unknown_or_mismatched_locations'][0]['warehouse_id'], 0)
+        reviewed = self.client.put(endpoint, json={**self._payload((1, 1, 17)), 'confirmLegacyStock': True})
+        self.assertEqual(reviewed.status_code, 200, reviewed.get_json())
+        self._assert_balance((100, 17, 83))
+        self.assertEqual(self.client.delete(endpoint).status_code, 200)
+        self._assert_balance((100, 0, 100))
+        with db.get_db() as conn:
+            self.assertEqual(conn.execute('SELECT stock FROM inventory WHERE product_id=1').fetchone()[0], 90)

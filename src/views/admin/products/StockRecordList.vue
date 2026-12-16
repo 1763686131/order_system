@@ -73,10 +73,7 @@
           />
           <datalist id="stock-status-options">
             <option value="全部状态" />
-            <option value="已过账" />
-            <option value="已审核" />
-            <option value="待审核" />
-            <option value="已红冲" />
+            <option v-for="(label, status) in statusLabels" :key="status" :value="label" />
           </datalist>
         </label>
 
@@ -669,12 +666,12 @@ const firstValue = (...values) => values.find(value => value !== undefined && va
 const normalizeStatus = record => {
   const rawStatus = String(firstValue(record.status, record.documentStatus, record.auditStatus, '')).toLowerCase()
   if (['cancelled', 'canceled', 'void', 'voided', 'reversed', 'red-flushed', 'red_flush'].includes(rawStatus)) return 'cancelled'
+  if (isOutbound.value) {
+    if (rawStatus === 'shipped') return record.stock_state === 'shipped' ? 'posted' : 'unverified'
+    return rawStatus === 'posted' ? 'posted' : 'pending'
+  }
   if (['reviewed', 'review', 'approved', 'audited', 'audit-passed', 'audit_passed'].includes(rawStatus)) return 'reviewed'
   if (['posted', 'completed'].includes(rawStatus)) return 'posted'
-  if (['draft', 'pending', 'reviewing', 'unapproved'].includes(rawStatus)) return 'pending'
-  if (isOutbound.value && rawStatus === 'shipped') {
-    return toNumber(firstValue(record.audit_state, record.auditState, 0)) === 1 ? 'posted' : 'pending'
-  }
   return 'pending'
 }
 
@@ -870,12 +867,18 @@ const counterpartyOptions = computed(() => (
     .sort((left, right) => left.localeCompare(right, 'zh-CN'))
 ))
 
-const statusLabel = status => ({
+const statusLabels = computed(() => isOutbound.value ? {
+  posted: '已出库',
+  pending: '待出库',
+  unverified: '历史待核对',
+  cancelled: '已红冲'
+} : {
   posted: '已过账',
   reviewed: '已审核',
   pending: '待审核',
   cancelled: '已红冲'
-}[status] || '待审核')
+})
+const statusLabel = status => statusLabels.value[status] || statusLabels.value.pending
 
 const materialTypeTabs = [
   { value: 'all', label: '全部' },
@@ -885,9 +888,11 @@ const materialTypeTabs = [
 
 const statusTabs = computed(() => [
   { value: 'all', label: '全部', count: records.value.length },
-  { value: 'posted', label: '已过账', count: records.value.filter(item => ['posted', 'reviewed'].includes(item.status)).length },
-  { value: 'pending', label: '待审核', count: records.value.filter(item => item.status === 'pending').length },
-  { value: 'cancelled', label: '已红冲', count: records.value.filter(item => item.status === 'cancelled').length }
+  ...Object.entries(statusLabels.value).filter(([status]) => status !== 'reviewed').map(([status, label]) => ({
+    value: status,
+    label,
+    count: records.value.filter(item => statusesMatch(item.status, status)).length
+  }))
 ])
 
 const dateOnly = value => {
@@ -935,22 +940,15 @@ const formatQuantity = value => Number(toNumber(value)).toLocaleString('zh-CN', 
   maximumFractionDigits: 2
 })
 
-const statusTextMap = {
-  '': '全部状态',
-  all: '全部状态',
-  posted: '已过账',
-  reviewed: '已审核',
-  pending: '待审核',
-  cancelled: '已红冲'
-}
-
 const statusValueFromText = value => {
   const query = String(value || '').trim().toLowerCase()
   if (!query || ['全部', '全部状态', 'all'].includes(query)) return ''
-  if (['已过账', 'posted'].some(item => item.includes(query) || query.includes(item))) return 'posted'
-  if (['已审核', 'reviewed', 'approved', 'audited'].some(item => item.includes(query) || query.includes(item))) return 'reviewed'
-  if (['待审核', 'draft', 'pending', 'unapproved'].some(item => item.includes(query) || query.includes(item))) return 'pending'
-  if (['已红冲', '已作废', 'cancelled', 'canceled'].some(item => item.includes(query) || query.includes(item))) return 'cancelled'
+  const match = Object.entries(statusLabels.value).find(([status, label]) =>
+    status === query || label.includes(query) || query.includes(label))
+  if (match) return match[0]
+  if (!isOutbound.value && ['approved', 'audited'].includes(query)) return 'reviewed'
+  if (['draft', 'unapproved'].includes(query)) return 'pending'
+  if (['已作废', 'canceled'].includes(query)) return 'cancelled'
   return ''
 }
 
@@ -964,7 +962,7 @@ const applySearch = () => {
   searchDraft.status = searchDraft.statusText
     ? statusValueFromText(searchDraft.statusText)
     : (searchDraft.status || '')
-  searchDraft.statusText = statusTextMap[searchDraft.status] || searchDraft.statusText || ''
+  searchDraft.statusText = searchDraft.status ? statusLabel(searchDraft.status) : '全部状态'
   Object.assign(appliedSearch, searchDraft)
   activeStatus.value = searchDraft.status || 'all'
   currentPage.value = 1
@@ -981,7 +979,7 @@ const resetSearch = () => {
 const setStatusTab = status => {
   activeStatus.value = status
   searchDraft.status = status === 'all' ? '' : status
-  searchDraft.statusText = statusTextMap[status] || ''
+  searchDraft.statusText = status === 'all' ? '全部状态' : statusLabel(status)
   appliedSearch.status = searchDraft.status
   appliedSearch.statusText = searchDraft.statusText
   currentPage.value = 1
@@ -1060,8 +1058,6 @@ const loadRecords = async () => {
 
     warehouseMap.value = new Map(warehouses.map(item => [String(item.id), item.name || item.warehouseName]))
     if (isOutbound.value) {
-      // The outbound ledger must include pending orders as well as shipped ones:
-      // pending rows are the records that can be reviewed from the drawer.
       internalRecords.value = recordsResult.value
     } else {
       const suppliersResult = results[2]
@@ -1851,7 +1847,8 @@ svg {
   background: #e7f5f8;
 }
 
-.status-pending {
+.status-pending,
+.status-unverified {
   color: #a4510b;
   background: #fff3df;
 }

@@ -258,7 +258,7 @@ const movements = computed(() => props.records.map((record, movementIndex) => {
   return {
     ...record,
     movementIndex,
-    key: [record.movementType, record.receiptType, record.sourceDocumentId, record.documentNo, record.warehouseId, record.storeId].join('-'),
+    key: record.movementId ?? [record.movementType, record.receiptType, record.sourceDocumentId, record.documentNo, record.warehouseId, record.storeId].join('-'),
     date: postedAt.slice(0, 10),
     documentDate: String(record.documentDate || '').slice(0, 10),
     sortAt: postedAt,
@@ -267,7 +267,8 @@ const movements = computed(() => props.records.map((record, movementIndex) => {
     delta,
     balanceAfter,
     balanceBefore: balanceAfter === null ? null : balanceAfter - delta,
-    purpose: String(record.remark || '').trim(),
+    purpose: ({ sales_shipment: '销售发货', sales_shipment_reversal: '撤销发货', sales_return: '销售退货' })[record.sourceType]
+      || String(record.remark || '').trim(),
     produced: !incoming && produced > 0 ? produced : null
   }
 }))

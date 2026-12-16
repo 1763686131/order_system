@@ -1309,7 +1309,8 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
 #### 4.4.1 获取库存列表
 - **URL**: `/api/products/inventory`
 - **Method**: `GET`
-- **说明**: 获取带库存信息的商品列表
+- **说明**: 按登录账号的门店、仓库范围获取商品及正式库存。可以通过 `storeId`、`warehouseId` 缩小查询范围，也可以用 `activeStoresOnly=1` 只查询启用门店。
+- `stock` 为兼容字段，和 `onHandQuantity` 一样表示在库量。`availableQuantity` 为在库量减去预占量。`stockByWarehouse` 返回第 11.10 节定义的分仓余额。
 
 **响应示例**:
 ```json
@@ -1332,6 +1333,20 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
     "attributeCombinations": [],
     "createdAt": "2026-08-30 08:32:03",
     "stock": 100,
+    "onHandQuantity": 100,
+    "reservedQuantity": 10,
+    "availableQuantity": 90,
+    "stockByWarehouse": [
+      {
+        "productType": "finished-product",
+        "productId": 1,
+        "storeId": 1,
+        "warehouseId": 2,
+        "quantity": 100,
+        "reservedQuantity": 10,
+        "availableQuantity": 90
+      }
+    ],
     "minStock": 50,
     "maxStock": 1000,
     "inventoryUpdatedAt": "2026-08-30 12:00:00"
@@ -1339,14 +1354,14 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
 ]
 ```
 
-#### 4.4.2 更新商品库存
+#### 4.4.2 更新商品库存预警设置
 - **URL**: `/api/products/inventory/<int:product_id>`
 - **Method**: `PUT`
+- **说明**: 保存最低和最高库存阈值。请求带 `stock` 时返回 `400`。实际库存通过业务单据更新。
 
 **请求参数**:
 ```json
 {
-  "stock": 100,
   "minStock": 50,
   "maxStock": 1000
 }
@@ -1356,16 +1371,11 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
 ```json
 {
   "success": true,
-  "inventory": {
-    "stock": 100,
-    "minStock": 50,
-    "maxStock": 1000,
-    "updatedAt": "2026-08-30 12:00:00"
-  }
+  "message": "库存预警设置已保存"
 }
 ```
 
-#### 4.4.3 批量更新库存
+#### 4.4.3 批量更新库存预警设置
 - **URL**: `/api/products/inventory/batch`
 - **Method**: `PUT`
 
@@ -1375,13 +1385,11 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
   "updates": [
     {
       "productId": 1,
-      "stock": 100,
       "minStock": 50,
       "maxStock": 1000
     },
     {
       "productId": 2,
-      "stock": 200,
       "minStock": 100,
       "maxStock": 2000
     }
@@ -1393,19 +1401,20 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
 ```json
 {
   "success": true,
-  "message": "成功更新 2 条库存记录"
+  "message": "已更新 2 条库存预警设置"
 }
 ```
 
-#### 4.4.4 删除库存信息
+#### 4.4.4 重置库存预警设置
 - **URL**: `/api/products/inventory/<int:product_id>`
 - **Method**: `DELETE`
+- **说明**: 把商品的预警阈值设为零。
 
 **响应示例**:
 ```json
 {
   "success": true,
-  "message": "库存信息已删除"
+  "message": "库存预警设置已重置"
 }
 ```
 
@@ -1860,7 +1869,9 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
     "id": 123,
     "order_number": "ZG20260902001",
     "type": 1,
-    "status": "completed",
+    "status": "pending",
+    "stock_state": "reserved",
+    "stock_revision": 0,
     "date": "2026-09-02 10:30:00"
   },
   "message": "订单保存成功"
@@ -1871,8 +1882,8 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
 - 保存时会同时填充新旧字段，确保兼容性
 - 自动计算 `subtotal_amount`、`tax_amount`、`total_amount`、`should_receive`、`current_debt`
 - 自动生成冗余字段 `goods_name`、`goods_weight`、`goods_quantity`
-- **库存不足时允许保存，不阻止录入**
-- 保存成功后自动扣减库存
+- 保存时按商品明细的门店、仓库和数量建立预占。可用量不足时返回 `409`，整单提交回退。
+- 可以在请求体附上 `idempotencyKey`。同一账号持相同凭据重试同一请求时，返回已创建的原单。
 - **总件数字段 `totalPackages`**：前端录入时默认自动累加各商品的 `packages`，用户可手动修改此值，以用户最终修改的值为准保存到数据库的 `total_packages` 字段
 
 ### 5.4 更新订单（编辑销售单）
@@ -1881,10 +1892,13 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
 - **权限**:
   - 完整编辑订单内容需要 `canAccessAdmin` 和 `admin.sales.order.edit`
   - `status=completed` 需要 `touch.order.complete`，或后台账号拥有 `admin.sales.order.complete`
+  - 已发货单据撤销发货时，提交 `status=completed` 并使用 `touch.shipment.audit`
   - `status=pending` 需要 `touch.order.reopen`，或后台账号拥有 `admin.sales.order.reopen`
   - 发货和物流录入需要 `touch.shipment.audit`
   - `audit_state` 审核与反审核权限见 5.5
 - **说明**: 更新订单信息，支持编辑商品明细、财务信息等
+
+编辑未发货销售单时，数量和仓库的修改与预占更新在同一个事务中执行。待发货历史单的 `stock_state` 为 `needs_review`。确认商品、仓库和数量后，用完整编辑请求提交 `confirmLegacyStock: true` 建立预占。
 
 **请求参数（完整订单更新）**:
 ```json
@@ -1955,20 +1969,28 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
 }
 ```
 
-**或者更新为已发货状态**:
+**确认发货（整单出库）**:
 ```json
 {
   "status": "shipped",
+  "stockRevision": 0,
   "shipping_method": 0,
   "shipped_date": "2026-09-02 14:00:00"
 }
 ```
 
+确认发货会扣减分仓在库量、生成出库流水并释放预占。撤销发货会按原货位和批次回补，并重新预占。前端发货和撤销时携带列表或详情返回的 `stock_revision`，写作请求字段 `stockRevision`。同一状态变更的连续重试只记一次库存，发货状态再次变化后，过期请求返回 `409`。
+
 **响应示例**:
 ```json
 {
   "success": true,
-  "message": "订单更新成功"
+  "data": {
+    "id": 123,
+    "status": "shipped",
+    "stock_state": "shipped",
+    "stock_revision": 1
+  }
 }
 ```
 
@@ -1981,7 +2003,7 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
   - 触屏端审核或反审核使用 `touch.shipment.audit`
   - 后台审核使用 `admin.sales.order.audit`
   - 后台反审核使用 `admin.sales.order.reverse_audit`
-- **适用范围**: 有订单编号和商品明细、且 `status` 为 `shipped` 的销售订单
+- **适用范围**: 有订单编号和商品明细、且 `status` 为 `shipped` 的销售订单。此操作处理财务过账，库存出库在确认发货时完成。
 
 **审核请求**:
 
@@ -2056,20 +2078,19 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
 - **URL**: `/api/orders/<int:order_id>`
 - **Method**: `DELETE`
 - **权限**: `touch.order.delete`，或后台账号拥有 `admin.sales.order.delete`
-- **说明**: 删除订单，新订单删除时会自动恢复库存
+- **说明**: 删除订单，释放其实际预占。
 
 **响应示例**:
 ```json
 {
   "success": true,
-  "message": "订单删除成功，库存已恢复"
+  "message": "删除成功"
 }
 ```
 
 **注意事项**:
-- 删除新订单（type=1）时，会自动将已扣减的库存恢复
-- 删除旧订单不影响库存
-- 已发货订单建议先撤销出库再删除
+- 已发货订单需要先撤销发货。已过账订单同时需要先反审核。
+- 已发货且缺少正式出库记录的历史订单需要核对库存记录。
 
 ### 5.7 上传回单图片
 - **URL**: `/api/orders/<int:order_id>/upload_receipt`
@@ -3795,13 +3816,16 @@ taxAmount = totalAmount - amount
 
 - **URL**: `/api/stock-balances`
 - **Method**: `GET`
-- **说明**: 汇总已审核入库后的当前数量与库存金额，结果按物料类型、物料、仓库和门店分组
+- **说明**: 按登录账号的数据范围汇总在库量、预占量、可用量和库存金额，结果按物料类型、物料、仓库和门店分组。
 
 **Query 参数**:
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `type` | string | 否 | `raw-material` 或 `finished-product` |
+| `storeId` | integer | 否 | 门店 ID |
+| `warehouseId` | integer | 否 | 仓库 ID |
+| `activeStoresOnly` | integer | 否 | 设为 `1` 只查询启用门店 |
 
 **响应示例**:
 
@@ -3813,6 +3837,8 @@ taxAmount = totalAmount - amount
     "warehouseId": 2,
     "storeId": 1,
     "quantity": 98.5,
+    "reservedQuantity": 0,
+    "availableQuantity": 98.5,
     "averageUnitCost": 12.3456,
     "inventoryAmount": 1215.04,
     "updatedAt": "2026-09-08 14:30:00"
@@ -3822,6 +3848,7 @@ taxAmount = totalAmount - amount
 
 `averageUnitCost` 按同一物料、仓库、门店、货位和批次的有效入库流水进行加权计算，
 `inventoryAmount` 为当前库存余额乘以对应加权入库单价后的汇总金额（不含税）。没有单价的历史余额按 `0` 计价。
+成品预占量来自未发货销售单。可用量等于 `quantity` 减 `reservedQuantity`。
 
 ### 11.10.1 后台首页库存概览
 
@@ -3851,10 +3878,9 @@ taxAmount = totalAmount - amount
 
 示例中的 `0` 仅表示空数据；实际值从数据库查询，不是固定默认值。`inventoryAmount` 复用
 第 11.10 节的库存成本口径（不含税），只包括有权限类型的已入账库存，不按零售价估值。
-没有单价的历史库存仍按原库存接口的规则计价。成品档案同时按 `storeIds` 和
-`warehouseId` 筛选；`enabled`/`disabled` 按档案启用状态统计，`lowStock` 只统计启用且库存
-不大于零或低于配置最低库存的商品。受门店/仓库范围限制的账号使用其可见的已入账成品余额；
-全部门店和仓库账号兼容旧 `inventory` 数量。没有成品读取权限时 `products` 为 `null`。
+没有单价的历史库存按零计价。成品档案和可用量采用第 4.4.1 节的库存口径，默认统计启用门店，
+支持 `storeId` 和 `warehouseId` 筛选。`enabled`/`disabled` 按商品档案启用状态统计。
+`lowStock` 统计已启用且可用量不大于零或低于最低库存的商品。没有成品读取权限时 `products` 为 `null`。
 接口仅返回汇总，不返回订单、员工资料或库存明细。未登录返回 `401`，权限不足返回 `403`。
 
 #### 首页其他数据与展示口径

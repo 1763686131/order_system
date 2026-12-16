@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 // Run from the repository root: node tests/browser/unified_order_selection.mjs [scenario]
-// Scenarios also include sticky-navigation (-mobile), inline-mobile, create-mobile, audit-mobile, inactive-store, and copy-ios (cold, legacy, denied).
+// Scenarios also include stock-inventory, sticky-navigation (-mobile), inline-mobile, create-mobile, audit-mobile, inactive-store, and copy-ios (cold, legacy, denied).
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const scenario = process.argv[2] || 'reordered-hidden'
 const browserPath = [
@@ -30,6 +30,8 @@ import { createApp, h, ref, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory, RouterView } from 'vue-router'
 import OrderList from '/src/views/admin/sales/UnifiedOrderList.vue'
+import InventoryList from '/src/views/admin/products/InventoryList.vue'
+import StockRecordList from '/src/views/admin/products/StockRecordList.vue'
 import tableLayout from '/src/directives/tableLayout.js'
 import { provideAdminStickyPanel } from '/src/composables/useAdminStickyPanel.js'
 import { useUserStore } from '/src/stores/user.js'
@@ -37,6 +39,7 @@ import { useOrderSelectionStore } from '/src/stores/orderSelection.js'
 import request from '/src/api/request.js'
 
 const results = { errors: [], calls: [], scroll: [] }
+const stockInventoryCheck = location.search.includes('stock-inventory')
 const inactiveStoreCheck = location.search.includes('inactive-store')
 if (inactiveStoreCheck) history.replaceState(null, '', '/admin/sales' + location.search)
 if (location.search.includes('legacy')) Element.prototype.moveBefore = undefined
@@ -164,6 +167,17 @@ let failCustomers = false
 let failCreate = false
 let createAttempts = 0
 const createPayloads = []
+if (stockInventoryCheck) {
+  orderData = [
+    { ...orderData[0], status: 'completed', stock_state: 'reserved' },
+    { ...orderData[1], audit_state: 0, stock_state: 'shipped' },
+    { ...orderData[2], audit_state: 1, stock_state: 'needs_review' }
+  ]
+}
+const stockFixture = (productId, warehouseId, quantity, reservedQuantity) => ({
+  productType: 'finished-product', productId, storeId: 1, warehouseId,
+  quantity, reservedQuantity, availableQuantity: quantity - reservedQuantity
+})
 request.defaults.adapter = async config => {
   results.calls.push([config.method, config.url])
   let data = []
@@ -197,7 +211,12 @@ request.defaults.adapter = async config => {
   if ((inline || creating) && config.url === '/products/units/measurements') data = [{ id: 1, name: 'kg' }]
   if ((inline || creating) && config.url === '/products/inventory') data = [
     { id: 1, code: 'SKU-001', name: 'Test product', specification: 'Original spec', unitId: 1, price: 10, storeIds: [1], warehouseId: 1 },
-    { id: 2, code: 'SKU-002', name: 'Added product', specification: 'Added spec', unitId: 1, price: 5, storeIds: [1], warehouseId: 1, unitConversions: [{ value: 2 }] },
+    { id: 2, code: 'SKU-002', name: 'Added product', specification: 'Added spec', unitId: 1, price: 5, storeIds: [1],
+      warehouseId: 1, unitConversions: [{ value: 2 }], stock: 115, availableQuantity: 99,
+      stockByWarehouse: [
+        { storeId: 1, warehouseId: 1, quantity: 30, reservedQuantity: 5, availableQuantity: 25 },
+        { storeId: 2, warehouseId: 2, quantity: 85, reservedQuantity: 11, availableQuantity: 74 }
+      ] },
     { id: 3, code: 'SKU-003', name: 'Other store product', unitId: 1, price: 100, storeIds: [2], warehouseId: 2 },
     { id: 4, code: 'SKU-004', name: 'Other warehouse product', unitId: 1, price: 100, storeIds: [1], warehouseId: 2 }
   ]
@@ -228,7 +247,8 @@ request.defaults.adapter = async config => {
     }
     const id = Math.max(0, ...orderData.map(order => order.id)) + 1
     const created = {
-      id, type: 1, status: 'shipped', audit_state: 0, order_number: 'NEW-' + id,
+      id, type: 1, status: 'pending', audit_state: 0, order_number: 'NEW-' + id,
+      stock_state: 'reserved', stock_revision: 0,
       date: payload.orderDate + ' 12:00', store_id: payload.storeId, customer_id: payload.customerId,
       order_client: payload.customerId === 9 ? 'Test customer' : 'Other store customer', warehouse_id: payload.warehouseId,
       contact_person: payload.contactPerson, contact_phone: payload.contactPhone, contact_address: payload.contactAddress,
@@ -299,6 +319,22 @@ request.defaults.adapter = async config => {
     orderData[0] = updated
     data = { success: true, data: updated }
   }
+  if (stockInventoryCheck && config.url === '/warehouses') data = [
+    { id: 1, storeId: 1, name: 'First warehouse' },
+    { id: 2, storeId: 1, name: 'Second warehouse' }
+  ]
+  if (stockInventoryCheck && config.url === '/products/units/measurements') data = [{ id: 1, name: '件' }]
+  if (stockInventoryCheck && config.url === '/products/inventory') {
+    assert(config.params.activeStoresOnly === 1, 'The inventory list must scope data to active stores, as the dashboard does')
+    data = [
+      { id: 1, code: 'LOW', name: 'Low stock', minStock: 95, enabled: true,
+        stockByWarehouse: [stockFixture(1, 1, 100, 10), stockFixture(1, 2, 5, 5)] },
+      { id: 2, code: 'OUT', name: 'Reserved out', minStock: 0, enabled: true,
+        stockByWarehouse: [stockFixture(2, 1, 5, 5)] },
+      { id: 3, code: 'DISABLED', name: 'Disabled product', minStock: 2, enabled: false,
+        stockByWarehouse: [stockFixture(3, 1, 0, 0)] }
+    ].map(product => ({ storeIds: [1], warehouseId: 1, unitId: 1, ...product }))
+  }
   return { data, status: 200, statusText: 'OK', headers: {}, config }
 }
 const pinia = createPinia()
@@ -311,12 +347,14 @@ const router = createRouter({
   history: createMemoryHistory(),
   routes: [
     { path: '/', name: 'admin-sales', component: OrderList, props: { mode: 'finance' } },
+    { path: '/inventory', component: InventoryList },
+    { path: '/outbound', component: StockRecordList, props: { mode: 'OUTBOUND' } },
     { path: '/sales/create', name: 'admin-sales-create', component: form },
     { path: '/sales/edit/:id', name: 'admin-sales-edit', component: form },
     { path: '/logistics', name: 'admin-sales-logistics', component: OrderList, props: { mode: 'logistics' } }
   ]
 })
-await router.push('/')
+await router.push(stockInventoryCheck ? '/inventory?stockStatus=alert' : '/')
 await router.isReady()
 const app = createApp({
   setup() {
@@ -335,6 +373,47 @@ const app = createApp({
 app.use(pinia).use(router).directive('table-layout', tableLayout)
 app.config.errorHandler = error => results.errors.push(String(error.stack || error))
 app.mount('#app')
+const checkStockInventory = async () => {
+  const rowFor = code => [...document.querySelectorAll('.inventory-list-page tbody tr')]
+    .find(row => row.querySelector('.col-code')?.textContent === code)
+  for (let count = 0; count < 100 && !rowFor('LOW'); count++) await pause()
+  assert(rowFor('LOW') && rowFor('OUT') && !rowFor('DISABLED'), 'The dashboard link must include low and fully reserved stock from enabled products')
+  assert(document.querySelector('.stat-amber .stat-value')?.textContent === '2', 'The inventory alert count must include low and fully reserved products')
+  const quantities = () => [...rowFor('LOW').querySelectorAll('.col-stock')].map(cell => cell.textContent.trim()).join('/')
+  assert(quantities() === '105/15/90', 'The list must sum on-hand, reserved, and available across warehouses')
+  const warehouse = [...document.querySelectorAll('.inventory-list-page select')]
+    .find(select => [...select.options].some(option => option.textContent === 'First warehouse'))
+  warehouse.value = '1'
+  warehouse.dispatchEvent(new Event('change', { bubbles: true }))
+  await settle()
+  assert(quantities() === '100/10/90', 'Selecting a warehouse must narrow all three quantities')
+  let csv
+  const createObjectURL = URL.createObjectURL
+  const clickAnchor = HTMLAnchorElement.prototype.click
+  try {
+    URL.createObjectURL = blob => { csv = blob; return createObjectURL.call(URL, blob) }
+    HTMLAnchorElement.prototype.click = () => {}
+    const exportButton = [...document.querySelectorAll('.action-buttons button')].find(button => button.textContent.trim() === '导出')
+    exportButton.click()
+  } finally {
+    URL.createObjectURL = createObjectURL
+    HTMLAnchorElement.prototype.click = clickAnchor
+  }
+  const contents = await csv.text()
+  assert(contents.includes('"在库数量","预占数量","可用数量"'), 'CSV must label all three quantities')
+  const lines = contents.split(String.fromCharCode(10))
+  assert(lines.length === 3 && lines.some(line => line.startsWith('"LOW"') && line.includes('"100","10","90"')),
+    'CSV must export the filtered rows and the same warehouse quantities shown in the list')
+
+  await router.push('/outbound')
+  const outbound = no => [...document.querySelectorAll('.records-table tbody tr')].find(row => row.textContent.includes(no))
+  for (let count = 0; count < 100 && !outbound('TEST-1'); count++) await pause()
+  assert(outbound('TEST-1')?.textContent.includes('待出库') && outbound('TEST-2')?.textContent.includes('已出库'),
+    'The outbound list must distinguish reservations from physical shipment independent of audit')
+  assert(outbound('TEST-3')?.textContent.includes('历史待核对'), 'A historical order without a shipment ledger must be flagged for review')
+  assert(!results.errors.length, 'Inventory and outbound views must render without errors')
+  results.checks = ['preview of dashboard alerts', 'per-warehouse stock columns', 'filtered CSV', 'outbound statuses']
+}
 const waitForOrders = async () => {
   if (emptyCreation) {
     for (let count = 0; count < 100 && !document.querySelector('.mobile-order-empty'); count++) await pause()
@@ -424,6 +503,7 @@ const checkMobileCreation = async () => {
     await setValue(productDialog().querySelector('[aria-label="商品"]'), 'SKU-002')
     productDialog().querySelector('[data-product-id="2"]').click()
     await settle()
+    assert(productDialog().querySelector('.item-stock-hint')?.textContent.includes('25 kg'), 'The item must show available inventory in the selected warehouse')
     await setValue(productDialog().querySelector('[aria-label="件数"]'), '2')
     assert(productDialog().querySelector('[aria-label="数量"]').value === '4', 'Creation must preserve package conversion')
     productDialog().querySelector('form').requestSubmit()
@@ -432,6 +512,8 @@ const checkMobileCreation = async () => {
   }
   const originalCount = orderData.length
   if (originalCount) {
+    document.querySelector('.mobile-select-toggle').click()
+    await settle()
     document.querySelector('.mobile-order-select input').click()
     await settle()
   }
@@ -548,6 +630,7 @@ const checkMobileCreation = async () => {
   await settle()
   assert(!draft() && createAttempts === 2 && orderData.length === originalCount + 1, 'Retry success must replace the draft with exactly one saved order')
   const payload = createPayloads.at(-1)
+  assert(payload.idempotencyKey && payload.idempotencyKey === createPayloads[0].idempotencyKey, 'Retrying the same sales order must reuse its submission key')
   assert(payload.storeId === 1 && payload.customerId === 9 && payload.warehouseId === 1, 'Creation must use the chosen ownership fields')
   assert(payload.orderNumber === '' && payload.orderDate === '2026-11-02', 'The server must assign the order number using the chosen date')
   assert(payload.projectName === 'New project' && payload.goodsPackaging === '纸箱' && payload.logisticsService === '用户自提', 'Questionnaire metadata must be included in final creation')
@@ -570,7 +653,7 @@ const checkMobileCreation = async () => {
   assert(!draft() && !wizard() && createAttempts === 2, 'Leaving sales must discard the unsaved creation draft')
   assert(results.errors.length === 0, 'Creation must not cause Vue runtime errors')
   results.viewport = { width: innerWidth }
-  results.checks = ['two-step mobile creation', 'active and accessible stores', 'customer loading retry and search', 'store-dependent customer and warehouse reset', 'warehouse access restrictions', 'inline draft and contact autofill', 'draft cancellation without writes', 'empty-list creation', 'local product add and remove', 'create-only permission', 'optional order metadata', 'tax mode and package conversion', 'duplicate prevention', 'failed creation and retry', 'server-assigned order number', 'selection preservation', 'mode switch cleanup']
+  results.checks = ['two-step mobile creation', 'active and accessible stores', 'customer loading retry and search', 'store-dependent customer and warehouse reset', 'warehouse access restrictions', 'warehouse-specific available stock', 'inline draft and contact autofill', 'draft cancellation without writes', 'empty-list creation', 'local product add and remove', 'create-only permission', 'optional order metadata', 'tax mode and package conversion', 'duplicate prevention', 'failed creation and retry with stable submission key', 'server-assigned order number', 'selection preservation', 'mode switch cleanup']
 }
 const checkMobileAudit = async () => {
   const card = () => document.querySelector('.mobile-order-card')
@@ -1185,8 +1268,10 @@ const checkStickyNavigation = async () => {
   results.checks = ['scrolled sales to logistics', 'scrolled logistics to sales', 'filter placeholder cleared', 'expanded overlay cleared', 'filter toggle still works', 'repeated navigation']
 }
 try {
-  if (!inactiveStoreCheck) await waitForOrders()
-  if (inactiveStoreCheck) {
+  if (!inactiveStoreCheck && !stockInventoryCheck) await waitForOrders()
+  if (stockInventoryCheck) {
+    await checkStockInventory()
+  } else if (inactiveStoreCheck) {
     await checkInactiveStore()
   } else if (location.search.includes('sticky-navigation')) {
     await checkStickyNavigation()

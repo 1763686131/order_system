@@ -420,7 +420,7 @@ const todoItems = computed(() => [
         count: lowStockProductCount.value,
         icon: PackageCheck,
         tone: 'amber',
-        path: '/admin/inventory'
+        path: '/admin/inventory?stockStatus=alert'
       }]
     : []
 ))

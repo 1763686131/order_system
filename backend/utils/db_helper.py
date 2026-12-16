@@ -7,6 +7,7 @@ from collections import Counter
 from contextlib import contextmanager
 from threading import Lock
 from utils.db import get_db
+from utils.sales_stock import stock_revision
 from utils.store_visibility import ORDER_STORE_ID_SQL, active_store_sql
 
 # 线程锁
@@ -302,13 +303,13 @@ def read_products():
 
 
 def write_products(products_data):
-    """写入商品、单位、属性和库存数据。"""
+    """Write catalog data without rewriting stock or alert thresholds."""
     with products_lock:
         with get_db() as conn:
             cursor = conn.cursor()
 
-            # These endpoints pass the complete read_products() payload. Sync
-            # all collections so create/delete operations are persisted too.
+            # Unit and attribute edits pass their full collection. Products are
+            # upserted here and deleted through their stock-checked endpoint.
             if 'units' in products_data:
                 units_payload = products_data.get('units') or {}
                 if isinstance(units_payload, list):
@@ -418,13 +419,11 @@ def write_products(products_data):
 
             if 'products' in products_data:
                 products = products_data.get('products') or []
-                product_ids = []
                 for product in products:
                     product_id = product.get('id')
                     if product_id is None:
                         continue
                     product_id = int(product_id)
-                    product_ids.append(product_id)
                     cursor.execute('''
                     INSERT INTO products (
                         id, code, name, specification, category, unit_id,
@@ -488,65 +487,6 @@ def write_products(products_data):
                         ),
                         product.get('createdAt') or product.get('created_at'),
                     ))
-
-                if product_ids:
-                    placeholders = ','.join('?' for _ in product_ids)
-                    cursor.execute(
-                        f'DELETE FROM products WHERE id NOT IN ({placeholders})',
-                        product_ids,
-                    )
-                else:
-                    cursor.execute('DELETE FROM products')
-
-            if 'inventory' in products_data:
-                inventory = products_data.get('inventory') or {}
-                inventory_ids = []
-                for product_id, inv in inventory.items():
-                    try:
-                        product_id = int(product_id)
-                    except (TypeError, ValueError):
-                        continue
-                    inventory_ids.append(product_id)
-                    cursor.execute('''
-                    INSERT INTO inventory (
-                        product_id, stock, min_stock, max_stock, updated_at
-                    )
-                    VALUES (?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
-                    ON CONFLICT(product_id) DO UPDATE SET
-                        stock = excluded.stock,
-                        min_stock = excluded.min_stock,
-                        max_stock = excluded.max_stock,
-                        updated_at = excluded.updated_at
-                    ''', (
-                        product_id,
-                        inv.get('stock', 0),
-                        inv.get('minStock', 0),
-                        inv.get('maxStock', 0),
-                        inv.get('updatedAt'),
-                    ))
-
-                if inventory_ids:
-                    placeholders = ','.join('?' for _ in inventory_ids)
-                    cursor.execute(
-                        f'DELETE FROM inventory WHERE product_id NOT IN ({placeholders})',
-                        inventory_ids,
-                    )
-                else:
-                    cursor.execute('DELETE FROM inventory')
-
-                if 'products' in products_data:
-                    if product_ids:
-                        placeholders = ','.join('?' for _ in product_ids)
-                        cursor.execute(
-                            f'''
-                            DELETE FROM inventory
-                            WHERE product_id NOT IN ({placeholders})
-                            ''',
-                            product_ids,
-                        )
-                    else:
-                        cursor.execute('DELETE FROM inventory')
-
 
 # ==========================================
 # 订单相关
@@ -616,14 +556,25 @@ def serialize_order(row):
         'current_debt': order['current_debt'],
         'customer_receivable': order['customer_receivable'],
         'receipt_img_url': order['receipt_img_url'],
-        'freight_costs': order['freight_costs']
+        'freight_costs': order['freight_costs'],
+        'stock_state': (
+            ('shipped' if order['stock_shipped'] else 'reserved')
+            if order.get('stock_shipped') is not None
+            else 'needs_review' if isinstance(order['order_goods'], list) and order['order_goods'] else None
+        ),
+        'stock_revision': stock_revision({
+            'shipment_cycle': order['stock_shipment_cycle'], 'shipped': order['stock_shipped'],
+        }) if order.get('stock_shipped') is not None else None,
     }
 
 
 def read_orders(*, active_only=False, order_id=None):
     """读取订单数据（兼容 JSON 格式）"""
     fields = f'*, {ORDER_STORE_ID_SQL} AS resolved_store_id' if active_only else '*'
-    sql = f'SELECT {fields} FROM orders WHERE 1 = 1'
+    sql = f'''SELECT {fields},
+                     (SELECT shipped FROM sales_order_stock WHERE order_id = orders.id) AS stock_shipped,
+                     (SELECT shipment_cycle FROM sales_order_stock WHERE order_id = orders.id) AS stock_shipment_cycle
+              FROM orders WHERE 1 = 1'''
     params = []
     if order_id is not None:
         sql += ' AND id = ?'

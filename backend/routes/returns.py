@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from flask import Blueprint, jsonify, request
 
 from utils.db import get_db
+from utils.sales_stock import ensure_stock_removable
 from utils.store_visibility import store_is_visible, store_visibility_sql
 from utils.auth import current_identity, require_admin_permission
 from utils.notifications import create_audit_notifications, complete_audit_notifications
@@ -237,6 +238,10 @@ def _post_return_inventory(conn, return_id, return_number, store_id, item_id, it
         return
 
     warehouse_id = int(item['warehouse_id'] or 0)
+    if item['product_type'] == 'finished-product':
+        warehouse = conn.execute('SELECT store_id FROM warehouses WHERE id = ?', (warehouse_id,)).fetchone()
+        if warehouse is None or warehouse['store_id'] != int(store_id):
+            raise ValueError('请选择退货门店下的成品仓库后再入库')
     now = _now()
     conn.execute(
         '''
@@ -314,6 +319,7 @@ def _reverse_return_inventory(conn, return_id, return_number):
             raise ValueError(
                 f'商品 {movement["product_id"]} 当前库存不足，无法撤销退货入库'
             )
+        ensure_stock_removable(conn, movement, quantity)
 
         conn.execute(
             '''

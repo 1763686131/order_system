@@ -5,6 +5,9 @@
     :saving="saving"
     :units-ready="unitsReady"
     :error="errorMessage"
+    :needs-stock-review="needsStockReview"
+    :stock-confirmed="stockConfirmed"
+    :set-stock-confirmed="setStockConfirmed"
     :number-error="numberError"
     :set-number-input="setNumberInput"
     :on-number-input="onNumberInput"
@@ -86,6 +89,7 @@
                 <option v-for="warehouse in availableWarehouses" :key="warehouse.id" :value="warehouse.id">{{ warehouse.name }}</option>
               </select>
             </label>
+            <p v-if="itemDraft.productId && itemDraft.warehouseId" class="full-width item-stock-hint">可用库存 {{ availableStock }} {{ itemDraft.unit }}</p>
             <label><span>件数</span><input v-model.number="itemDraft.packages" aria-label="件数" type="number" min="0" step="any" inputmode="decimal" @input="changePackages(itemDraft)" /></label>
             <label><span>数量</span><input v-model.number="itemDraft.quantity" aria-label="数量" type="number" min="0.0001" step="any" inputmode="decimal" required @input="changeQuantity(itemDraft)" /></label>
             <label><span>单价</span><input v-model.number="itemDraft.price" aria-label="单价" type="number" min="0" step="any" inputmode="decimal" @input="changePrice(itemDraft)" /></label>
@@ -113,6 +117,7 @@ import { Check, ChevronDown, Search, X } from '@lucide/vue'
 import request from '@/api/request'
 import { money } from '@/composables/documents/documentModels'
 import { documentNumberProblem, previewSalesOrderNumber } from '@/utils/documentNumbers'
+import { createSalesSubmitKey, getSalesStock, salesProductMatchesLocation } from '@/utils/salesStock'
 
 const props = defineProps({
   order: { type: Object, required: true },
@@ -129,6 +134,10 @@ const saving = ref(false)
 const errorMessage = ref('')
 const numberError = ref('')
 const numberInput = ref(null)
+const stockConfirmed = ref(false)
+const needsStockReview = computed(() => !props.creating && props.order.stock_state === 'needs_review' && props.order.status !== 'shipped')
+const setStockConfirmed = value => { stockConfirmed.value = value }
+let salesSubmitKey = createSalesSubmitKey()
 let numberEdited = false
 const setNumberInput = element => { numberInput.value = element }
 const onNumberInput = () => {
@@ -196,9 +205,12 @@ const availableWarehouses = computed(() => props.warehouses.filter(warehouse =>
   sameId(warehouse.storeId ?? warehouse.store_id, props.order.store_id)
 ))
 const productsForItem = item => props.products.filter(product =>
-  product.storeIds?.some(id => sameId(id, props.order.store_id)) &&
-  (!item.warehouseId || !product.warehouseId || sameId(product.warehouseId, item.warehouseId))
+  salesProductMatchesLocation(product, props.order.store_id, item.warehouseId)
 )
+const availableStock = computed(() => {
+  const product = props.products.find(product => sameId(product.id, itemDraft.value?.productId))
+  return getSalesStock(product, props.order.store_id, itemDraft.value?.warehouseId).toLocaleString('zh-CN', { maximumFractionDigits: 7 })
+})
 const filteredProducts = computed(() => {
   if (!itemDraft.value) return []
   const query = productSearchEdited.value ? productSearch.value.trim().toLocaleLowerCase() : ''
@@ -438,6 +450,8 @@ const removeItem = index => {
 }
 
 watch(() => props.editing, async editing => {
+  stockConfirmed.value = false
+  salesSubmitKey = createSalesSubmitKey()
   closeItemDialog()
   if (!editing) return
   form.value = createForm()
@@ -490,10 +504,7 @@ const saveOrder = async () => {
   saving.value = true
   try {
     // Keep creation local until this single final submission.
-    const response = await request({
-      url: props.creating ? '/orders' : `/orders/${props.order.id}`,
-      method: props.creating ? 'POST' : 'PUT',
-      data: {
+    const payload = {
         storeId: props.order.store_id,
         customerId: props.order.customer_id,
         warehouseId: props.order.warehouse_id,
@@ -507,6 +518,7 @@ const saveOrder = async () => {
         logisticsService: props.order.logistics_service || '',
         salesPerson: props.order.sales_person || '',
         ...(props.creating ? { creator: props.order.creator || '' } : {}),
+        ...(needsStockReview.value && stockConfirmed.value ? { confirmLegacyStock: true } : {}),
         orderRemark: form.value.orderRemark,
         settlementAccount: props.order.settlement_account || '',
         taxEnabled,
@@ -530,7 +542,12 @@ const saveOrder = async () => {
           totalAmount: taxEnabled ? number(item.totalAmount) : 0,
           remark: item.remark
         }))
-      }
+    }
+    if (props.creating) payload.idempotencyKey = salesSubmitKey(payload)
+    const response = await request({
+      url: props.creating ? '/orders' : `/orders/${props.order.id}`,
+      method: props.creating ? 'POST' : 'PUT',
+      data: payload
     })
     if (!response?.success || !response.data) throw new Error(response?.message || '订单保存失败，请重试。')
     emit('saved', response.data)
@@ -553,6 +570,7 @@ const saveOrder = async () => {
 </script>
 
 <style scoped>
+.item-stock-hint { margin: 0; color: #08755e; font-size: 12px; }
 .mobile-product-dialog-overlay {
   position: fixed;
   inset: 0;

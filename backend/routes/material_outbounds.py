@@ -21,6 +21,7 @@ from utils.auth import (
     require_permission,
 )
 from utils.db import get_db
+from utils.sales_stock import ensure_stock_removable
 from utils.store_visibility import store_is_visible, store_visibility_sql
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.permission_catalog import (
@@ -1366,6 +1367,7 @@ def _reverse_finished_inbound(conn, document):
         ).fetchone()
         if not balance or float(balance["quantity"] or 0) + _QUANTITY_EPSILON < quantity:
             raise ValueError("当前成品库存不足，无法反审核")
+        ensure_stock_removable(conn, movement, quantity)
         conn.execute(
             """
             UPDATE stock_balances

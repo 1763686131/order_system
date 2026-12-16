@@ -1,0 +1,301 @@
+"""Stock reservations and physical movements for structured sales orders.
+
+All mutations run inside the order's BEGIN IMMEDIATE transaction. Orders
+predating this ledger have no tracking row and are never backfilled implicitly.
+"""
+
+from collections import defaultdict
+from decimal import Decimal, InvalidOperation
+
+from utils.access_scope import can_access_scope
+from utils.document_numbers import business_now
+
+
+SHIPMENT_SOURCE = 'sales_shipment'
+REVERSAL_SOURCE = 'sales_shipment_reversal'
+EPSILON = Decimal('0.0000001')
+LEGACY_REVIEW_MESSAGE = '此销售单还未核对预占。请核对实际库存后，在销售单编辑页确认预占再发货。'
+
+
+class SalesStockError(ValueError):
+    def __init__(self, message, status=409, code=None):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+def ensure_schema(conn):
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS sales_order_stock (
+            order_id INTEGER PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+            shipment_cycle INTEGER NOT NULL DEFAULT 0,
+            shipped INTEGER NOT NULL DEFAULT 0 CHECK (shipped IN (0, 1))
+        )
+    ''')
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS sales_stock_reservations (
+            order_id INTEGER NOT NULL REFERENCES sales_order_stock(order_id) ON DELETE CASCADE,
+            product_id INTEGER NOT NULL,
+            store_id INTEGER NOT NULL,
+            warehouse_id INTEGER NOT NULL,
+            quantity REAL NOT NULL CHECK (quantity > 0),
+            PRIMARY KEY (order_id, product_id, store_id, warehouse_id)
+        )
+    ''')
+    conn.execute('''
+        CREATE INDEX IF NOT EXISTS idx_sales_reservations_location
+        ON sales_stock_reservations(product_id, store_id, warehouse_id)
+    ''')
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS sales_order_create_requests (
+            actor_id INTEGER NOT NULL,
+            request_key TEXT NOT NULL,
+            request_hash TEXT NOT NULL,
+            order_id INTEGER NOT NULL,
+            PRIMARY KEY (actor_id, request_key)
+        )
+    ''')
+
+
+def positive_id(value, label):
+    try:
+        identifier = int(str(value))
+    except (TypeError, ValueError):
+        identifier = 0
+    if not 0 < identifier < 2**63:
+        raise SalesStockError(f'请选择有效的{label}', 400)
+    return identifier
+
+
+def order_quantity(value):
+    try:
+        quantity = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        quantity = Decimal(0)
+    if not quantity.is_finite() or not EPSILON <= quantity <= 10**12:
+        raise SalesStockError('商品数量必须为有效正数', 400)
+    return float(quantity.quantize(EPSILON))
+
+
+def stock_state(conn, order_id):
+    return conn.execute(
+        'SELECT shipped, shipment_cycle FROM sales_order_stock WHERE order_id = ?', (order_id,)
+    ).fetchone()
+
+
+def stock_revision(state):
+    # A stale request from before a shipment/reversal cannot repeat that transition.
+    return state['shipment_cycle'] * 2 - state['shipped'] if state is not None else None
+
+
+def order_reservations(conn, order_id):
+    rows = conn.execute('''
+        SELECT product_id, store_id, warehouse_id, quantity
+        FROM sales_stock_reservations WHERE order_id = ?
+    ''', (order_id,))
+    return {_location(row): Decimal(str(row['quantity'])) for row in rows}
+
+
+def _location(row):
+    return row['product_id'], row['store_id'], row['warehouse_id']
+
+
+def check_location_scope(user, locations):
+    for _, store_id, warehouse_id in locations:
+        if not can_access_scope(user, 'store', store_id) or not can_access_scope(user, 'warehouse', warehouse_id):
+            raise SalesStockError('无权操作单据明细所在的门店或仓库', 403)
+
+
+def grouped_items(goods, store_id):
+    quantities = defaultdict(Decimal)
+    for item in goods:
+        location = (item['product_id'], store_id, item['warehouse_id'])
+        quantities[location] += Decimal(str(item['quantity']))
+    return dict(quantities)
+
+
+def _available(conn, location, exclude_order=0):
+    row = conn.execute('''
+        SELECT (
+            SELECT COALESCE(SUM(quantity), 0) FROM stock_balances
+            WHERE product_type = 'finished-product' AND product_id = ? AND store_id = ? AND warehouse_id = ?
+        ), (
+            SELECT COALESCE(SUM(quantity), 0) FROM sales_stock_reservations
+            WHERE product_id = ? AND store_id = ? AND warehouse_id = ? AND order_id <> ?
+        )
+    ''', (*location, *location, exclude_order)).fetchone()
+    return Decimal(str(row[0])) - Decimal(str(row[1])), Decimal(str(row[1]))
+
+
+def _location_label(conn, location):
+    product_id, _, warehouse_id = location
+    row = conn.execute('''
+        SELECT products.name, warehouses.name AS warehouse_name
+        FROM products CROSS JOIN warehouses WHERE products.id = ? AND warehouses.id = ?
+    ''', (product_id, warehouse_id)).fetchone()
+    return f'「{row["warehouse_name"]} / {row["name"]}」' if row else '该仓商品'
+
+
+def _check_posting_warehouse(conn, location):
+    _, store_id, warehouse_id = location
+    warehouse = conn.execute('SELECT store_id FROM warehouses WHERE id = ?', (warehouse_id,)).fetchone()
+    if warehouse is None or warehouse['store_id'] != store_id:
+        raise SalesStockError('库存记录的仓库归属已变动，请先核对仓库')
+
+
+def ensure_stock_removable(conn, row, quantity):
+    """Inbound or return rollback must leave enough stock for other sales."""
+    if row['product_type'] != 'finished-product':
+        return
+    location = _location(row)
+    available, reserved = _available(conn, location)
+    if reserved > 0 and (available - Decimal(str(quantity))).quantize(EPSILON) < 0:
+        raise SalesStockError(f'{_location_label(conn, location)}已有销售预占，撤销后可用库存不足')
+
+
+def _write_reservations(conn, order_id, quantities):
+    conn.execute('DELETE FROM sales_stock_reservations WHERE order_id = ?', (order_id,))
+    conn.executemany('''
+        INSERT INTO sales_stock_reservations (order_id, product_id, store_id, warehouse_id, quantity)
+        VALUES (?, ?, ?, ?, ?)
+    ''', ((order_id, *location, float(quantity)) for location, quantity in quantities.items()))
+
+
+def reserve_order(conn, order_id, quantities, user):
+    before = order_reservations(conn, order_id)
+    check_location_scope(user, before.keys() | quantities.keys())
+    for location, quantity in quantities.items():
+        product_id, store_id, warehouse_id = location
+        warehouse = conn.execute('''
+            SELECT w.store_id, w.status, s.status AS store_status
+            FROM warehouses w JOIN stores s ON s.id = w.store_id WHERE w.id = ?
+        ''', (warehouse_id,)).fetchone()
+        if (
+            warehouse is None or warehouse['store_id'] != store_id
+            or (quantity > before.get(location, 0) and
+                (warehouse['status'] != 'active' or warehouse['store_status'] != 'active'))
+        ):
+            raise SalesStockError('商品仓库必须属于单据门店，新增预占须使用启用的门店和仓库', 400)
+        if conn.execute('SELECT 1 FROM products WHERE id = ?', (product_id,)).fetchone() is None:
+            raise SalesStockError(f'商品 ID {product_id} 不存在', 400)
+        if quantity > before.get(location, 0):
+            _check_stock(conn, location, quantity, order_id)
+    conn.execute('INSERT OR IGNORE INTO sales_order_stock (order_id) VALUES (?)', (order_id,))
+    _write_reservations(conn, order_id, quantities)
+
+
+def _check_stock(conn, location, quantity, order_id):
+    available, _ = _available(conn, location, order_id)
+    if available.quantize(EPSILON) < quantity.quantize(EPSILON):
+        label = _location_label(conn, location)
+        raise SalesStockError(
+            f'{label}库存不足。该单最多可占用 {max(available, 0):g}，本单需要 {quantity:g}',
+            code='insufficient_stock',
+        )
+
+
+def shipment_movements(conn, order_id, cycle):
+    # source_item_id groups allocations by shipment cycle for this document type.
+    return conn.execute('''
+        SELECT * FROM stock_movements WHERE source_document_id = ? AND source_item_id = ?
+            AND source_type = ? AND movement_type = 'out' ORDER BY id
+    ''', (order_id, cycle, SHIPMENT_SOURCE)).fetchall()
+
+
+def shipped_quantities(movements):
+    quantities = defaultdict(Decimal)
+    for row in movements:
+        quantities[_location(row)] += Decimal(str(row['quantity']))
+    return dict(quantities)
+
+
+def match_quantities(left, right):
+    return left.keys() == right.keys() and all((qty - right[key]).quantize(EPSILON) == 0 for key, qty in left.items())
+
+
+def _stock_movement(conn, order, cycle, row, quantity, now, *, reversal=False):
+    product_id, store_id, warehouse_id = _location(row)
+    conn.execute('''
+        INSERT INTO stock_movements (
+            movement_type, receipt_type, source_type, source_document_id, source_document_no,
+            source_item_id, product_type, product_id, store_id, warehouse_id, bin_code, batch_no,
+            quantity, created_at
+        ) VALUES (?, 'finished-product', ?, ?, ?, ?, 'finished-product', ?, ?, ?, ?, ?, ?, ?)
+    ''', (
+        'in' if reversal else 'out', REVERSAL_SOURCE if reversal else SHIPMENT_SOURCE,
+        order['id'], order['order_number'], cycle, product_id, store_id, warehouse_id,
+        row['bin_code'], row['batch_no'], float(quantity), now,
+    ))
+    # Keep the old balance as a historical comparator at the same physical event.
+    conn.execute('''
+        INSERT INTO inventory (product_id, stock, min_stock, max_stock, updated_at)
+        VALUES (?, ?, 0, 0, ?)
+        ON CONFLICT(product_id) DO UPDATE SET stock = COALESCE(inventory.stock, 0) + excluded.stock,
+            updated_at = excluded.updated_at
+    ''', (product_id, float(quantity if reversal else -quantity), now))
+
+
+def ship_order(conn, order, state, user):
+    order_id = order['id']
+    if state['shipped']:
+        return
+    quantities = order_reservations(conn, order_id)
+    if not quantities:
+        raise SalesStockError('销售单缺少预占记录，请核对后重新保存单据')
+    check_location_scope(user, quantities)
+    cycle = state['shipment_cycle'] + 1
+    now = business_now().strftime('%Y-%m-%d %H:%M:%S')
+    for location, quantity in quantities.items():
+        _check_posting_warehouse(conn, location)
+        _check_stock(conn, location, quantity, order_id)
+        balances = conn.execute('''
+            SELECT * FROM stock_balances WHERE product_type = 'finished-product' AND product_id = ?
+                AND store_id = ? AND warehouse_id = ? AND quantity > 0 ORDER BY id
+        ''', location).fetchall()
+        remaining = quantity
+        for row in balances:
+            if remaining <= 0:
+                break
+            balance = Decimal(str(row['quantity']))
+            consumed = min(balance, remaining)
+            conn.execute('UPDATE stock_balances SET quantity = ?, updated_at = ? WHERE id = ?',
+                         (float(balance - consumed), now, row['id']))
+            _stock_movement(conn, order, cycle, row, consumed, now)
+            remaining -= consumed
+        if remaining > EPSILON:
+            raise SalesStockError('分仓在库明细不足，发货未过账')
+    _write_reservations(conn, order_id, {})
+    conn.execute('UPDATE sales_order_stock SET shipped = 1, shipment_cycle = ? WHERE order_id = ?',
+                 (cycle, order_id))
+
+
+def reverse_shipment(conn, order, state, user):
+    if not state['shipped']:
+        return
+    if conn.execute('''
+        SELECT 1 FROM return_orders WHERE original_order_number = ? AND store_id = ?
+            AND status IN ('audited', 'completed') LIMIT 1
+    ''', (order['order_number'], order['store_id'])).fetchone():
+        raise SalesStockError('该销售单已有审核入库的退货，请先核对退货单再撤销发货')
+    order_id = order['id']
+    cycle = state['shipment_cycle']
+    movements = shipment_movements(conn, order_id, cycle)
+    if not movements:
+        raise SalesStockError('销售单缺少出库流水，请先核对库存记录')
+    quantities = shipped_quantities(movements)
+    check_location_scope(user, quantities)
+    for location in quantities:
+        _check_posting_warehouse(conn, location)
+    now = business_now().strftime('%Y-%m-%d %H:%M:%S')
+    for row in movements:
+        product_id, store_id, warehouse_id = _location(row)
+        conn.execute('''
+            INSERT INTO stock_balances (product_type, product_id, store_id, warehouse_id,
+                bin_code, batch_no, quantity, updated_at)
+            VALUES ('finished-product', ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(product_type, product_id, warehouse_id, store_id, bin_code, batch_no)
+            DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity, updated_at = excluded.updated_at
+        ''', (product_id, store_id, warehouse_id, row['bin_code'], row['batch_no'], row['quantity'], now))
+        _stock_movement(conn, order, cycle, row, row['quantity'], now, reversal=True)
+    _write_reservations(conn, order_id, quantities)
+    conn.execute('UPDATE sales_order_stock SET shipped = 0 WHERE order_id = ?', (order_id,))

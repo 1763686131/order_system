@@ -987,6 +987,10 @@
               <template v-else>{{ order.remark }}</template>
             </div>
 
+            <label v-if="isMobileOrderEditing(order.id) && editor.needsStockReview" class="mobile-stock-review">
+              <input type="checkbox" :checked="editor.stockConfirmed" :disabled="editor.saving" @change="editor.setStockConfirmed($event.target.checked)" />
+              <span>旧单待核对。确认商品、仓库和数量后勾选，保存时建立预占。</span>
+            </label>
             <p v-if="isMobileOrderEditing(order.id) && editor.error" class="mobile-order-save-error" role="alert">{{ editor.error }}</p>
             <footer v-if="isMobileOrderEditing(order.id)" class="mobile-order-actions">
               <button class="mobile-order-action cancel-button" type="button" :disabled="editor.saving" @click="editor.cancel()">取消</button>
@@ -2841,8 +2845,10 @@ const isSalesOrder = (order) => {
 
 const isOrderAudited = (order) => Number(order?.audit_state) === 1
 const isSalesOrderLocked = (order) => isSalesOrder(order) && isOrderAudited(order)
+const hasShippedSalesStock = order => order.stock_state === 'shipped'
+  || (order.stock_state === 'needs_review' && order.status === 'shipped')
 const canDeleteOrder = (order) =>
-  canDeleteSalesOrders.value && !isSalesOrderLocked(order)
+  canDeleteSalesOrders.value && !isSalesOrderLocked(order) && !hasShippedSalesStock(order)
 
 // 根据 product_id 查找商品名称
 const getProductNameById = (productId) => {
@@ -3190,6 +3196,11 @@ const stopMobileOrderEditing = (id) => {
 }
 
 const handleMobileOrderSaved = (updatedOrder, sourceId) => {
+  const accountId = userStore.id
+  request.get('/products/inventory').then(data => {
+    if (accountId === userStore.id && Array.isArray(data)) products.value = data
+  }).catch(() => {})
+
   if (isMobileOrderDraft(sourceId)) {
     orders.value = [updatedOrder, ...orders.value.filter(order => order.id !== updatedOrder.id)]
     orderStore.applyOrderEvent({ action: 'created', order: updatedOrder })
@@ -4102,7 +4113,7 @@ const handleUncompleteOrder = async (order) => {
     await request({
       url: `/orders/${order.id}`,
       method: 'PUT',
-      data: { status: 'pending' }
+      data: { status: 'pending', stockRevision: order.stock_revision }
     })
     closeDetailModal()
     await fetchOrdersData()
@@ -4139,7 +4150,7 @@ const handleForceComplete = async (order) => {
     await request({
       url: `/orders/${order.id}`,
       method: 'PUT',
-      data: { status: 'completed' }
+      data: { status: 'completed', stockRevision: order.stock_revision }
     })
 
     closeDetailModal()
@@ -4168,15 +4179,12 @@ const handleDelete = async (order) => {
     showNotice('已过账单据不可删除，请先反审核', 'error')
     return
   }
-
-  // 判断是否为新订单
-  const isNew = isNewOrder(order)
-
-  // 显示提示信息
-  let confirmMsg = `确定要删除订单 ${order.id} 吗？`
-  if (isNew) {
-    confirmMsg = `确定要删除订单 ${order.order_number || order.id} 吗？\n\n此订单包含 ${order.order_goods.length} 种商品，删除后将恢复库存。`
+  if (hasShippedSalesStock(order)) {
+    showNotice(order.stock_state === 'shipped' ? '销售单已出库，请先撤销发货' : '历史销售单需要先核对出库记录', 'error')
+    return
   }
+  const releaseNote = order.stock_state === 'reserved' ? '\n\n删除后会释放本单已预占的库存。' : ''
+  const confirmMsg = `确定要删除订单 ${order.order_number || order.id} 吗？${releaseNote}`
 
   const confirmed = await requestConfirmation({
     title: '确认删除订单',
@@ -4191,7 +4199,7 @@ const handleDelete = async (order) => {
       url: `/orders/${order.id}`,
       method: 'DELETE'
     })
-    showNotice('删除成功' + (isNew ? '，库存已恢复' : ''))
+    showNotice('删除成功' + (order.stock_state === 'reserved' ? '，预占库存已释放' : ''))
     closeDetailModal()
     selectedOrders.value = selectedOrders.value.filter(id => id !== order.id)
     await fetchOrdersData()
@@ -4223,15 +4231,19 @@ const handleBatchDelete = async () => {
     )
     return
   }
+  if (selectedRecords.some(hasShippedSalesStock)) {
+    showNotice('选中的单据有已发货销售单，请先确认出库状态，或取消选择这些单据。', 'error')
+    return
+  }
 
   const shipmentCount = selectedRecords.filter(order => order.shipmentId).length
   const salesCount = selectedRecords.length - shipmentCount
-  const restoreStockCount = selectedRecords.filter(isNewOrder).length
+  const reservedOrderCount = selectedRecords.filter(order => order.stock_state === 'reserved').length
   const confirmMessage = [
     `确定要删除选中的 ${selectedRecords.length} 个订单吗？`,
     shipmentCount > 0 && `${shipmentCount} 个独立物流单及其回单将一并删除。`,
     mode === 'logistics' && salesCount > 0 && `${salesCount} 个销售来源订单也会从销售列表移除。`,
-    restoreStockCount > 0 && `其中 ${restoreStockCount} 个含商品明细的销售单将恢复库存。`
+    reservedOrderCount > 0 && `其中 ${reservedOrderCount} 个销售单将释放已预占的库存。`
   ].filter(Boolean).join('\n')
 
   batchDeleting.value = true
@@ -4267,7 +4279,7 @@ const handleBatchDelete = async () => {
       const message = failed[0].reason?.response?.data?.message || '请重试'
       showNotice(`已删除 ${deletedRecords.length} 项，${failed.length} 项删除失败。 ${message}`, 'error')
     } else {
-      showNotice(`已删除 ${deletedRecords.length} 项` + (restoreStockCount > 0 ? '，库存已恢复' : ''))
+      showNotice(`已删除 ${deletedRecords.length} 项` + (reservedOrderCount > 0 ? '，预占库存已释放' : ''))
     }
 
     if (deletedRecords.length) await fetchOrdersData()
@@ -6305,6 +6317,16 @@ textarea.mobile-order-inline-input {
   appearance: none;
 }
 
+.mobile-stock-review {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  color: #92400e;
+  background: #fff7ed;
+  border-radius: 6px;
+}
+.mobile-stock-review input { flex: none; accent-color: #08755e; }
 .mobile-order-save-error {
   margin: 10px 12px 0;
   color: #b4232f;

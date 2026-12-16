@@ -33,7 +33,7 @@ export function useBusinessDocument(props) {
     loadFailed: state.loadFailed,
     taxEnabled: sale ? state.showTaxColumns : computed({ get: () => form.value.taxEnabled, set: value => { form.value.taxEnabled = value } }),
     activeProductRow: sale ? state.activeProductRow : state.activeProductItem,
-    getProductStock: sale ? product => Number(product.stock || 0) : state.getProductStock,
+    getProductStock: state.getProductStock,
     setCustomerInputRef: sale ? state.setCustomerInputRef : element => { state.customerInputRef.value = element },
     setCustomerDropdownRef: element => { state.customerDropdownRef.value = element },
     setProductDropdownRef: element => { if (state.productDropdownRef) state.productDropdownRef.value = element },

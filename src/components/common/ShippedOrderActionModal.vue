@@ -639,6 +639,7 @@ const emit = defineEmits(['refresh', 'receipt-changed', 'shipment-saved'])
 
 const visible = ref(false)
 const targetOrderId = ref(null)
+const targetStockRevision = ref(null)
 const targetShipmentId = ref(null)
 const shipmentFormElement = ref(null)
 const logisticsFormElement = ref(null)
@@ -1040,6 +1041,7 @@ const open = (orderId, mode, selectedOrder) => {
   const order = mode === 'create' ? null : (
     selectedOrder ?? allOrdersLocal.find(o => String(o.id) === String(orderId))
   )
+  targetStockRevision.value = order?.stock_revision ?? null
   targetShipmentId.value = order?.shipmentId ?? null
   if (isStandaloneLogistics.value && isLogisticsEntryMode.value) {
     shipmentStores.value = selectedOrder?.stores || []
@@ -1141,13 +1143,13 @@ const submitRevokeShipOrder = async () => {
     await request({
       url: `/orders/${id}`,
       method: 'PUT',
-      data: { status: 'completed' }
+      data: { status: 'completed', stockRevision: targetStockRevision.value }
     })
     showMessage('已撤销出库，订单已恢复为已完成状态', 'success')
     closeShippedActionModal()
     emit('refresh')
   } catch (e) {
-    showMessage('网络通讯失败，无法完成撤销出库指令', 'error')
+    showMessage(e?.response?.data?.message || '撤销出库失败，请重试', 'error')
   }
 }
 
@@ -1186,6 +1188,7 @@ const submitAuditShipOrder = async () => {
   try {
     const logisticsPayload = {
       status: 'shipped',
+      stockRevision: targetStockRevision.value,
       audit_state: isAccountOrder ? 0 : 1,
       shipping_method: Number(shippingMethod.value),
       shipping_custom: shippingMethod.value === '4' ? shippingCustom.value.trim() : '',
@@ -1257,7 +1260,7 @@ const submitEditShipOrder = async () => {
       response = await request.put(documentEndpoint.value, {
         ...payload,
         logistics_no: finalLogisticsNo,
-        ...(recording ? { status: 'shipped' } : {})
+        ...(recording ? { status: 'shipped', stockRevision: targetStockRevision.value } : {})
       })
     }
   } catch (error) {

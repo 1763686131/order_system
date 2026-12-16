@@ -117,6 +117,8 @@
             <col data-column-key="warehouse" data-min-width="48" style="width: calc(var(--inventory-column-unit) * 90)" />
             <col data-column-key="category" data-min-width="48" style="width: calc(var(--inventory-column-unit) * 90)" />
             <col data-column-key="stock" data-min-width="52" style="width: calc(var(--inventory-column-unit) * 90)" />
+            <col v-if="!isRawMaterial" data-column-key="reserved" data-min-width="64" style="width: calc(var(--inventory-column-unit) * 88)" />
+            <col v-if="!isRawMaterial" data-column-key="available" data-min-width="64" style="width: calc(var(--inventory-column-unit) * 88)" />
             <col v-if="isRawMaterial" data-column-key="inventory-amount" data-min-width="64" style="width: calc(var(--inventory-column-unit) * 110)" />
             <col data-column-key="unit" data-min-width="32" style="width: calc(var(--inventory-column-unit) * 52)" />
             <col v-if="!isRawMaterial" data-column-key="attributes" data-min-width="64" style="width: calc(var(--inventory-column-unit) * 110)" />
@@ -143,8 +145,12 @@
               <th class="col-spec" data-column-key="specification">规格型号</th>
               <th class="col-warehouse" data-column-key="warehouse">仓库</th>
               <th class="col-category" data-column-key="category">分类</th>
-              <th class="col-stock sortable" data-column-key="stock" data-column-label="当前库存" :aria-sort="getAriaSort('stock')" @click="handleSort('stock')">
-                当前库存<span class="sort-icon" aria-hidden="true">{{ getSortIcon('stock') }}</span>
+              <th class="col-stock sortable" data-column-key="stock" :data-column-label="isRawMaterial ? '当前库存' : '在库数量'" :aria-sort="getAriaSort('stock')" @click="handleSort('stock')">
+                {{ isRawMaterial ? '当前库存' : '在库数量' }}<span class="sort-icon" aria-hidden="true">{{ getSortIcon('stock') }}</span>
+              </th>
+              <th v-if="!isRawMaterial" class="col-stock" data-column-key="reserved">预占数量</th>
+              <th v-if="!isRawMaterial" class="col-stock sortable" data-column-key="available" :aria-sort="getAriaSort('availableQuantity')" @click="handleSort('availableQuantity')">
+                可用数量<span class="sort-icon" aria-hidden="true">{{ getSortIcon('availableQuantity') }}</span>
               </th>
               <th v-if="isRawMaterial" class="col-amount sortable" data-column-key="inventory-amount" data-column-label="库存金额" :aria-sort="getAriaSort('inventoryAmount')" @click="handleSort('inventoryAmount')">
                 库存金额<span class="sort-icon" aria-hidden="true">{{ getSortIcon('inventoryAmount') }}</span>
@@ -184,8 +190,10 @@
               <td class="col-warehouse">{{ item.warehouseName || '-' }}</td>
               <td class="col-category"><span class="category-pill" :title="item.categoryName">{{ item.categoryName || '-' }}</span></td>
               <td class="col-stock">
-                <span :class="['stock-value', getStockClass(item)]">{{ formatNumber(item.stock) }}</span>
+                <span :class="['stock-value', isRawMaterial && getStockClass(item)]">{{ formatNumber(item.stock) }}</span>
               </td>
+              <td v-if="!isRawMaterial" class="col-stock">{{ formatNumber(item.reservedQuantity) }}</td>
+              <td v-if="!isRawMaterial" class="col-stock"><span :class="['stock-value', getStockClass(item)]">{{ formatNumber(item.availableQuantity) }}</span></td>
               <td v-if="isRawMaterial" class="col-amount">¥{{ formatPrice(item.inventoryAmount) }}</td>
               <td class="col-unit">{{ item.unit || '-' }}</td>
               <td v-if="!isRawMaterial" class="col-attributes">
@@ -211,7 +219,7 @@
               <td class="col-notes" :title="item.notes">{{ item.notes || '-' }}</td>
               <td class="table-action-column" @click.stop @keydown.stop>
                 <div class="table-row-actions">
-                  <button v-if="isRawMaterial" class="table-action-button" type="button" title="库存流水" :aria-label="`查看${item.productName}库存流水`" @click="openMovementDetail(item)">
+                  <button class="table-action-button" type="button" title="库存流水" :aria-label="`查看${item.productName}库存流水`" @click="openMovementDetail(item)">
                     <List :size="15" aria-hidden="true" />
                   </button>
                   <template v-if="canManageProducts">
@@ -292,7 +300,6 @@
       @cancel="deleteError = ''"
     />
     <InventoryMovementModal
-      v-if="isRawMaterial"
       :item="movementDetailItem"
       :records="movementRecords"
       :loading="movementDetailLoading"
@@ -312,6 +319,7 @@ import CustomModal from '@/components/CustomModal.vue'
 import ProductFormModal from '@/components/admin/ProductFormModal.vue'
 import InventoryMovementModal from '@/components/admin/InventoryMovementModal.vue'
 import { useUserStore } from '@/stores/user'
+import { useRoute } from 'vue-router'
 import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
 import { openTableColumnSettings } from '@/directives/tableLayout'
 
@@ -328,6 +336,7 @@ const entityLabel = computed(() => isRawMaterial.value ? '原材料' : '商品')
 const pageTitle = computed(() => isRawMaterial.value ? '原材料库存' : '成品库存')
 const apiPrefix = computed(() => isRawMaterial.value ? '/raw-material-products' : '/products')
 const userStore = useUserStore()
+const route = useRoute()
 const canManageProducts = computed(() => userStore.hasPerm(
   isRawMaterial.value
     ? ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.MATERIALS
@@ -350,11 +359,16 @@ const inventoryTable = ref(null)
 const products = ref([])
 const stockBalances = ref([])
 const allStores = ref([])
-const activeStores = computed(() => filterActiveStores(allStores.value))
+const activeStores = computed(() => filterActiveStores(allStores.value).filter(store =>
+  isRawMaterial.value || userStore.isSuperAdmin || userStore.allStores || userStore.storeIds?.some(id => sameId(id, store.id))
+))
 const activeStoreIds = computed(() => new Set(activeStores.value.map(store => String(store.id))))
 const isStoreVisible = id => id == null || activeStoreIds.value.has(String(id))
 const allWarehouses = ref([])
-const visibleWarehouses = computed(() => allWarehouses.value.filter(warehouse => isStoreVisible(warehouse.storeId)))
+const visibleWarehouses = computed(() => allWarehouses.value.filter(warehouse =>
+  isStoreVisible(warehouse.storeId) && (isRawMaterial.value || userStore.isSuperAdmin || userStore.allWarehouses
+    || userStore.warehouseIds?.some(id => sameId(id, warehouse.id)))
+))
 const allUnits = ref([])
 const selectedIds = ref([])
 const currentPage = ref(1)
@@ -393,7 +407,7 @@ const productStatusOptions = [
   { value: 'disabled', label: '停用' }
 ]
 const pageSizes = computed(() => isRawMaterial.value ? [8, 15, 30] : [30, 50, 100])
-const columnCount = computed(() => isRawMaterial.value ? 16 : 17)
+const columnCount = computed(() => isRawMaterial.value ? 16 : 19)
 const visibleColumnCount = ref(columnCount.value)
 const hasActiveFilters = computed(() => selectedStoreId.value !== null || Object.entries(createFilters())
   .some(([key, initial]) => filters.value[key] !== initial))
@@ -430,9 +444,8 @@ const loadInventory = async () => {
   loadError.value = ''
   try {
     const [productResponse, balanceResponse, stores, warehouses, units] = await Promise.all([
-      request({ url: raw ? '/raw-material-products' : '/products/inventory', method: 'GET' }),
-      // 判断哪些商品仅有停用门店的余额，以及成品旧库存是否需要按门店拆分。
-      request({ url: '/stock-balances', method: 'GET', params: { type: mode, activeStoresOnly: 0 } }),
+      request({ url: raw ? '/raw-material-products' : '/products/inventory', method: 'GET', params: { activeStoresOnly: 1 } }),
+      raw ? request({ url: '/stock-balances', method: 'GET', params: { type: mode, activeStoresOnly: 0 } }) : null,
       request({ url: '/stores', method: 'GET' }),
       request({ url: '/warehouses', method: 'GET' }),
       request({ url: '/products/units/measurements', method: 'GET' })
@@ -440,7 +453,9 @@ const loadInventory = async () => {
     // 切换模式或刷新后，较早的请求不能覆盖当前列表。
     if (disposed || version !== loadVersion || mode !== props.mode) return
     products.value = Array.isArray(productResponse) ? productResponse : []
-    stockBalances.value = Array.isArray(balanceResponse) ? balanceResponse : []
+    stockBalances.value = raw
+      ? (Array.isArray(balanceResponse) ? balanceResponse : [])
+      : products.value.flatMap(product => product.stockByWarehouse || [])
     allStores.value = Array.isArray(stores) ? stores : []
     if (selectedStoreId.value !== null && !findById(activeStores.value, selectedStoreId.value)) {
       selectedStoreId.value = null
@@ -486,7 +501,7 @@ const inventory = computed(() => products.value.flatMap(product => {
   const storeIds = [...assignedStoreIds].filter(isStoreVisible)
   const visibleBalances = productBalances.filter(balance => isStoreVisible(balance.storeId)
     && (balance.storeId !== null || assignedStoreIds.size === storeIds.length))
-  if ((assignedStoreIds.size || productBalances.length) && !storeIds.length && !visibleBalances.length) return []
+  if (isRawMaterial.value && (assignedStoreIds.size || productBalances.length) && !storeIds.length && !visibleBalances.length) return []
   const balances = visibleBalances.filter(balance => (
     (selectedStoreId.value === null || sameId(balance.storeId, selectedStoreId.value))
     && (filters.value.warehouseId === null || sameId(balance.warehouseId, filters.value.warehouseId))
@@ -495,9 +510,7 @@ const inventory = computed(() => products.value.flatMap(product => {
   const warehouseNames = [...new Set(balances.map(balance => (
     findById(visibleWarehouses.value, balance.warehouseId)?.name
   )).filter(Boolean))]
-  const scopedStock = isRawMaterial.value || balances.length !== productBalances.length
-    || [...assignedStoreIds].some(id => !isStoreVisible(id)
-      || (selectedStoreId.value !== null && !sameId(id, selectedStoreId.value)))
+  const sumBalance = key => Number(balances.reduce((sum, balance) => sum + toFiniteNumber(balance[key]), 0).toFixed(7))
   const stockLimits = isRawMaterial.value ? rawMaterialStockLimits[product.code] : null
   const item = {
     ...product,
@@ -513,9 +526,10 @@ const inventory = computed(() => products.value.flatMap(product => {
     unit: findById(allUnits.value, product.unitId)?.name || (isRawMaterial.value ? '未设置' : '件'),
     minStock: toFiniteNumber(product.minStock ?? stockLimits?.[0]),
     maxStock: toFiniteNumber(product.maxStock ?? stockLimits?.[1]),
-    stock: scopedStock
-      ? balances.reduce((sum, balance) => sum + toFiniteNumber(balance.quantity), 0)
-      : toFiniteNumber(product.stock),
+    enabled: Boolean(product.enabled ?? true),
+    stock: sumBalance('quantity'),
+    reservedQuantity: sumBalance('reservedQuantity'),
+    availableQuantity: isRawMaterial.value ? sumBalance('quantity') : sumBalance('availableQuantity'),
     visibleBalanceCount: balances.length
   }
   if (!isRawMaterial.value) return item
@@ -550,8 +564,8 @@ const allCategories = computed(() => {
 })
 
 const getStockStatus = item => {
-  if (item.stock <= 0) return 'out'
-  if (item.stock < item.minStock) return 'low'
+  if (item.availableQuantity <= 0) return 'out'
+  if (item.availableQuantity < item.minStock) return 'low'
   return 'normal'
 }
 
@@ -569,7 +583,7 @@ const inventoryForFilters = computed(() => {
     const matchesEnabled = filters.value.productStatus === 'all'
       || (filters.value.productStatus === 'disabled' ? item.enabled === false : item.enabled !== false)
     return matchesKeyword && matchesCode && matchesCategory && matchesLocation && matchesEnabled
-      && (!filters.value.lowStockOnly || item.stock < item.minStock)
+      && (!filters.value.lowStockOnly || item.availableQuantity < item.minStock)
   })
 })
 
@@ -599,7 +613,7 @@ const isSelected = item => selectedIds.value.includes(String(item.id))
 const selectedCount = computed(() => selectedIds.value.length)
 const allPageSelected = computed(() => paginatedInventory.value.length > 0 && paginatedInventory.value.every(isSelected))
 const somePageSelected = computed(() => !allPageSelected.value && paginatedInventory.value.some(isSelected))
-const formatNumber = value => toFiniteNumber(value).toLocaleString('zh-CN', { maximumFractionDigits: 3 })
+const formatNumber = value => toFiniteNumber(value).toLocaleString('zh-CN', { maximumFractionDigits: isRawMaterial.value ? 3 : 7 })
 const formatPrice = value => toFiniteNumber(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const summaryStats = computed(() => {
   const items = inventoryForFilters.value
@@ -620,7 +634,7 @@ const summaryStats = computed(() => {
   return [
     { label: '商品总数', value: items.length, icon: Package, tone: 'brand', status: 'all' },
     { label: '库存正常', value: counts.normal, icon: CircleCheck, tone: 'green', status: 'normal' },
-    { label: '库存预警', value: counts.low, icon: TriangleAlert, tone: 'amber', status: 'low' },
+    { label: '库存预警', value: counts.low + counts.out, icon: TriangleAlert, tone: 'amber', status: 'alert' },
     { label: '缺货', value: counts.out, icon: CircleAlert, tone: 'red', status: 'out' }
   ]
 })
@@ -728,11 +742,13 @@ const jumpToPage = () => {
 
 const handleExport = () => {
   if (loading.value || loadError.value) return
-  const header = ['编号', `${entityLabel.value}名称`, '分类', '规格', '门店', '仓库', '当前库存', '单位',
+  const header = ['编号', `${entityLabel.value}名称`, '分类', '规格', '门店', '仓库',
+    ...(isRawMaterial.value ? ['当前库存'] : ['在库数量', '预占数量', '可用数量']), '单位',
     ...(isRawMaterial.value ? ['库存金额'] : ['商品属性', '零售价格']),
     '最低库存', '最高库存', '库存状态', `${entityLabel.value}状态`, '备注']
   const rows = filteredInventory.value.map(item => [
-    item.productCode, item.productName, item.categoryName, item.specification, item.storeName, item.warehouseName, item.stock, item.unit,
+    item.productCode, item.productName, item.categoryName, item.specification, item.storeName, item.warehouseName, item.stock,
+    ...(isRawMaterial.value ? [] : [item.reservedQuantity, item.availableQuantity]), item.unit,
     ...(isRawMaterial.value ? [item.inventoryAmount] : [
       (item.attributeCombinations || []).map(combo => combo.name).join('、'),
       item.enableAttributes && item.attributeCombinations?.length
@@ -758,14 +774,14 @@ const closeMovementDetail = () => {
   movementDetailLoading.value = false
 }
 const openMovementDetail = async item => {
-  if (!isRawMaterial.value || loading.value) return
+  if (loading.value) return
   const version = ++movementVersion
   movementDetailItem.value = item
   movementRecords.value = []
   movementDetailError.value = ''
   movementDetailLoading.value = true
   try {
-    const params = { type: 'raw-material', productId: item.id, limit: 200 }
+    const params = { type: props.mode, productId: item.id, limit: 200 }
     if (selectedStoreId.value !== null) params.storeId = selectedStoreId.value
     if (filters.value.warehouseId !== null) params.warehouseId = filters.value.warehouseId
     const response = await request({ url: '/stock-movements', method: 'GET', params })
@@ -782,6 +798,14 @@ const handleRowSpace = (event, item) => {
   openMovementDetail(item)
 }
 
+const applyDashboardFilter = () => {
+  if (!isRawMaterial.value && route.query.stockStatus === 'alert') {
+    filters.value.status = 'alert'
+    filters.value.productStatus = 'enabled'
+  }
+}
+watch(() => route.query.stockStatus, applyDashboardFilter)
+
 watch([filters, selectedStoreId, pageSize], () => {
   currentPage.value = 1
   jumpPage.value = 1
@@ -791,6 +815,7 @@ watch([inventoryTable, () => props.mode], updateVisibleColumns, { flush: 'post' 
 watch(() => props.mode, () => {
   modeVersion++
   resetFilters()
+  applyDashboardFilter()
   selectedIds.value = []
   products.value = []
   stockBalances.value = []
@@ -1059,9 +1084,9 @@ button:focus-visible, select:focus-visible, .jump-input:focus-visible, .inventor
   scrollbar-color: var(--inv-border-strong) var(--inv-soft);
 }
 .inventory-table {
-  --inventory-table-min-width: 1400px;
-  --inventory-actions-width: 112px;
-  --inventory-column-weight: 1386;
+  --inventory-table-min-width: 1580px;
+  --inventory-actions-width: 144px;
+  --inventory-column-weight: 1562;
   /* Flexible columns share the width after the two fixed columns. */
   --inventory-column-unit: calc((max(var(--inventory-table-min-width), 100cqw) - 40px - var(--inventory-actions-width)) / var(--inventory-column-weight));
 

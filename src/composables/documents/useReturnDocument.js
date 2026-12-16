@@ -300,6 +300,13 @@ export function useReturnDocument(props) {
   }
   
   const getProductStock = (product, item = {}) => {
+    if (Array.isArray(product?.stockByWarehouse)) {
+      const warehouseId = item.warehouseId || form.value.warehouseId
+      return product.stockByWarehouse.filter(balance =>
+        (!form.value.storeId || idEquals(balance.storeId, form.value.storeId)) &&
+        (!warehouseId || idEquals(balance.warehouseId, warehouseId))
+      ).reduce((sum, balance) => sum + (Number(balance.quantity) || 0), 0)
+    }
     if (product?.stock !== undefined && product?.stock !== null) {
       return Number(product.stock || 0)
     }
