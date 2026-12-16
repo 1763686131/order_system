@@ -10,16 +10,13 @@
           </div>
         </div>
         <div v-if="savedPersonnel" class="sc-grid personnel-fields">
-          <label v-for="field in personnelFields" :key="field.key">
-            <span class="sc-field-label">{{ field.label }}</span>
-            <select v-model="personnel[field.key]" class="sc-field" aria-describedby="settings-personnel-hint" :disabled="saving">
-              <option :value="null">全部员工（不绑定）</option>
-              <option v-if="personnel[field.key] !== null && !departments.some(department => department.id === personnel[field.key])" :value="personnel[field.key]" disabled>
-                原部门已停用或删除
-              </option>
-              <option v-for="department in departments" :key="department.id" :value="department.id">{{ department.name }}</option>
-            </select>
-          </label>
+          <div v-for="field in personnelFields" :key="field.key" class="personnel-field">
+            <label :id="`${field.id}-label`" :for="field.id" class="sc-field-label">{{ field.label }}</label>
+            <DepartmentSelect
+              :id="field.id" v-model="personnel[field.key]"
+              :label="field.label" :departments="departments" described-by="settings-personnel-hint" :disabled="saving"
+            />
+          </div>
         </div>
         <p v-else-if="loadingPersonnel" class="sc-hint personnel-fields">正在读取部门绑定…</p>
       </div>
@@ -86,6 +83,7 @@ import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
 import { ADMIN_ROUTE_BRANCH_PERMISSIONS as ACCESS } from '@/utils/adminAccess'
 import SettingsPanel from './SettingsPanel.vue'
+import DepartmentSelect from './DepartmentSelect.vue'
 
 const props = defineProps({ section: { type: Object, required: true } })
 const emit = defineEmits(['update-badge'])
@@ -99,8 +97,8 @@ const optionsCount = computed(() => Number(canManagePersonnel.value) + Number(ca
 const enabled = ref(false)
 const saved = ref(null)
 const personnelFields = [
-  { key: 'salesDepartmentId', label: '销售订单业务员' },
-  { key: 'purchaseDepartmentId', label: '采购订单采购人' }
+  { key: 'salesDepartmentId', id: 'settings-personnel-sales', label: '销售订单业务员' },
+  { key: 'purchaseDepartmentId', id: 'settings-personnel-purchase', label: '采购订单采购人' }
 ]
 const personnel = ref({})
 const savedPersonnel = ref(null)
@@ -206,4 +204,6 @@ watch(optionsCount, value => emit('update-badge', props.section.id, value ? valu
 
 <style scoped>
 .personnel-fields { padding: 0 18px 16px; }
+.personnel-field { min-width: 0; }
+@container (max-width: 490px) { .personnel-fields { padding: 0 12px 12px; } }
 </style>

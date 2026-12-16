@@ -51,7 +51,8 @@ let failSecurityRead = true
 let finishSecuritySave
 const securitySavedMessage = '安全设置已保存，日志保留策略已更新'
 let personnel = { salesDepartmentId: null, purchaseDepartmentId: null }
-const departments = [{ id: 1, name: '销售部' }, { id: 2, name: '财务部' }]
+const departments = [{ id: 3, name: '总经办' }, { id: 2, name: '财务部' }, { id: 1, name: '销售部' },
+  ...['仓储部', '人事行政', '生产部', '运营部', '质量部', '工程部'].map((name, index) => ({ id: index + 4, name }))]
 const personnelSavedMessage = '单据人员部门绑定已保存'
 let numberRules = [
   { type: 'sales_order', label: '销售订单', prefix: 'ZG', dateParts: ['year', 'month', 'day'], digits: 3, mode: 'daily' },
@@ -320,22 +321,59 @@ try {
   await section('business')
   assert(select('.sc-panel a[href="/admin/stores"]'), 'Store configuration must link to the existing store manager')
   await waitFor(() => select('#settings-invoice-rule'), 'invoice rule')
-  const departmentSelects = () => all('.personnel-fields select')
+  const departmentSelects = () => all('.personnel-fields [role="combobox"]')
   await waitFor(() => departmentSelects().length === 2, 'separate personnel bindings')
-  assert(departmentSelects().every(field => field.selectedOptions[0].textContent.includes('全部员工')), 'Both roles default to all employees')
-  const changeDepartment = (field, index) => {
-    field.selectedIndex = index
-    field.dispatchEvent(new Event('change', { bubbles: true }))
-  }
-  changeDepartment(departmentSelects()[0], 2)
-  changeDepartment(departmentSelects()[1], 1)
+  const [salesDepartment, purchaseDepartment] = departmentSelects()
+  assert(departmentSelects().every(field => field.textContent.includes('全部员工')), 'Both roles default to all employees')
+  const departmentMenu = field => document.getElementById(field.getAttribute('aria-controls'))
+  const departmentOption = (field, name) => all('[role="option"]', departmentMenu(field)).find(el => el.textContent.includes(name))
+  const press = (el, key) => el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  click(salesDepartment, 'open sales department menu')
   await nextTick()
+  const unbound = departmentOption(salesDepartment, '全部员工（不绑定）')
+  assert(unbound === select('[role="option"]', departmentMenu(salesDepartment)) && unbound.textContent.includes('默认') && unbound.getAttribute('aria-selected') === 'true', 'The default option is pinned at the top and announced as selected')
+  const departmentRows = select('.department-picker-options', departmentMenu(salesDepartment))
+  assert(departmentRows.scrollHeight > departmentRows.clientHeight, 'Long department lists must scroll within the menu')
+  press(salesDepartment, 'End')
+  await nextTick()
+  assert(departmentRows.scrollTop > 0 && salesDepartment.getAttribute('aria-activedescendant') === departmentOption(salesDepartment, '工程部').id, 'Keyboard navigation scrolls the active department into view')
+  click(departmentOption(salesDepartment, '财务部'), 'choose finance department')
+  await nextTick()
+  assert(!departmentMenu(salesDepartment) && salesDepartment.textContent.includes('财务部') && purchaseDepartment.textContent.includes('全部员工'), 'Mouse selection closes the menu and changes only sales')
+  click(salesDepartment, 'reopen sales department menu')
+  await nextTick()
+  const financeOption = departmentOption(salesDepartment, '财务部')
+  assert(financeOption.classList.contains('is-selected') && financeOption.getAttribute('aria-selected') === 'true' && select('.department-picker-check', financeOption), 'Selected department displays the highlighted row and checkmark')
+  select('#settings-title-business').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+  await nextTick()
+  assert(!departmentMenu(salesDepartment), 'Pointer down outside closes the dropdown')
+  press(purchaseDepartment, 'ArrowDown')
+  await nextTick()
+  press(purchaseDepartment, '销')
+  await nextTick()
+  assert(purchaseDepartment.getAttribute('aria-activedescendant') === departmentOption(purchaseDepartment, '销售部').id, 'Typing jumps to a matching department')
+  press(purchaseDepartment, 'Enter')
+  await nextTick()
+  assert(!departmentMenu(purchaseDepartment) && purchaseDepartment.textContent.includes('销售部'), 'Keyboard selection closes the purchase menu')
+  assert(count('PUT', '/settings/document-personnel') === 0, 'Selecting a department must not save before confirmation')
   click(button('保存业务规则'), 'save department bindings')
   await waitFor(() => select('.sc-footer-status').textContent.includes(personnelSavedMessage), 'server confirmation')
   assert(personnel.salesDepartmentId === 2 && personnel.purchaseDepartmentId === 1, 'Each role saves its own department ID')
   assert(count('PUT', '/supplier-finance/rules') === 0, 'Saving departments must not resubmit the invoice rule')
-  changeDepartment(departmentSelects()[0], 0)
+  layout.style.width = '378px'
+  click(purchaseDepartment, 'open the department dropdown on a narrow layout')
   await nextTick()
+  const mobileMenu = departmentMenu(purchaseDepartment).getBoundingClientRect()
+  const mobileTrigger = purchaseDepartment.closest('.department-picker').getBoundingClientRect()
+  const scroller = purchaseDepartment.closest('.main-content').getBoundingClientRect()
+  assert(Math.abs(mobileMenu.width - mobileTrigger.width) < 1 && mobileMenu.top >= scroller.top && mobileMenu.bottom <= scroller.bottom, 'Narrow dropdown aligns with the field and stays inside the scrolling viewport')
+  press(purchaseDepartment, 'Escape')
+  await nextTick()
+  assert(!departmentMenu(purchaseDepartment) && document.activeElement === purchaseDepartment, 'Escape closes the dropdown and restores focus')
+  layout.style.width = ''
+  click(select('[aria-label="清除销售订单业务员部门绑定"]'), 'clear the sales binding')
+  await nextTick()
+  assert(salesDepartment.textContent.includes('全部员工') && !select('[aria-label="清除销售订单业务员部门绑定"]') && personnel.salesDepartmentId === 2, 'Clear restores the default as a draft without making a request')
   click(button('保存业务规则'), 'clear sales department')
   await waitFor(() => button('保存业务规则').disabled && personnel.salesDepartmentId === null, 'clear persisted binding')
   const lastPersonnelWrite = calls.filter(call => call.method === 'PUT' && call.url === '/settings/document-personnel').at(-1)
@@ -346,7 +384,7 @@ try {
   await waitFor(() => invoice, 'stored invoice rule')
   click(select('.sc-panel a[href*="settings=touch"]'), 'open touch configuration')
   await waitFor(() => select('#outboundSettingsTitle'), 'existing material-outbound dialog')
-  checks.push('AI deep link and masked key', 'notification/message/copy shortcuts', 'read-only security policy', 'personnel bindings and confirmation', 'invoice save', 'touch settings shortcut')
+  checks.push('AI deep link and masked key', 'notification/message/copy shortcuts', 'read-only security policy', 'department menu mouse/keyboard and mobile layout', 'personnel bindings and confirmation', 'invoice save', 'touch settings shortcut')
 
   await router.push({ name: 'admin-settings', query: { section: 'devices' } })
   const rows = () => all('.device-table tbody tr')
