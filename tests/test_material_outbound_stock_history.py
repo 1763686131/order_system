@@ -10,6 +10,7 @@ from flask import Flask, g
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from routes.material_outbounds import material_outbounds_bp
+from routes.settings import settings_bp
 from routes.stock_inbounds import _post_items, stock_inbounds_bp
 import utils.db as db_module
 
@@ -22,6 +23,10 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.ensure_schema(self.conn)
         self.conn.executescript("""
+            CREATE TABLE system_settings (
+                setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL,
+                updated_at TEXT
+            );
             CREATE TABLE stock_balances (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 product_type TEXT NOT NULL, product_id INTEGER NOT NULL,
@@ -61,6 +66,9 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
         patcher = patch("routes.stock_inbounds.get_db", self.get_db)
         patcher.start()
         self.addCleanup(patcher.stop)
+        patcher = patch("routes.settings.get_db", self.get_db)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         app = Flask(__name__)
         app.config["TESTING"] = True
 
@@ -73,6 +81,7 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
 
         app.register_blueprint(material_outbounds_bp)
         app.register_blueprint(stock_inbounds_bp)
+        app.register_blueprint(settings_bp)
         self.client = app.test_client()
 
     def ensure_schema(self, conn):
@@ -123,6 +132,11 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, expected, response.get_json())
         return response.get_json()
+
+    def set_negative_stock(self, enabled):
+        response = self.client.put("/api/settings/parameters", json={"allowNegativeRawMaterial": enabled})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertIs(response.get_json()["data"]["allowNegativeRawMaterial"], enabled)
 
     def document(self, document_id):
         response = self.client.get(f"/api/material-outbounds/{document_id}")
@@ -326,6 +340,7 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
         self.assertEqual(self.snapshots(document_id), [(150, 130)])
 
     def test_failed_later_line_rolls_back_deductions_and_snapshots(self):
+        self.set_negative_stock(False)
         self.add_stock(100)
         document_id = self.draft([(1, 20), (1, 90)])
         self.audit(document_id, expected=409)
@@ -333,6 +348,114 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
         self.assertEqual(self.snapshots(document_id), [(None, None), (None, None)])
         self.assertEqual(self.document(document_id)["status"], "draft")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM stock_movements").fetchone()[0], 0)
+
+    def test_negative_stock_defaults_on_and_keeps_fifo_shortfall_and_history_reversible(self):
+        response = self.client.get("/api/settings/parameters")
+        self.assertIs(response.get_json()["data"]["allowNegativeRawMaterial"], True)
+        self.add_stock(4, batch="first")
+        self.add_stock(2, batch="second")
+        self.add_stock(50, warehouse=2)
+        self.add_stock(70, store=2)
+        document_id = self.draft([(1, 8), (1, 2), (2, 3)])
+        self.audit(document_id)
+        self.audit(document_id, expected=409)
+        self.assertEqual(self.snapshots(document_id), [(6, -2), (-2, -4), (0, -3)])
+        self.assertEqual(self.balance(), -4)
+        self.assertEqual(self.balance(product=2), -3)
+        unaffected = self.conn.execute("""
+            SELECT quantity FROM stock_balances WHERE warehouse_id=2 OR store_id=2 ORDER BY id
+        """).fetchall()
+        self.assertEqual([row[0] for row in unaffected], [50, 70])
+        flows = self.conn.execute("""
+            SELECT product_id, batch_no, quantity FROM stock_movements
+            WHERE source_type='material_outbound' ORDER BY id
+        """).fetchall()
+        self.assertEqual([tuple(row) for row in flows], [
+            (1, "first", 4), (1, "second", 2), (1, "", 2), (1, "", 2), (2, "", 3),
+        ])
+        ledger = self.movements(warehouseId=1, storeId=1)
+        self.assertEqual([(row["quantity"], row["balanceAfter"]) for row in ledger], [(10, -4)])
+        self.set_negative_stock(False)
+        self.assertEqual(self.balance(), -4)
+        self.post_receipt("REPLENISH", 3, batch="later")
+        self.assertEqual(self.balance(), -1)
+        response = self.client.delete(f"/api/material-outbounds/{document_id}/audit")
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertEqual(self.balance(), 9)
+        self.assertEqual(self.balance(product=2), 0)
+        self.assertEqual(self.snapshots(document_id), [(None, None), (None, None), (None, None)])
+        restored = self.conn.execute("""
+            SELECT batch_no, quantity FROM stock_balances WHERE product_id=1 AND warehouse_id=1 AND store_id=1
+        """).fetchall()
+        self.assertEqual(dict(restored), {"first": 4, "second": 2, "": 0, "later": 3})
+
+    def test_switch_is_rechecked_at_audit_and_failed_negative_posting_rolls_back(self):
+        document_id = self.draft([(1, 5)])
+        self.set_negative_stock(False)
+        self.audit(document_id, expected=409)
+        self.assertEqual(self.document(document_id)["status"], "draft")
+        self.assertEqual(self.balance(), 0)
+        self.set_negative_stock(True)
+        with patch("routes.material_outbounds.complete_audit_notifications", side_effect=RuntimeError("fail")):
+            self.audit(document_id, expected=500)
+        self.assertEqual(self.snapshots(document_id), [(None, None)])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM stock_movements").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM stock_balances").fetchone()[0], 0)
+        self.audit(document_id)
+        self.assertEqual(self.balance(), -5)
+
+    def test_disabled_switch_uses_net_stock_after_replenishment(self):
+        first = self.draft([(1, 10)])
+        self.audit(first)
+        self.post_receipt("PARTIAL-REPLENISH", 12, batch="later")
+        self.assertEqual(self.balance(), 2)
+        second = self.draft([(1, 3)])
+        self.set_negative_stock(False)
+        self.audit(second, expected=409)
+        self.assertEqual(self.balance(), 2)
+        enough = self.draft([(1, 2)])
+        self.audit(enough)
+        self.assertEqual(self.snapshots(enough), [(2, 0)])
+        self.assertEqual(self.balance(), 0)
+
+    def test_negative_switch_overrides_insufficient_draft_rule_on_admin_and_touch_inputs(self):
+        self.conn.executescript("""
+            ALTER TABLE warehouses ADD COLUMN status TEXT DEFAULT 'active';
+            CREATE TABLE units (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE raw_material_products (
+                id INTEGER PRIMARY KEY, name TEXT, code TEXT, specification TEXT,
+                enabled INTEGER DEFAULT 1, unit_id INTEGER
+            );
+            INSERT INTO units VALUES (1, 'kg');
+            INSERT INTO raw_material_products VALUES (1, 'Material 1', 'M1', '', 1, 1);
+            UPDATE material_outbound_settings SET default_store_id=1, default_warehouse_id=1,
+                default_product_id=1, allowed_product_ids='[1]', allow_insufficient_draft=0 WHERE id=1;
+        """)
+        from routes.material_outbounds import _resolve_draft_items, _resolve_draft_values, _settings_row
+        payload = {
+            "storeId": 1, "warehouseId": 1, "productId": 1, "quantity": 5,
+            "items": [{"productId": 1, "quantity": 5}], "finishedLinked": False,
+        }
+        values = _resolve_draft_values(self.conn, payload)
+        items = _resolve_draft_items(self.conn, payload, values, _settings_row(self.conn))
+        self.assertEqual(items[0]["quantity"], 5)
+        self.conn.commit()
+        response = self.client.post("/api/material-outbounds/admin", json=payload)
+        self.assertEqual(response.status_code, 201, response.get_json())
+        self.set_negative_stock(False)
+        response = self.client.post("/api/material-outbounds/admin", json=payload)
+        self.assertEqual(response.status_code, 400, response.get_json())
+        with self.assertRaisesRegex(ValueError, "库存不足"):
+            _resolve_draft_values(self.conn, payload)
+
+    def test_minimum_ledger_quantity_posts_or_blocks_without_rounding_away(self):
+        document_id = self.draft([(1, 0.0000001)])
+        self.set_negative_stock(False)
+        self.audit(document_id, expected=409)
+        self.set_negative_stock(True)
+        self.audit(document_id)
+        self.assertAlmostEqual(self.balance(), -0.0000001, places=8)
+        self.assertAlmostEqual(self.snapshots(document_id)[0][1], -0.0000001, places=8)
 
     def test_error_after_posting_rolls_back_snapshots(self):
         self.add_stock(100)

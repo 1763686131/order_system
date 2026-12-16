@@ -2607,7 +2607,7 @@ receipt_image: File (图片文件)
 - `allowedProductIds`: 触屏端可操作原材料 ID
 - `defaultProductId`: 当前默认原材料 ID
 - `showCurrentStock`: 是否在触屏端显示当前库存
-- `allowInsufficientDraft`: 库存不足时是否仍允许提交草稿
+- `allowInsufficientDraft`: 关闭「允许原材料负库存」时，库存不足是否仍允许提交草稿；开启原材料负库存时，不因库存不足拦截提交。
 - `deductionStrategy`: 库存扣减策略，当前固定为 `fifo`
 - `remarkTags`: 常用备注标签
 
@@ -2742,7 +2742,7 @@ receipt_image: File (图片文件)
 
 - `items` 为批量明细数组；每一行都可以填写不同的原材料、出库数量、成品商品、成品仓库和入库数量。
 - `productId`、`quantity`、`remark` 以及成品字段仍保留在请求顶层，用于兼容旧版单行请求，顶层值对应第一行。
-- 后台修改会重新读取所选原材料的编码、规格、单位和当前仓库库存；当配置不允许保存库存不足草稿时，库存校验按同一原材料、门店和仓库汇总本次所有明细数量，审核时还会再次实时校验。
+- 后台修改会重新读取所选原材料的编码、规格、单位和当前仓库库存；关闭「允许原材料负库存」且配置不允许保存库存不足草稿时，库存校验按同一原材料、门店和仓库汇总本次所有明细数量，审核时还会再次按当前负库存开关实时校验。
 - **返回**: 返回更新后的 `materialOutbound`，字段结构与 `8.3` 查询接口中的单据结构一致。
 
 ### 8.5 审核原材料出库单
@@ -2778,7 +2778,7 @@ receipt_image: File (图片文件)
   最后将原材料出库单状态更新为 `reviewed`。
 
 成品仓库必须是当前门店可用仓库，成品商品必须启用，并且商品配置了门店或仓库范围时必须匹配所选范围。
-库存不足或成品信息不完整时返回 `409`，单据继续保持草稿状态，不会提交部分库存变更。
+「允许原材料负库存」默认开启，先按 FIFO 扣除实际批次，缺口在同一门店、仓库的无货位、无批次余额记负，并生成对应出库流水。关闭时按净库存校验，已有的负余额也计入可用量；库存不足返回 `409`。成品信息不完整同样返回 `409`，单据继续保持草稿状态，不会提交部分库存变更。反审核按原流水恢复实际批次与欠量，不受负库存开关影响。
 
 ### 8.6 反审核原材料出库单
 - **URL**: `/api/material-outbounds/<int:outbound_id>/audit`
@@ -4637,9 +4637,14 @@ services:
 - **权限**: `admin.route.system.settings`
 - **入口**: 系统设置 → 参数开关
 
-读取或保存 `allowNegativeStock`，对应 `system_settings` 的 `inventory.allow_negative_stock`。未配置时默认为 `true`。`PUT` 接收 `{"allowNegativeStock": false}`，必须使用 JSON 布尔值，否则返回 `400`。关闭时，两个方法均返回 `{"success": true, "data": {"allowNegativeStock": false}}`。
+读取或保存两个独立参数，均保存在 `system_settings`，未配置时默认为 `true`：
 
-开关保存后立即影响成品销售的预占和发货，不修改已有余额和单据。同仓后续入库会增加该仓的净库存。原材料出库和入库反审核仍按各自库存规则校验。
+- `allowNegativeStock`：允许成品负库存，键为 `inventory.allow_negative_stock`，控制成品销售预占和发货。
+- `allowNegativeRawMaterial`：允许原材料负库存，键为 `inventory.allow_negative_raw_material`，控制原材料出库的提交和审核。
+
+`PUT` 支持只提交其中一个开关，未提交的开关保留原值。例如 `{"allowNegativeRawMaterial": false}` 只关闭原材料负库存。参数必须为 JSON 布尔值，空请求或无效参数返回 `400`；提交多个开关时统一校验，在同一事务内保存。两个方法都返回完整参数，例如 `{"success": true, "data": {"allowNegativeStock": true, "allowNegativeRawMaterial": false}}`。
+
+开关保存后立即生效，不修改已有余额和单据。同仓后续入库会增加该仓的净库存。关闭开关不会清零历史负库存，原材料出库反审核仍可按原流水回补；入库反审核、采购退货等动作保留各自的库存规则。
 
 ---
 

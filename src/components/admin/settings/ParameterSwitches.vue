@@ -1,15 +1,27 @@
 <template>
   <form @submit.prevent="save">
-    <div v-if="savedValue !== null" class="parameter-row">
-      <div>
-        <label for="allow-negative-stock" class="parameter-title">允许成品负库存</label>
-        <p id="negative-stock-hint" class="parameter-hint">
-          开启后，库存不足也可提交销售单和确认发货，缺口按门店及仓库记为负库存。关闭后拦截库存不足的新预占和发货，已有负库存保留。
-        </p>
+    <template v-if="savedValue !== null">
+      <div class="parameter-row">
+        <div>
+          <label for="allow-negative-stock" class="parameter-title">允许成品负库存</label>
+          <p id="negative-stock-hint" class="parameter-hint">
+            开启后，库存不足也可提交销售单和确认发货，缺口按门店及仓库记为负库存。关闭后拦截库存不足的新预占和发货，已有负库存保留。
+          </p>
+        </div>
+        <input id="allow-negative-stock" v-model="enabledFinished" class="parameter-switch" type="checkbox" role="switch"
+          aria-describedby="negative-stock-hint" :disabled="saving">
       </div>
-      <input id="allow-negative-stock" v-model="enabled" class="parameter-switch" type="checkbox" role="switch"
-        aria-describedby="negative-stock-hint" :disabled="saving">
-    </div>
+      <div class="parameter-row parameter-row-secondary">
+        <div>
+          <label for="allow-negative-raw-material" class="parameter-title">允许原材料负库存</label>
+          <p id="negative-raw-material-hint" class="parameter-hint">
+            开启后，库存不足也可提交并审核原材料出库单，缺口按门店及仓库记为负库存。关闭后库存不足会拦截审核，已有负库存保留。
+          </p>
+        </div>
+        <input id="allow-negative-raw-material" v-model="enabledRawMaterial" class="parameter-switch" type="checkbox" role="switch"
+          aria-describedby="negative-raw-material-hint" :disabled="saving">
+      </div>
+    </template>
     <p v-if="error" class="parameter-error" role="alert">{{ error }}</p>
     <div class="parameter-actions">
       <span class="parameter-hint" role="status">{{ status }}</span>
@@ -27,22 +39,29 @@ import request from '@/api/request'
 
 const endpoint = '/settings/parameters'
 const savedValue = ref(null)
-const enabled = ref(false)
+const enabledFinished = ref(false)
+const enabledRawMaterial = ref(false)
 const loading = ref(true)
 const saving = ref(false)
 const error = ref('')
-const changed = computed(() => savedValue.value !== null && enabled.value !== savedValue.value)
+const changed = computed(() => savedValue.value !== null && (
+  enabledFinished.value !== savedValue.value.allowNegativeStock
+  || enabledRawMaterial.value !== savedValue.value.allowNegativeRawMaterial
+))
 const status = computed(() => {
   if (loading.value) return '正在读取参数…'
   if (savedValue.value === null) return ''
   if (changed.value) return '有未保存的更改'
-  return savedValue.value ? '当前已开启' : '当前已关闭'
+  return `成品${savedValue.value.allowNegativeStock ? '已开启' : '已关闭'}，原材料${savedValue.value.allowNegativeRawMaterial ? '已开启' : '已关闭'}`
 })
 
 function applyResponse(response) {
-  const value = response?.data?.allowNegativeStock
-  if (!response?.success || typeof value !== 'boolean') throw new Error('参数响应无效')
-  savedValue.value = enabled.value = value
+  const data = response?.data
+  if (!response?.success || typeof data?.allowNegativeStock !== 'boolean'
+    || typeof data?.allowNegativeRawMaterial !== 'boolean') throw new Error('参数响应无效')
+  savedValue.value = { ...data }
+  enabledFinished.value = data.allowNegativeStock
+  enabledRawMaterial.value = data.allowNegativeRawMaterial
 }
 
 async function load() {
@@ -62,7 +81,10 @@ async function save() {
   saving.value = true
   error.value = ''
   try {
-    applyResponse(await request.put(endpoint, { allowNegativeStock: enabled.value }))
+    applyResponse(await request.put(endpoint, {
+      allowNegativeStock: enabledFinished.value,
+      allowNegativeRawMaterial: enabledRawMaterial.value,
+    }))
   } catch (failure) {
     error.value = failure?.response?.data?.message || '参数保存失败，请重试。'
   } finally {
@@ -96,6 +118,7 @@ onMounted(load)
 
 p.parameter-hint { margin: 4px 0 0; }
 .parameter-row + .parameter-actions, .parameter-error + .parameter-actions { margin-top: 16px; }
+.parameter-row-secondary { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border); }
 .parameter-error { color: #b91c1c; font-size: 13px; }
 
 .parameter-switch {

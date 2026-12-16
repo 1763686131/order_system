@@ -22,6 +22,7 @@ from utils.auth import (
 )
 from utils.db import get_db
 from utils.sales_stock import ensure_stock_removable
+from utils.system_settings import allow_negative_raw_material
 from utils.store_visibility import store_is_visible, store_visibility_sql
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.permission_catalog import (
@@ -657,6 +658,7 @@ def _resolve_draft_values(
     ).fetchone()["quantity"]
     if (
         not bool(settings["allow_insufficient_draft"])
+        and not allow_negative_raw_material(conn)
         and float(available or 0) + _QUANTITY_EPSILON < quantity
     ):
         raise ValueError(f"当前库存不足，可用库存为 {float(available or 0):g}")
@@ -742,7 +744,7 @@ def _resolve_draft_items(
             }
         )
 
-    if not bool(settings["allow_insufficient_draft"]):
+    if not bool(settings["allow_insufficient_draft"]) and not allow_negative_raw_material(conn):
         for (product_id, warehouse_id, store_id), requested in requested_by_stock.items():
             available = conn.execute(
                 """
@@ -841,7 +843,7 @@ def _resolve_admin_items(conn, data, values, settings):
             }
         )
 
-    if not bool(settings["allow_insufficient_draft"]):
+    if not bool(settings["allow_insufficient_draft"]) and not allow_negative_raw_material(conn):
         for (product_id, warehouse_id, store_id), requested in requested_by_stock.items():
             available = conn.execute(
                 """
@@ -1055,13 +1057,6 @@ def _post_inventory(conn, document, item):
             document["store_id"],
         ),
     ).fetchall()
-    available = sum(float(balance["quantity"] or 0) for balance in balances)
-    if available + _QUANTITY_EPSILON < quantity_needed:
-        raise ValueError(
-            f'{item["product_name"]}库存不足，需要 {quantity_needed:g}，'
-            f"当前可用 {available:g}"
-        )
-
     stock_before = float(conn.execute(
         """
         SELECT COALESCE(SUM(quantity), 0) FROM stock_balances
@@ -1070,11 +1065,21 @@ def _post_inventory(conn, document, item):
         """,
         (item["product_id"], document["warehouse_id"], document["store_id"]),
     ).fetchone()[0])
+    negative_allowed = allow_negative_raw_material(conn)
+    if (
+        not negative_allowed
+        and Decimal(str(stock_before)).quantize(Decimal("0.0000001"))
+        < Decimal(str(quantity_needed)).quantize(Decimal("0.0000001"))
+    ):
+        raise ValueError(
+            f'{item["product_name"]}库存不足，需要 {quantity_needed:g}，'
+            f"当前可用 {stock_before:g}"
+        )
 
     now = _now()
     remaining = quantity_needed
     for balance in balances:
-        if remaining <= _QUANTITY_EPSILON:
+        if remaining <= 0:
             break
         balance_quantity = float(balance["quantity"] or 0)
         deducted = min(balance_quantity, remaining)
@@ -1112,6 +1117,44 @@ def _post_inventory(conn, document, item):
             ),
         )
         remaining -= deducted
+    shortfall = round(remaining, 7)
+    if shortfall > 0:
+        # There is no physical lot for the missing quantity. Keep it in a separate
+        # empty-lot balance so later receipts reduce the same warehouse total and
+        # reversal can restore the exact outbound allocation.
+        conn.execute(
+            """
+            INSERT INTO stock_balances (
+                product_type, product_id, warehouse_id, store_id,
+                bin_code, batch_no, quantity, updated_at
+            ) VALUES ('raw-material', ?, ?, ?, '', '', ?, ?)
+            ON CONFLICT(product_type, product_id, warehouse_id, store_id, bin_code, batch_no)
+            DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity,
+                          updated_at = excluded.updated_at
+            """,
+            (
+                item["product_id"], document["warehouse_id"], document["store_id"],
+                -shortfall, now,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO stock_movements (
+                movement_type, receipt_type, source_type, source_document_id,
+                source_document_no, source_item_id, product_type,
+                product_id, warehouse_id, store_id, bin_code, batch_no,
+                quantity, unit_price, tax_rate, total_amount, created_at
+            ) VALUES (
+                'out', 'raw-material', 'material_outbound', ?, ?, ?, 'raw-material',
+                ?, ?, ?, '', '', ?, NULL, NULL, NULL, ?
+            )
+            """,
+            (
+                document["id"], document["document_no"], item["id"],
+                item["product_id"], document["warehouse_id"], document["store_id"],
+                shortfall, now,
+            ),
+        )
     conn.execute("DELETE FROM stock_balances WHERE ABS(quantity) < 0.0000001")
     stock_after = stock_before - quantity_needed
     if abs(stock_after) < _QUANTITY_EPSILON:

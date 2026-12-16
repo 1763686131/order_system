@@ -9,6 +9,7 @@ from utils.runtime_paths import is_desktop, upload_directory
 
 REPORT_PATH_KEY = "reports.path"
 ALLOW_NEGATIVE_STOCK_KEY = "inventory.allow_negative_stock"
+ALLOW_NEGATIVE_RAW_MATERIAL_KEY = "inventory.allow_negative_raw_material"
 _UPLOAD_ROOT = upload_directory()
 DEFAULT_DOCUMENT_PATH = os.path.join(_UPLOAD_ROOT, "documents") if is_desktop() else "/var/data/documents"
 DEFAULT_RECEIPT_PATH = os.path.join(_UPLOAD_ROOT, "receipts") if is_desktop() else "/var/data/receipts"
@@ -50,21 +51,26 @@ def allow_negative_stock(conn=None):
     return get_setting(ALLOW_NEGATIVE_STOCK_KEY, "1", conn=conn) == "1"
 
 
-def set_setting(key, value):
+def allow_negative_raw_material(conn=None):
+    return get_setting(ALLOW_NEGATIVE_RAW_MATERIAL_KEY, "1", conn=conn) == "1"
+
+
+def set_setting(key, value, *, conn=None):
     value = "" if value is None else str(value).strip()
+    if conn is None:
+        with get_db() as db:
+            return set_setting(key, value, conn=db)
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with get_db() as conn:
-        conn.execute(
-            """
-            INSERT INTO system_settings (setting_key, setting_value, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(setting_key) DO UPDATE SET
-                setting_value = excluded.setting_value,
-                updated_at = excluded.updated_at
-            """,
-            (key, value, now),
-        )
-        conn.commit()
+    conn.execute(
+        """
+        INSERT INTO system_settings (setting_key, setting_value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(setting_key) DO UPDATE SET
+            setting_value = excluded.setting_value,
+            updated_at = excluded.updated_at
+        """,
+        (key, value, now),
+    )
     return value
 
 

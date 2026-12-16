@@ -370,7 +370,7 @@
             <section class="settings-section compact-section">
               <div class="section-heading">
                 <h3>提交与库存提示</h3>
-                <p>审核始终会再次校验实时库存</p>
+                <p>审核按系统设置中的「允许原材料负库存」决定是否拦截库存不足</p>
               </div>
               <label class="switch-line">
                 <input v-model="settingsForm.showCurrentStock" type="checkbox" />
@@ -385,7 +385,7 @@
                 <span class="switch-control"></span>
                 <span>
                   <strong>库存不足时仍允许提交草稿</strong>
-                  <small>管理员审核时会阻止扣库，并提示实际缺口</small>
+                  <small>关闭原材料负库存时，仅允许保存草稿，库存不足仍不能审核出库</small>
                 </span>
               </label>
               <div class="readonly-line">

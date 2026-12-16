@@ -13,6 +13,7 @@ from utils.ai_secrets import decrypt_api_key
 from utils.db import get_db
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
 from utils.system_settings import (
+    ALLOW_NEGATIVE_RAW_MATERIAL_KEY,
     ALLOW_NEGATIVE_STOCK_KEY,
     DEFAULT_BANK_CARD_BG_PATH,
     DEFAULT_BANK_ICON_PATH,
@@ -24,6 +25,7 @@ from utils.system_settings import (
     REPORT_PATH_KEY,
     SUPPLIER_PAYMENT_ATTACHMENT_PATH_KEY,
     allow_negative_stock,
+    allow_negative_raw_material,
     get_browse_roots,
     get_default_report_path,
     get_payment_receipt_attachment_path,
@@ -44,7 +46,9 @@ SETTINGS_PERMISSION = ADMIN_ROUTE_BRANCH_PERMISSIONS["system"]["settings"]
 @settings_bp.route("/parameters", methods=["GET"])
 @require_admin_permission(SETTINGS_PERMISSION)
 def get_parameters():
-    response = jsonify({"success": True, "data": {"allowNegativeStock": allow_negative_stock()}})
+    with get_db() as conn:
+        data = _parameter_values(conn)
+    response = jsonify({"success": True, "data": data})
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -53,11 +57,33 @@ def get_parameters():
 @require_admin_permission(SETTINGS_PERMISSION)
 def save_parameters():
     data = request.get_json(silent=True)
-    if not isinstance(data, dict) or not isinstance(data.get("allowNegativeStock"), bool):
-        return jsonify({"success": False, "message": "允许成品负库存必须为布尔值"}), 400
-    enabled = data["allowNegativeStock"]
-    set_setting(ALLOW_NEGATIVE_STOCK_KEY, "1" if enabled else "0")
-    return jsonify({"success": True, "data": {"allowNegativeStock": enabled}})
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "message": "参数开关格式不正确"}), 400
+    fields = {
+        "allowNegativeStock": ALLOW_NEGATIVE_STOCK_KEY,
+        "allowNegativeRawMaterial": ALLOW_NEGATIVE_RAW_MATERIAL_KEY,
+    }
+    updates = {}
+    for field, key in fields.items():
+        if field in data:
+            if not isinstance(data[field], bool):
+                return jsonify({"success": False, "message": f"{field} 必须为布尔值"}), 400
+            updates[key] = data[field]
+    if not updates:
+        return jsonify({"success": False, "message": "至少提交一个参数开关"}), 400
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for key, enabled in updates.items():
+            set_setting(key, "1" if enabled else "0", conn=conn)
+        result = _parameter_values(conn)
+    return jsonify({"success": True, "data": result})
+
+
+def _parameter_values(conn):
+    return {
+        "allowNegativeStock": allow_negative_stock(conn),
+        "allowNegativeRawMaterial": allow_negative_raw_material(conn),
+    }
 
 
 @settings_bp.route("/ai", methods=["GET"])

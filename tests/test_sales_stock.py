@@ -112,16 +112,29 @@ class SalesStockTests(unittest.TestCase):
         url = '/api/settings/parameters'
         response = self.client.get(url)
         self.assertIs(response.get_json()['data']['allowNegativeStock'], True)
+        self.assertIs(response.get_json()['data']['allowNegativeRawMaterial'], True)
         self.assertEqual(response.headers['Cache-Control'], 'no-store')
         for scope, status in (('warehouse-1', 403), ('anonymous', 401)):
             headers = {'Test-Scope': scope}
             self.assertEqual(self.client.get(url, headers=headers).status_code, status)
             self.assertEqual(self.client.put(url, headers=headers, json={'allowNegativeStock': False}).status_code, status)
+            self.assertEqual(self.client.put(url, headers=headers, json={'allowNegativeRawMaterial': False}).status_code, status)
         self.assertIs(self.client.get(url).get_json()['data']['allowNegativeStock'], True)
         self._set_allow_negative_stock(False)
         for data in ({}, {'allowNegativeStock': 'true'}, {'allowNegativeStock': 1}):
             self.assertEqual(self.client.put(url, json=data).status_code, 400)
         self.assertIs(self.client.get(url).get_json()['data']['allowNegativeStock'], False)
+
+    def test_parameter_updates_are_independent_and_invalid_updates_change_nothing(self):
+        url = '/api/settings/parameters'
+        self._set_allow_negative_stock(False)
+        response = self.client.put(url, json={'allowNegativeRawMaterial': False})
+        self.assertEqual(response.get_json()['data'], {'allowNegativeStock': False, 'allowNegativeRawMaterial': False})
+        self._set_allow_negative_stock(True)
+        self.assertEqual(self.client.get(url).get_json()['data'], {'allowNegativeStock': True, 'allowNegativeRawMaterial': False})
+        rejected = self.client.put(url, json={'allowNegativeStock': False, 'allowNegativeRawMaterial': 'true'})
+        self.assertEqual(rejected.status_code, 400)
+        self.assertEqual(self.client.get(url).get_json()['data'], {'allowNegativeStock': True, 'allowNegativeRawMaterial': False})
 
     def test_default_negative_stock_posts_shortfall_and_reverses_exact_locations(self):
         self._receipt((1, 4, 'A01', 'BATCH-A'))
