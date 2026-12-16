@@ -1543,29 +1543,37 @@ def read_stock_balances(receipt_type=None, *, active_only=False, user=None, stor
             reservations AS (
                 SELECT product_id, store_id, warehouse_id, SUM(quantity) AS reserved_quantity
                 FROM sales_stock_reservations GROUP BY product_id, store_id, warehouse_id
+            ),
+            stock_locations AS (
+                SELECT product_type, product_id, warehouse_id, store_id FROM warehouse_totals
+                UNION
+                SELECT 'finished-product', product_id, warehouse_id, store_id FROM reservations
             )
-            SELECT b.*, COALESCE(r.reserved_quantity, 0) AS reserved_quantity,
-                   b.quantity - COALESCE(r.reserved_quantity, 0) AS available_quantity
-            FROM warehouse_totals b
-            LEFT JOIN reservations r ON b.product_type = 'finished-product'
-                AND r.product_id = b.product_id AND r.store_id = b.store_id AND r.warehouse_id = b.warehouse_id
-            LEFT JOIN warehouses w ON w.id = b.warehouse_id
+            SELECT l.*, COALESCE(b.quantity, 0) AS quantity, b.average_unit_cost,
+                   b.inventory_amount, b.updated_at, COALESCE(r.reserved_quantity, 0) AS reserved_quantity,
+                   COALESCE(b.quantity, 0) - COALESCE(r.reserved_quantity, 0) AS available_quantity
+            FROM stock_locations l
+            LEFT JOIN warehouse_totals b ON b.product_type = l.product_type
+                AND b.product_id = l.product_id AND b.store_id = l.store_id AND b.warehouse_id = l.warehouse_id
+            LEFT JOIN reservations r ON l.product_type = 'finished-product'
+                AND r.product_id = l.product_id AND r.store_id = l.store_id AND r.warehouse_id = l.warehouse_id
+            LEFT JOIN warehouses w ON w.id = l.warehouse_id
             LEFT JOIN stores s ON s.id = w.store_id
-            WHERE (b.product_type <> 'finished-product' OR (s.id > 0 AND w.id > 0 AND s.id = b.store_id))
+            WHERE (l.product_type <> 'finished-product' OR (s.id > 0 AND w.id > 0 AND s.id = l.store_id))
         '''
         params = [REVERSAL_SOURCE]
         if active_only:
-            sql += active_store_sql('COALESCE(NULLIF(b.store_id, 0), w.store_id)')
+            sql += active_store_sql('COALESCE(NULLIF(l.store_id, 0), w.store_id)')
         if receipt_type:
-            sql += ' AND b.product_type = ?'
+            sql += ' AND l.product_type = ?'
             params.append(_type(receipt_type))
         if store_id is not None:
-            sql += ' AND b.store_id = ?'
+            sql += ' AND l.store_id = ?'
             params.append(store_id)
         if warehouse_id is not None:
-            sql += ' AND b.warehouse_id = ?'
+            sql += ' AND l.warehouse_id = ?'
             params.append(warehouse_id)
-        sql += ' ORDER BY b.product_id, b.store_id, b.warehouse_id'
+        sql += ' ORDER BY l.product_id, l.store_id, l.warehouse_id'
         rows = conn.execute(sql, params).fetchall()
         return [
             {

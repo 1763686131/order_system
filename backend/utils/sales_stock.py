@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 
 from utils.access_scope import can_access_scope
 from utils.document_numbers import business_now
+from utils.system_settings import allow_negative_stock
 
 
 SHIPMENT_SOURCE = 'sales_shipment'
@@ -164,6 +165,7 @@ def _write_reservations(conn, order_id, quantities):
 def reserve_order(conn, order_id, quantities, user):
     before = order_reservations(conn, order_id)
     check_location_scope(user, before.keys() | quantities.keys())
+    negative_allowed = allow_negative_stock(conn)
     for location, quantity in quantities.items():
         product_id, store_id, warehouse_id = location
         warehouse = conn.execute('''
@@ -178,7 +180,7 @@ def reserve_order(conn, order_id, quantities, user):
             raise SalesStockError('商品仓库必须属于单据门店，新增预占须使用启用的门店和仓库', 400)
         if conn.execute('SELECT 1 FROM products WHERE id = ?', (product_id,)).fetchone() is None:
             raise SalesStockError(f'商品 ID {product_id} 不存在', 400)
-        if quantity > before.get(location, 0):
+        if not negative_allowed and quantity > before.get(location, 0):
             _check_stock(conn, location, quantity, order_id)
     conn.execute('INSERT OR IGNORE INTO sales_order_stock (order_id) VALUES (?)', (order_id,))
     _write_reservations(conn, order_id, quantities)
@@ -235,6 +237,16 @@ def _stock_movement(conn, order, cycle, row, quantity, now, *, reversal=False):
     ''', (product_id, float(quantity if reversal else -quantity), now))
 
 
+def _adjust_balance(conn, row, quantity, now):
+    conn.execute('''
+        INSERT INTO stock_balances (product_type, product_id, store_id, warehouse_id,
+            bin_code, batch_no, quantity, updated_at)
+        VALUES ('finished-product', ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(product_type, product_id, warehouse_id, store_id, bin_code, batch_no)
+        DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity, updated_at = excluded.updated_at
+    ''', (*_location(row), row['bin_code'], row['batch_no'], float(quantity), now))
+
+
 def ship_order(conn, order, state, user):
     order_id = order['id']
     if state['shipped']:
@@ -243,11 +255,13 @@ def ship_order(conn, order, state, user):
     if not quantities:
         raise SalesStockError('销售单缺少预占记录，请核对后重新保存单据')
     check_location_scope(user, quantities)
+    negative_allowed = allow_negative_stock(conn)
     cycle = state['shipment_cycle'] + 1
     now = business_now().strftime('%Y-%m-%d %H:%M:%S')
     for location, quantity in quantities.items():
         _check_posting_warehouse(conn, location)
-        _check_stock(conn, location, quantity, order_id)
+        if not negative_allowed:
+            _check_stock(conn, location, quantity, order_id)
         balances = conn.execute('''
             SELECT * FROM stock_balances WHERE product_type = 'finished-product' AND product_id = ?
                 AND store_id = ? AND warehouse_id = ? AND quantity > 0 ORDER BY id
@@ -262,8 +276,19 @@ def ship_order(conn, order, state, user):
                          (float(balance - consumed), now, row['id']))
             _stock_movement(conn, order, cycle, row, consumed, now)
             remaining -= consumed
-        if remaining > EPSILON:
-            raise SalesStockError('分仓在库明细不足，发货未过账')
+        shortfall = remaining.quantize(EPSILON)
+        if shortfall > 0:
+            if not negative_allowed:
+                raise SalesStockError('分仓在库明细不足，发货未过账', code='insufficient_stock')
+            # Unfulfilled quantity has no physical lot or bin. Post the shortage separately
+            # so replenishments affect the warehouse total and reversal restores every allocation.
+            product_id, store_id, warehouse_id = location
+            shortage_row = {
+                'product_id': product_id, 'store_id': store_id, 'warehouse_id': warehouse_id,
+                'bin_code': '', 'batch_no': '',
+            }
+            _adjust_balance(conn, shortage_row, -shortfall, now)
+            _stock_movement(conn, order, cycle, shortage_row, shortfall, now)
     _write_reservations(conn, order_id, {})
     conn.execute('UPDATE sales_order_stock SET shipped = 1, shipment_cycle = ? WHERE order_id = ?',
                  (cycle, order_id))
@@ -288,14 +313,7 @@ def reverse_shipment(conn, order, state, user):
         _check_posting_warehouse(conn, location)
     now = business_now().strftime('%Y-%m-%d %H:%M:%S')
     for row in movements:
-        product_id, store_id, warehouse_id = _location(row)
-        conn.execute('''
-            INSERT INTO stock_balances (product_type, product_id, store_id, warehouse_id,
-                bin_code, batch_no, quantity, updated_at)
-            VALUES ('finished-product', ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(product_type, product_id, warehouse_id, store_id, bin_code, batch_no)
-            DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity, updated_at = excluded.updated_at
-        ''', (product_id, store_id, warehouse_id, row['bin_code'], row['batch_no'], row['quantity'], now))
+        _adjust_balance(conn, row, row['quantity'], now)
         _stock_movement(conn, order, cycle, row, row['quantity'], now, reversal=True)
     _write_reservations(conn, order_id, quantities)
     conn.execute('UPDATE sales_order_stock SET shipped = 0 WHERE order_id = ?', (order_id,))

@@ -1882,7 +1882,7 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
 - 保存时会同时填充新旧字段，确保兼容性
 - 自动计算 `subtotal_amount`、`tax_amount`、`total_amount`、`should_receive`、`current_debt`
 - 自动生成冗余字段 `goods_name`、`goods_weight`、`goods_quantity`
-- 保存时按商品明细的门店、仓库和数量建立预占。可用量不足时返回 `409`，整单提交回退。
+- 保存时按商品明细的门店、仓库和数量建立预占，不扣减在库量。允许成品负库存（默认开启）时，可用量可以为负；关闭时新增或增加预占如果可用量不足，则返回 `409`（`insufficient_stock`），整单提交回退。
 - 可以在请求体附上 `idempotencyKey`。同一账号持相同凭据重试同一请求时，返回已创建的原单。
 - **总件数字段 `totalPackages`**：前端录入时默认自动累加各商品的 `packages`，用户可手动修改此值，以用户最终修改的值为准保存到数据库的 `total_packages` 字段
 
@@ -1979,7 +1979,7 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
 }
 ```
 
-确认发货会扣减分仓在库量、生成出库流水并释放预占。撤销发货会按原货位和批次回补，并重新预占。前端发货和撤销时携带列表或详情返回的 `stock_revision`，写作请求字段 `stockRevision`。同一状态变更的连续重试只记一次库存，发货状态再次变化后，过期请求返回 `409`。
+确认发货会扣减分仓在库量、生成出库流水并释放预占。允许成品负库存时，先扣有库存的批次，缺口在同一门店和仓库按无货位、无批次余额记负；关闭时发货会重新检查库存，即使订单此前已预占，库存不足也返回 `409`（`insufficient_stock`），不会部分出库。撤销发货按原流水回补并重新预占，不受开关影响。前端发货和撤销时携带列表或详情返回的 `stock_revision`，写作请求字段 `stockRevision`。同一状态变更的连续重试只记一次库存，发货状态再次变化后，过期请求返回 `409`。
 
 **响应示例**:
 ```json
@@ -4629,6 +4629,17 @@ services:
 - 只扫描和预览：后端进程需要读取权限；
 - 上传、移动、重命名和删除：后端进程还需要写入权限；
 - 修改路径后建议立即调用 `POST /api/hr/reports/sync`，让 `hr_reports` 表与新目录内容同步。
+
+### 15.6 参数开关
+
+- **URL**: `/api/settings/parameters`
+- **Method**: `GET` / `PUT`
+- **权限**: `admin.route.system.settings`
+- **入口**: 系统设置 → 参数开关
+
+读取或保存 `allowNegativeStock`，对应 `system_settings` 的 `inventory.allow_negative_stock`。未配置时默认为 `true`。`PUT` 接收 `{"allowNegativeStock": false}`，必须使用 JSON 布尔值，否则返回 `400`。关闭时，两个方法均返回 `{"success": true, "data": {"allowNegativeStock": false}}`。
+
+开关保存后立即影响成品销售的预占和发货，不修改已有余额和单据。同仓后续入库会增加该仓的净库存。原材料出库和入库反审核仍按各自库存规则校验。
 
 ---
 

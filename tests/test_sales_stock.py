@@ -15,6 +15,7 @@ from routes.dashboard import dashboard_bp
 from routes.orders import orders_bp
 from routes.products import products_bp
 from routes.returns import returns_bp
+from routes.settings import settings_bp
 from routes.stock_inbounds import stock_inbounds_bp
 from tools.report_sales_stock_differences import build_report
 from utils import db
@@ -45,7 +46,10 @@ class SalesStockTests(unittest.TestCase):
 
         @self.app.before_request
         def set_user():
-            if request.headers.get('Test-Scope') == 'warehouse-1':
+            scope = request.headers.get('Test-Scope')
+            if scope == 'anonymous':
+                g.current_user = None
+            elif scope == 'warehouse-1':
                 g.current_user = {
                     'id': 3, 'displayName': '仓库一', 'canAccessAdmin': True, 'isSuperAdmin': False,
                     'storeIds': [1], 'warehouseIds': [1], 'permissions': [
@@ -56,7 +60,7 @@ class SalesStockTests(unittest.TestCase):
             else:
                 g.current_user = {'id': 1, 'displayName': '测试账号', 'isSuperAdmin': True, 'canAccessAdmin': True}
 
-        for blueprint in (orders_bp, products_bp, dashboard_bp, stock_inbounds_bp, returns_bp):
+        for blueprint in (orders_bp, products_bp, dashboard_bp, stock_inbounds_bp, returns_bp, settings_bp):
             self.app.register_blueprint(blueprint)
         self.client = self.app.test_client()
 
@@ -99,6 +103,92 @@ class SalesStockTests(unittest.TestCase):
         balance = next(row for row in response.get_json() if row['productId'] == product)
         self.assertEqual(tuple(balance[k] for k in ('quantity', 'reservedQuantity', 'availableQuantity')), expected)
 
+    def _set_allow_negative_stock(self, enabled):
+        saved = self.client.put('/api/settings/parameters', json={'allowNegativeStock': enabled})
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        self.assertIs(saved.get_json()['data']['allowNegativeStock'], enabled)
+
+    def test_negative_stock_parameter_defaults_to_on_and_requires_settings_permission(self):
+        url = '/api/settings/parameters'
+        response = self.client.get(url)
+        self.assertIs(response.get_json()['data']['allowNegativeStock'], True)
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        for scope, status in (('warehouse-1', 403), ('anonymous', 401)):
+            headers = {'Test-Scope': scope}
+            self.assertEqual(self.client.get(url, headers=headers).status_code, status)
+            self.assertEqual(self.client.put(url, headers=headers, json={'allowNegativeStock': False}).status_code, status)
+        self.assertIs(self.client.get(url).get_json()['data']['allowNegativeStock'], True)
+        self._set_allow_negative_stock(False)
+        for data in ({}, {'allowNegativeStock': 'true'}, {'allowNegativeStock': 1}):
+            self.assertEqual(self.client.put(url, json=data).status_code, 400)
+        self.assertIs(self.client.get(url).get_json()['data']['allowNegativeStock'], False)
+
+    def test_default_negative_stock_posts_shortfall_and_reverses_exact_locations(self):
+        self._receipt((1, 4, 'A01', 'BATCH-A'))
+        self._receipt((1, 20, 'A02', 'BATCH-B'), warehouse=2)
+        order = self._order((1, 1, 10), (2, 1, 3))
+        endpoint = f"/api/orders/{order['id']}"
+        self._assert_balance((4, 10, -6))
+        self._assert_balance((0, 3, -3), product=2)
+        self._assert_balance((20, 0, 20), warehouse=2)
+        inventory = self.client.get('/api/products/inventory', headers={'Test-Scope': 'warehouse-1'}).get_json()
+        reserved_only = next(product for product in inventory if product['id'] == 2)
+        fields = ('onHandQuantity', 'reservedQuantity', 'availableQuantity')
+        self.assertEqual(tuple(reserved_only[field] for field in fields), (0, 3, -3))
+        with db.get_db() as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM stock_balances WHERE product_id=2').fetchone()[0], 0)
+        for _ in range(2):
+            shipped = self.client.put(endpoint, json={'status': 'shipped', 'stockRevision': 0})
+            self.assertEqual(shipped.status_code, 200, shipped.get_json())
+        self._assert_balance((-6, 0, -6))
+        self._assert_balance((-3, 0, -3), product=2)
+        self._assert_balance((20, 0, 20), warehouse=2)
+        with db.get_db() as conn:
+            movements = conn.execute('''
+                SELECT product_id, warehouse_id, bin_code, batch_no, quantity FROM stock_movements
+                WHERE source_type = 'sales_shipment' ORDER BY product_id, id
+            ''').fetchall()
+            self.assertEqual([tuple(row) for row in movements], [
+                (1, 1, 'A01', 'BATCH-A', 4), (1, 1, '', '', 6), (2, 1, '', '', 3),
+            ])
+
+        self._set_allow_negative_stock(False)
+        self._assert_balance((-6, 0, -6))
+        self._receipt((1, 2, 'A03', 'BATCH-C'))
+        self._assert_balance((-4, 0, -4))
+        reversed_order = self.client.put(endpoint, json={'status': 'completed', 'stockRevision': 1})
+        self.assertEqual(reversed_order.status_code, 200, reversed_order.get_json())
+        self._assert_balance((6, 10, -4))
+        self._assert_balance((0, 3, -3), product=2)
+        with db.get_db() as conn:
+            lots = conn.execute('''
+                SELECT bin_code, batch_no, quantity FROM stock_balances WHERE warehouse_id=1 AND product_id=1 ORDER BY id
+            ''').fetchall()
+            self.assertEqual([tuple(row) for row in lots], [('A01', 'BATCH-A', 4), ('', '', 0), ('A03', 'BATCH-C', 2)])
+        self.assertEqual(self.client.delete(endpoint).status_code, 200)
+        self._assert_balance((6, 0, 6))
+
+    def test_disabling_negative_stock_rechecks_existing_orders_and_rolls_back_whole_shipment(self):
+        self._receipt((1, 10, '', 'A'))
+        order = self._order((1, 1, 4), (1, 2, 5))
+        endpoint = f"/api/orders/{order['id']}"
+        self._set_allow_negative_stock(False)
+        blocked_order = self.client.post('/api/orders', json=self._payload((1, 2, 1)))
+        self.assertEqual(blocked_order.status_code, 409, blocked_order.get_json())
+        self.assertEqual(blocked_order.get_json()['code'], 'insufficient_stock')
+        blocked_shipment = self.client.put(endpoint, json={'status': 'shipped', 'stockRevision': 0})
+        self.assertEqual(blocked_shipment.status_code, 409, blocked_shipment.get_json())
+        self.assertEqual(blocked_shipment.get_json()['code'], 'insufficient_stock')
+        self.assertEqual(self.client.get(endpoint).get_json()['stock_state'], 'reserved')
+        self._assert_balance((10, 4, 6))
+        self._assert_balance((0, 5, -5), warehouse=2)
+        with db.get_db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM stock_movements WHERE source_type='sales_shipment'").fetchone()[0], 0)
+        self._set_allow_negative_stock(True)
+        self.assertEqual(self.client.put(endpoint, json={'status': 'shipped', 'stockRevision': 0}).status_code, 200)
+        self._assert_balance((6, 0, 6))
+        self._assert_balance((-5, 0, -5), warehouse=2)
+
     def test_roadmap_flow_and_finance_audit_independent_of_shipment(self):
         self._receipt((1, 100, '', 'B01'))
         self._assert_balance((100, 0, 100))
@@ -136,6 +226,7 @@ class SalesStockTests(unittest.TestCase):
             self.assertEqual(conn.execute('SELECT stock FROM inventory WHERE product_id=1').fetchone()[0], 88)
 
     def test_move_warehouse_and_product_cancel_only_actual_reservation(self):
+        self._set_allow_negative_stock(False)
         self._receipt((1, 100, '', 'A'))
         self._receipt((1, 4, '', 'B'), (2, 25, '', 'C'), warehouse=2)
         order = self._order((1, 1, 10), (1, 1, 5))
@@ -157,6 +248,7 @@ class SalesStockTests(unittest.TestCase):
         self._assert_balance((25, 0, 25), warehouse=2, product=2)
 
     def test_create_retries_and_concurrent_reservation(self):
+        self._set_allow_negative_stock(False)
         self._receipt((1, 10, '', 'A'))
         barrier = threading.Barrier(2)
 
@@ -243,7 +335,7 @@ class SalesStockTests(unittest.TestCase):
 
     def test_invalid_qty_warehouse_and_shipment_scope(self):
         self._receipt((1, 25, '', 'A'), warehouse=2)
-        for overrides in ({'quantity': 0}, {'quantity': 'NaN'}, {'warehouseId': 3}):
+        for overrides in ({'quantity': 0}, {'quantity': -1}, {'quantity': 'NaN'}, {'warehouseId': 3}):
             payload = self._payload((1, 2, 5))
             payload['items'][0].update(overrides)
             response = self.client.post('/api/orders', json=payload)

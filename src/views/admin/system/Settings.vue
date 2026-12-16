@@ -10,9 +10,20 @@
 
     <!-- 配置面板 -->
     <div class="records-panel">
+      <div v-if="canManageSettings" class="settings-section">
+        <button class="section-header settings-section-trigger" type="button" :aria-expanded="expandedSections.parameters" aria-controls="parameter-switches" @click="toggleSection('parameters')">
+          <span class="header-left">
+            <SlidersHorizontal class="section-icon" aria-hidden="true" />
+            <span class="section-title">参数开关</span>
+          </span>
+          <ChevronDown class="toggle-icon" :class="{ expanded: expandedSections.parameters }" aria-hidden="true" />
+        </button>
+        <ParameterSwitches v-show="expandedSections.parameters" id="parameter-switches" class="section-content" />
+      </div>
+
       <!-- 固固助手（GuGu）AI 配置 -->
       <div class="settings-section nomi-settings-section">
-        <button class="section-header nomi-section-trigger" type="button" :aria-expanded="expandedSections.nomi" aria-controls="nomi-config-form" @click="toggleSection('nomi')">
+        <button class="section-header settings-section-trigger" type="button" :aria-expanded="expandedSections.nomi" aria-controls="nomi-config-form" @click="toggleSection('nomi')">
           <span class="header-left">
             <Bot class="section-icon" aria-hidden="true" />
             <span class="section-title">固固助手 AI 配置 <small>GuGu</small></span>
@@ -1039,21 +1050,24 @@
 
 <script setup>
 import { computed, nextTick, ref, reactive, onMounted, watch } from 'vue'
-import { Bot, Check, ChevronDown, Eye, EyeOff, Trash2 } from '@lucide/vue'
+import { Bot, Check, ChevronDown, Eye, EyeOff, SlidersHorizontal, Trash2 } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
+import ParameterSwitches from '@/components/admin/settings/ParameterSwitches.vue'
 import { useUserStore } from '@/stores/user'
 import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
 
 const router = useRouter()
 const route = useRoute()
 const userStore = useUserStore()
-const canManageAi = computed(() =>
+const canManageSettings = computed(() =>
   userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.SYSTEM.SETTINGS)
 )
+const canManageAi = canManageSettings
 
 // 控制各区块展开/收起
 const expandedSections = reactive({
+  parameters: false,
   nomi: route.query.section === 'nomi',
   path: false,
   message: false,
@@ -1626,7 +1640,7 @@ onMounted(() => {
   background: #f1f5f9;
 }
 
-.nomi-section-trigger {
+.settings-section-trigger {
   width: 100%;
   border: 0;
   border-radius: 0;
@@ -1635,12 +1649,12 @@ onMounted(() => {
   text-align: left;
 }
 
-.nomi-section-trigger:focus-visible {
+.settings-section-trigger:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -3px;
 }
 
-.nomi-section-trigger .section-title small {
+.nomi-settings-section .section-title small {
   margin-left: 4px;
   color: var(--accent);
   font-size: 11px;

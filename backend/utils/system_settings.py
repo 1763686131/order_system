@@ -8,6 +8,7 @@ from utils.runtime_paths import is_desktop, upload_directory
 
 
 REPORT_PATH_KEY = "reports.path"
+ALLOW_NEGATIVE_STOCK_KEY = "inventory.allow_negative_stock"
 _UPLOAD_ROOT = upload_directory()
 DEFAULT_DOCUMENT_PATH = os.path.join(_UPLOAD_ROOT, "documents") if is_desktop() else "/var/data/documents"
 DEFAULT_RECEIPT_PATH = os.path.join(_UPLOAD_ROOT, "receipts") if is_desktop() else "/var/data/receipts"
@@ -34,13 +35,19 @@ def get_default_report_path():
     return os.path.join(_UPLOAD_ROOT, "hr_reports")
 
 
-def get_setting(key, default=""):
-    with get_db() as conn:
-        row = conn.execute(
-            "SELECT setting_value FROM system_settings WHERE setting_key = ?",
-            (key,),
-        ).fetchone()
+def get_setting(key, default="", *, conn=None):
+    if conn is None:
+        with get_db() as db:
+            return get_setting(key, default, conn=db)
+    row = conn.execute(
+        "SELECT setting_value FROM system_settings WHERE setting_key = ?",
+        (key,),
+    ).fetchone()
     return row["setting_value"] if row else default
+
+
+def allow_negative_stock(conn=None):
+    return get_setting(ALLOW_NEGATIVE_STOCK_KEY, "1", conn=conn) == "1"
 
 
 def set_setting(key, value):
