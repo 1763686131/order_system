@@ -44,6 +44,7 @@ let paths = {
   receiptAttachmentPath: '/receipts/attachments', paymentAttachmentPath: '/payments',
   bankCardBgPath: '/cards/backgrounds', bankIconPath: '/cards/icons'
 }
+const chosenPaths = Object.fromEntries(Object.keys(paths).map(key => [key, '/data/' + key]))
 let invoice = false
 let ai = { provider: 'test', baseUrl: 'https://mock.invalid/v1', model: 'test-model', configured: false,
   activeProvider: 'test', activeConfigured: false, providers: [{ id: 'test', name: '测试服务商' }] }
@@ -68,9 +69,9 @@ request.defaults.adapter = async config => {
   } else if (url === '/settings/paths/test') {
     data = { success: true, data: directoryStatus }
   } else if (url === '/settings/directories') {
-    const path = config.params?.path || '/'
-    data = { success: true, data: { path, message: '读取成功', parent_path: '/',
-      directories: path === '/' ? [{ name: 'new-reports', path: '/new-reports' }] : [] } }
+    const path = config.params?.path || ''
+    data = { success: true, data: { path, message: path ? '读取成功' : '请选择服务器目录',
+      parent_path: path ? '/data' : '', directories: path ? [] : Object.values(chosenPaths).map(path => ({ name: path, path })) } }
   } else if (url === '/settings/ai') {
     if (method === 'PUT') {
       ai = { ...ai, baseUrl: body.baseUrl, model: body.model, activeConfigured: true, configured: true, maskedApiKey: 'sk-****' }
@@ -164,25 +165,32 @@ try {
   await waitFor(() => all('.path-card').length === 7, 'path cards')
   const cards = all('.path-card').map(el => el.getBoundingClientRect())
   assert(cards[0].top === cards[1].top && cards[0].left < cards[1].left && cards[2].top > cards[0].top, 'Path cards must form two columns on desktop')
-  click(button('选择目录', select('.path-card')), 'directory picker')
-  await waitFor(() => select('dialog[open] .directory-item'), 'server directories')
-  click(select('.directory-item'), 'new-reports')
-  await waitFor(() => select('dialog[open] code')?.textContent === '/new-reports', 'selected directory')
-  click(button('使用当前目录', select('dialog[open]')), 'apply directory')
-  await nextTick()
-  assert(!select('dialog[open]') && select('#settings-reportPath').value === '/new-reports'
-    && select('#settings-receiptAttachmentPath').value === paths.receiptAttachmentPath, 'Picker must write only to the selected field')
+  const expectedDraft = { ...paths }
+  for (const [key, path] of Object.entries(chosenPaths)) {
+    const card = select('#settings-' + key).closest('.path-card')
+    click(select('button[aria-haspopup="dialog"]', card), 'directory picker for ' + key)
+    const dialog = select('dialog[open]')
+    await waitFor(() => select('.directory-item', dialog), 'server directories')
+    click(button(path, dialog), path)
+    await waitFor(() => select('code', dialog).textContent === path && !button('使用当前目录', dialog).disabled, 'selected directory')
+    click(button('使用当前目录', dialog), 'apply directory')
+    await nextTick()
+    expectedDraft[key] = path
+    assert(!select('dialog[open]') && Object.entries(expectedDraft).every(([field, expected]) => select('#settings-' + field).value === expected),
+      'Picker must write only to the selected field: ' + key)
+  }
+  assert(count('PUT', '/settings/paths') === 0, 'Selecting directories must not save automatically')
   click(button('一键测试全部'), 'test all paths')
   await waitFor(() => select('#settings-paths-form').querySelectorAll('[role="status"]').length === 7, 'path test results')
-  assert(calls.filter(call => call.url === '/settings/paths/test').map(call => call.body.path).join() === Object.values({ ...paths, reportPath: '/new-reports' }).join(), 'Test all must use the seven drafted paths')
+  assert(calls.filter(call => call.url === '/settings/paths/test').map(call => call.body.path).join() === Object.values(chosenPaths).join(), 'Test all must use the seven drafted paths')
   click(button('保存路径配置'), 'save paths')
-  await waitFor(() => paths.reportPath === '/new-reports' && button('保存路径配置').disabled, 'stored path')
+  await waitFor(() => Object.entries(chosenPaths).every(([key, path]) => paths[key] === path) && button('保存路径配置').disabled, 'stored paths')
   await section('parameters')
   assert(!select('#allowNegativeStock').checked && count('GET', '/settings/parameters') === 1, 'Changed toggle must stay in memory after switching tabs')
   click(button('保存参数'), 'save switches')
   await waitFor(() => !switches.allowNegativeStock && button('保存参数').disabled, 'stored switches')
   assert(switches.allowNegativeRawMaterial, 'Unchanged switch must not be altered')
-  checks.push('desktop/mobile layout', 'deferred API reads', 'path-picker target', 'seven tests and save', 'switch draft retained and saved')
+  checks.push('desktop/mobile layout', 'deferred API reads', 'all seven directory pickers and field isolation', 'seven tests and save', 'switch draft retained and saved')
 
   await router.push({ name: 'admin-settings', query: { section: 'nomi' } })
   await waitFor(() => select('#settings-ai-key'), 'AI deep link')

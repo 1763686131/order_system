@@ -25,7 +25,10 @@
               :disabled="saving"
               @input="delete results[item.key]"
             >
-            <button v-if="item.pick" class="sc-button" type="button" :disabled="saving" @click="openBrowser(item)">
+            <button
+              class="sc-button" type="button" aria-haspopup="dialog" :aria-label="'选择目录：' + item.title"
+              :disabled="saving" @click="openBrowser(item)"
+            >
               选择目录
             </button>
             <button
@@ -63,8 +66,8 @@
         <button class="sc-button is-quiet" type="button" aria-label="关闭目录选择" @click="dialog.close()"><X :size="17" /></button>
       </header>
       <div class="sc-body sc-stack" :aria-busy="browser.loading">
-        <div class="directory-toolbar">
-          <code>{{ browser.path || '服务器目录' }}</code>
+        <div v-if="browser.path" class="directory-toolbar">
+          <code>{{ browser.path }}</code>
           <button v-if="browser.path" class="sc-button" type="button" :disabled="browser.loading" @click="browse(browser.parentPath)">
             <ArrowUp :size="14" aria-hidden="true" />上一级
           </button>
@@ -97,11 +100,11 @@ import SettingsPanel from './SettingsPanel.vue'
 defineProps({ section: { type: Object, required: true } })
 
 const fields = [
-  { key: 'reportPath', title: '检测报告文件路径', hint: '存储检测报告，留空恢复部署默认目录', pick: true, readOnly: true },
+  { key: 'reportPath', title: '检测报告文件路径', hint: '存储检测报告，留空恢复部署默认目录', readOnly: true },
   { key: 'documentPath', title: '公司资料文件路径', hint: '存放合同、资质等公司文档' },
   { key: 'receiptPath', title: '回单上传路径', hint: '客户回执单据的上传目录' },
-  { key: 'receiptAttachmentPath', title: '收款单附件路径', hint: '收款单附件的服务器存储目录', pick: true },
-  { key: 'paymentAttachmentPath', title: '付款单附件路径', hint: '供应商付款单附件的服务器存储目录', pick: true },
+  { key: 'receiptAttachmentPath', title: '收款单附件路径', hint: '收款单附件的服务器存储目录' },
+  { key: 'paymentAttachmentPath', title: '付款单附件路径', hint: '供应商付款单附件的服务器存储目录' },
   { key: 'bankCardBgPath', title: '银行卡背景图路径', hint: '银行卡背景图片的上传目录' },
   { key: 'bankIconPath', title: '银行图标路径', hint: '银行 LOGO 图标的上传目录' }
 ]
@@ -225,6 +228,8 @@ function openBrowser(item) {
 }
 
 function stopBrowsing() {
+  // The native close event may arrive after another field has reopened the dialog.
+  if (dialog.value?.open) return
   browseVersion++
   browser.target = null
 }

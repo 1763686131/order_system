@@ -165,6 +165,9 @@
 .sc-empty { padding-block: 24px; text-align: center; }
 
 .sc-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
   width: min(520px, calc(100% - 24px));
   max-height: min(680px, calc(100dvh - 24px));
   padding: 0;
