@@ -1,6 +1,6 @@
 """System settings endpoints used by the administrator settings page."""
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from utils.auth import (
     current_session_id,
@@ -17,6 +17,11 @@ from utils.document_numbers import (
     save_document_number_rules,
 )
 from utils.document_personnel import get_personnel_department, set_personnel_department
+from utils.operation_log_retention import (
+    OPERATION_LOG_RETENTION_KEY,
+    RETENTION_DAYS,
+    get_operation_log_retention_days,
+)
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
 from utils.system_settings import (
     ALLOW_NEGATIVE_RAW_MATERIAL_KEY,
@@ -93,6 +98,38 @@ def _parameter_values(conn):
 
 
 PERSONNEL_FIELDS = {"salesDepartmentId": "sales", "purchaseDepartmentId": "purchase"}
+
+
+@settings_bp.route("/security", methods=["GET"])
+@require_admin_permission(SETTINGS_PERMISSION)
+def get_security_settings():
+    with get_db() as conn:
+        days = get_operation_log_retention_days(conn)
+    response = jsonify({"success": True, "data": {"operationLogRetentionDays": days}})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@settings_bp.route("/security", methods=["PUT"])
+@require_admin_permission(SETTINGS_PERMISSION)
+def save_security_settings():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) != {"operationLogRetentionDays"}:
+        return jsonify({"success": False, "message": "请选择操作日志保留期限"}), 400
+    days = data["operationLogRetentionDays"]
+    if days is not None and (type(days) is not int or days not in RETENTION_DAYS):
+        return jsonify({"success": False, "message": "操作日志保留期限仅支持 30、90、180、365 天或无"}), 400
+    with get_db() as conn:
+        set_setting(OPERATION_LOG_RETENTION_KEY, days, conn=conn)
+    cleanup = current_app.extensions.get("operation_log_cleanup")
+    if cleanup is not None and not current_app.testing:
+        cleanup.wake()
+    return jsonify({
+        "success": True,
+        "message": "安全设置已保存，操作日志不自动清除" if days is None
+                   else f"安全设置已保存，操作日志保留 {days} 天",
+        "data": {"operationLogRetentionDays": days},
+    })
 
 
 def _document_personnel_values(conn):

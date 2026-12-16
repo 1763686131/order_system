@@ -46,6 +46,10 @@ let paths = {
 }
 const chosenPaths = Object.fromEntries(Object.keys(paths).map(key => [key, '/data/' + key]))
 let invoice = false
+let logRetentionDays = null
+let failSecurityRead = true
+let finishSecuritySave
+const securitySavedMessage = '安全设置已保存，日志保留策略已更新'
 let personnel = { salesDepartmentId: null, purchaseDepartmentId: null }
 const departments = [{ id: 1, name: '销售部' }, { id: 2, name: '财务部' }]
 const personnelSavedMessage = '单据人员部门绑定已保存'
@@ -72,6 +76,15 @@ request.defaults.adapter = async config => {
   if (url === '/settings/parameters') {
     if (method === 'PUT') switches = { ...body }
     data = { success: true, data: switches }
+  } else if (url === '/settings/security') {
+    if (method === 'GET' && failSecurityRead) throw new Error('模拟安全设置加载失败')
+    if (method === 'PUT') {
+      const accepted = await new Promise(resolve => { finishSecuritySave = resolve })
+      finishSecuritySave = null
+      if (accepted) logRetentionDays = body.operationLogRetentionDays
+      data = accepted ? { success: true, message: securitySavedMessage, data: { operationLogRetentionDays: logRetentionDays } }
+        : { success: false, message: '模拟安全设置保存失败' }
+    } else data = { success: true, data: { operationLogRetentionDays: logRetentionDays } }
   } else if (url === '/settings/paths') {
     if (method === 'PUT') paths = { ...body }
     data = { success: true, data: { ...paths, reportPathDefault: '/reports', reportStatus: directoryStatus } }
@@ -258,6 +271,48 @@ try {
   await waitFor(() => select('.message-inbox-panel:not(.is-notification-panel)'), 'shell messages panel')
   await section('security')
   assert(!select('.sc-panel input') && select('.sc-panel').textContent.includes('系统内置'), 'Built-in security policies must not be editable mock inputs')
+  await waitFor(() => select('.sc-panel [role="alert"]') && button('重新读取'), 'security loading error')
+  assert(!select('#settings-log-retention') && !button('保存安全设置'), 'Failed loads must not show editable default values')
+  failSecurityRead = false
+  click(button('重新读取'), 'retry loading security settings')
+  await waitFor(() => select('#settings-log-retention'), 'loaded retention policy')
+  const retentionSelect = () => select('#settings-log-retention')
+  assert(retentionSelect().selectedOptions[0]?.textContent.includes('无') && logRetentionDays === null, 'Automatic cleanup must default to none')
+  assert(select('.sc-row-title label[for="settings-log-retention"]').textContent === '操作日志保留期限', 'Retention setting must be named positively')
+  assert([...retentionSelect().options].map(option => option.textContent.trim()).join(',') === '保留 30 天,保留 90 天,保留 180 天,保留 365 天,无（不自动清除）', 'Retention must offer 30, 90, 180, 365 days and none')
+  assert(button('保存安全设置').disabled && count('PUT', '/settings/security') === 0, 'Reading the default must not save the policy')
+  const selectRetention = async index => {
+    retentionSelect().selectedIndex = index
+    retentionSelect().dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+  }
+  await selectRetention(0)
+  click(button('保存安全设置'), 'save 30-day retention')
+  await waitFor(() => finishSecuritySave, 'pending security write')
+  assert(retentionSelect().disabled && button('保存中…').disabled && logRetentionDays === null && !select('.page-notice'), 'Pending saves must prevent duplicates and wait for the server')
+  finishSecuritySave(false)
+  await waitFor(() => select('.sc-panel [role="alert"]') && !button('保存安全设置').disabled, 'failed save can be retried')
+  assert(retentionSelect().value === '30' && logRetentionDays === null, 'Failed save must preserve the draft and existing policy')
+  click(button('保存安全设置'), 'retry 30-day retention save')
+  await waitFor(() => finishSecuritySave, 'retry security write')
+  finishSecuritySave(true)
+  await waitFor(() => logRetentionDays === 30 && button('保存安全设置')?.disabled, 'server-confirmed 30-day retention value')
+  assert(select('.page-notice')?.textContent.trim() === securitySavedMessage, 'Server success message must be shown')
+  assert(select('.page-notice').getAttribute('role') === 'status', 'Saved security response is announced')
+  await selectRetention(1)
+  assert(!button('保存安全设置').disabled, 'Changing the saved policy must enable saving')
+  await selectRetention(0)
+  assert(button('保存安全设置').disabled, 'Returning to the confirmed policy must disable saving')
+  for (const [index, days] of [[1, 90], [2, 180], [3, 365], [4, null]]) {
+    await selectRetention(index)
+    click(button('保存安全设置'), 'save retention ' + days)
+    await waitFor(() => finishSecuritySave, 'pending retention write ' + days)
+    finishSecuritySave(true)
+    await waitFor(() => logRetentionDays === days && button('保存安全设置')?.disabled, 'saved retention ' + days)
+    const saved = calls.filter(call => call.method === 'PUT' && call.url === '/settings/security').at(-1)
+    assert(JSON.stringify(saved.body) === JSON.stringify({ operationLogRetentionDays: days }), 'Retention saves only the selected value with its proper JSON type')
+  }
+  checks.push('log retention default and all options', 'security loading retry and failed save recovery', 'security server confirmation and duplicate prevention')
   await section('templates')
   click(button('设置字段'), 'copy settings')
   await waitFor(() => select('.logistics-copy-settings-dialog'), 'shell copy settings dialog')

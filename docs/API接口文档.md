@@ -4458,7 +4458,7 @@ GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&p
 
 后台「设置 → 系统设置」按栏目加载数据。默认打开「参数开关」；「路径参数设置」「固固助手 AI 配置」「单号规则设置」和超级管理员的「登录设备」分别支持 `?section=path`、`?section=nomi`、`?section=numbering`、`?section=devices` 直达。
 7 项存储路径都支持手动填写或通过「选择目录」浏览服务器目录，选中后点击「保存路径配置」才生效。
-「业务规则设置」支持单据人员部门绑定，复用供应商见票付款规则、门店管理与原材料触屏录入设置；「消息通知设置」「系统安全设置」只提供已支持的入口和只读规则，不提供尚未实现的通知策略或安全开关。「模板与复制」中的入口沿用对应功能的权限。
+「业务规则设置」支持单据人员部门绑定，复用供应商见票付款规则、门店管理与原材料触屏录入设置；「系统安全设置」支持配置操作日志保留期限，保留内置登录与密码规则的只读展示；「消息通知设置」提供已有通知入口。「模板与复制」中的入口沿用对应功能的权限。
 
 系统路径配置保存在 SQLite 的 `system_settings` 表中。检测报告模块使用键 `reports.path` 保存报告根目录；银行卡背景图和银行图标分别使用 `bank_cards.bg_path`、`bank_cards.icon_path`；收款单附件和供应商付款单附件分别使用 `payment_receipts.attachment_path`、`supplier_payments.attachment_path`。相关上传接口读取当前目录，附件记录保留各文件原存储目录，因此修改配置不影响历史附件访问。默认目录分别为 `uploads/payment-receipts` 和 `uploads/supplier-payments`。
 
@@ -4710,6 +4710,22 @@ services:
 | `GET /api/admin/directory/document-personnel?role=sales` | 后台访问权限 | `role` 为 `sales` 或 `purchase`；按当前配置返回 `employees: [{ id, displayName }]` |
 
 ---
+
+### 15.9 操作日志保留期限
+
+- **URL**: `/api/settings/security`
+- **Method**: `GET` / `PUT`
+- **权限**: `admin.route.system.settings`
+- **入口**: 系统配置中心 → 系统安全设置
+- **配置键**: `system_settings` 中的 `security.operation_log_retention_days`。
+
+`GET` 返回 `{"success":true,"data":{"operationLogRetentionDays":null}}`，默认 `null`，界面显示「无（不自动清除）」。响应禁止缓存；读取配置不修改保留策略。
+
+`PUT` 请求为 `{"operationLogRetentionDays":30}`，只允许整数 `30`、`90`、`180`、`365` 或 `null`。例如 `30` 表示保留最近 30 天的操作日志，仅清理发生在 30 天以前的记录；`null` 表示不自动清除。界面显示「保留 30 天」「保留 90 天」等选项。接口不接受 `0`、字符串、布尔值、空请求或其他字段，校验失败返回 `400`，原配置保持不变。成功返回 `success`、服务端 `message` 和确认后的 `data.operationLogRetentionDays`，前端保存成功后再显示提示。
+
+后台在服务收到首个 API 请求后启动独立清理线程，随后每小时检查一次，不依赖继续访问操作日志页。保存策略后立即唤醒检查；服务停机时不执行清理，恢复启动后补清已过期日志。每批最多删除 1000 条，积压时每秒继续一批，每批重新读取当前策略并单独提交事务。
+
+到期按 `operation_logs.occurred_at` 的 UTC 时间计算，仅删除发生时间早于「当前时间减去所选保留期限」的记录。默认或无效配置均不自动删除；设置为「无」后后续批次不再清理，已经清理的日志不会恢复。自动清理仅处理操作日志，每次实际删除后保留一条「系统自动清理」记录，包含保留天数、截止时间和本批删除条数。修改保留策略也会记入账号安全日志。
 
 ## 16. 打印模板管理
 
@@ -5639,6 +5655,8 @@ offered -> accepted -> transferring -> completed
 ### 18.5 数据表与索引
 
 `operation_logs` 在数据库初始化时自动创建，主要保存 `occurred_at`、操作人快照、`module_code`、`action_code`、目标、请求来源与元数据、HTTP 状态和 `details_json`。日志读取按编号倒序分页。数据库维护了时间、操作人、模块/动作和目标索引。
+
+自动清理规则见 [15.9 操作日志保留期限](#159-操作日志保留期限)。自动清理记录的 `sourceSurface` 为 `system`，界面显示「系统」，动作复用 `clear`，不会修改业务单据或账务流水。
 
 ---
 

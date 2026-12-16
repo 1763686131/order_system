@@ -47,6 +47,7 @@ _RULES = (
     (r"/api/auth/logout", {"POST"}, "account_security", "账号安全", "account"),
     (r"/api/auth/password", {"PUT"}, "account_security", "账号安全", "account"),
     (r"/api/auth/profile", {"PUT"}, "account_security", "账号安全", "account"),
+    (r"/api/settings/security", {"PUT"}, "account_security", "账号安全", "system_security"),
     (
         r"/api/admin/users(?:/\d+(?:/password)?)?",
         {"POST", "PUT", "DELETE"},

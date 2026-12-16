@@ -323,7 +323,7 @@ function formatDateTime(value) {
 }
 
 function sourceName(value) {
-  return ({ admin: '后台', touch: '触屏端', web: '网页', api: 'API' })[value] || 'API'
+  return ({ admin: '后台', touch: '触屏端', web: '网页', api: 'API', system: '系统' })[value] || 'API'
 }
 
 function targetIdentifier(log) {
