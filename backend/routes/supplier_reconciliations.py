@@ -7,6 +7,7 @@ from flask import Blueprint, jsonify, request
 from routes.supplier_finance import finance_errors, serialize_transaction, supplier_row
 from utils.auth import current_identity, require_admin_permission
 from utils.db import get_db
+from utils.document_numbers import configured_document_number
 from utils.store_visibility import store_is_visible
 from utils.supplier_ledger import (
     FinanceError, amount, business_date, cents, check_scope, idempotent_result, now, save_operation, scope_sql,
@@ -101,12 +102,7 @@ def reconcile_values(conn, data):
 
 
 def next_number(conn, date):
-    prefix = "DZ" + date.replace("-", "")
-    suffixes = [row["document_no"][len(prefix):] for row in conn.execute(
-        "SELECT document_no FROM supplier_reconciliations WHERE document_no LIKE ?", (prefix + "%",)
-    )]
-    numeric = [int(value) for value in suffixes if value.isdigit()]
-    return prefix + f"{max(numeric or [0]) + 1:03d}"
+    return configured_document_number(conn, "supplier_reconciliation", date, reserve=True)
 
 
 @supplier_reconciliations_bp.route("/supplier-reconciliations/options")

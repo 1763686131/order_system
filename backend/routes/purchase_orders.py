@@ -11,6 +11,7 @@ from flask import Blueprint, jsonify, request
 
 from utils.auth import admin_permission_granted, current_identity, require_admin_permission
 from utils.db import get_db
+from utils.document_numbers import configured_document_number
 from utils.store_visibility import store_is_visible
 from utils.purchase_pricing import purchase_line_amounts
 from utils.notifications import create_audit_notifications, complete_audit_notifications
@@ -728,8 +729,11 @@ def _validate_audit_items(conn, items, store_id):
     return next(iter(supplier_ids)) if len(supplier_ids) == 1 else None
 
 
-def _make_order_no(order_date, order_id):
-    return f"CG{str(order_date).replace('-', '')[:8]}{int(order_id):04d}"
+def _make_order_no(conn, order_date, order_id, number_type="purchase_order"):
+    return configured_document_number(
+        conn, number_type, order_date,
+        sequence_value=order_id, exclude_id=order_id, reserve=True,
+    )
 
 
 def _active_order_payment(conn, order_id):
@@ -848,7 +852,7 @@ def _convert_independent_receipt(conn, receipt, items, finance):
         ),
     ).lastrowid
     conn.execute("UPDATE purchase_orders SET order_no = ?, purchase_review = ? WHERE id = ?",
-                 (_make_order_no(receipt["document_date"], order_id), receipt["purchase_review"], order_id))
+                 (_make_order_no(conn, receipt["document_date"], order_id), receipt["purchase_review"], order_id))
     _insert_items(conn, order_id, order_items)
     for order_item, inbound_item in zip(order_items, items):
         inbound_item["purchase_order_item_id"] = order_item["id"]
@@ -1214,7 +1218,10 @@ def _create_purchase_order(data, source_type):
                 if not values["order_no"]:
                     conn.execute(
                         "UPDATE purchase_orders SET order_no = ? WHERE id = ?",
-                        (_make_order_no(values["order_date"], order_id), order_id),
+                        (_make_order_no(
+                            conn, values["order_date"], order_id,
+                            "purchase_application" if source_type == "inbound-application" else "purchase_order",
+                        ), order_id),
                     )
                 _insert_items(conn, order_id, values["items"])
                 row = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (order_id,)).fetchone()

@@ -21,6 +21,7 @@ from utils.auth import (
     require_permission,
 )
 from utils.db import get_db
+from utils.document_numbers import configured_document_number
 from utils.sales_stock import ensure_stock_removable
 from utils.system_settings import allow_negative_raw_material
 from utils.store_visibility import store_is_visible, store_visibility_sql
@@ -904,7 +905,9 @@ def _insert_draft(conn, values):
         ),
     )
     outbound_id = cursor.lastrowid
-    document_no = f"YLCK{datetime.now().strftime('%Y%m%d')}{outbound_id:04d}"
+    document_no = configured_document_number(
+        conn, "material_outbound", _today(), sequence_value=outbound_id, exclude_id=outbound_id, reserve=True,
+    )
     conn.execute(
         "UPDATE material_outbounds SET document_no = ? WHERE id = ?",
         (document_no, outbound_id),
@@ -983,7 +986,9 @@ def _insert_admin_draft(
         ),
     )
     outbound_id = cursor.lastrowid
-    document_no = f"YLCK{datetime.now().strftime('%Y%m%d')}{outbound_id:04d}"
+    document_no = configured_document_number(
+        conn, "material_outbound", _today(), sequence_value=outbound_id, exclude_id=outbound_id, reserve=True,
+    )
     conn.execute(
         "UPDATE material_outbounds SET document_no = ? WHERE id = ?",
         (document_no, outbound_id),

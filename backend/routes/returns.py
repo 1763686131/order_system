@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from flask import Blueprint, jsonify, request
 
 from utils.db import get_db
+from utils.document_numbers import configured_document_number
 from utils.sales_stock import ensure_stock_removable
 from utils.store_visibility import store_is_visible, store_visibility_sql
 from utils.auth import current_identity, require_admin_permission
@@ -74,17 +75,7 @@ def _operator(conn):
 
 
 def _next_return_number(conn, return_date):
-    prefix = f'TH{return_date.replace("-", "")}'
-    rows = conn.execute(
-        'SELECT return_number FROM return_orders WHERE return_number LIKE ?',
-        (f'{prefix}%',),
-    ).fetchall()
-    sequence = 0
-    for row in rows:
-        suffix = str(row['return_number'] or '')[len(prefix):]
-        if suffix.isdigit():
-            sequence = max(sequence, int(suffix))
-    return f'{prefix}{sequence + 1:04d}'
+    return configured_document_number(conn, 'sales_return', return_date, reserve=True)
 
 
 def _serialize_item(row):

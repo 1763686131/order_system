@@ -3044,6 +3044,14 @@ def _ensure_document_numbers_schema(conn):
                 number TEXT PRIMARY KEY
             ) WITHOUT ROWID
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS document_number_counters (
+                type_key TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                sequence INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (type_key, scope)
+            ) WITHOUT ROWID
+        """)
         shipment_columns = {row[1] for row in conn.execute("PRAGMA table_info(logistics_shipments)")}
         if "shipment_no" not in shipment_columns:
             conn.execute("ALTER TABLE logistics_shipments ADD COLUMN shipment_no TEXT")

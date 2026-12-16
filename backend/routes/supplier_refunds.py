@@ -7,6 +7,7 @@ from flask import Blueprint, jsonify, request
 from routes.supplier_finance import finance_errors
 from utils.auth import current_identity, require_admin_permission
 from utils.db import get_db
+from utils.document_numbers import configured_document_number
 from utils.store_visibility import store_is_visible
 from utils.supplier_ledger import (
     FinanceError, amount, business_date, cents, check_scope, effective_sql,
@@ -127,13 +128,8 @@ def serialize_refund(conn, row):
     }
 
 
-def next_number(conn, date):
-    prefix = "TK" + date.replace("-", "")
-    values = [row["document_no"][len(prefix):] for row in conn.execute(
-        "SELECT document_no FROM supplier_refunds WHERE document_no LIKE ?", (prefix + "%",)
-    )]
-    suffixes = [int(value) for value in values if value.isdigit()]
-    return prefix + f"{max(suffixes or [0]) + 1:03d}"
+def next_number(conn, date, *, reserve=False):
+    return configured_document_number(conn, "supplier_refund", date, reserve=reserve)
 
 
 def post_refund_bank(conn, document, reverse=False):
@@ -291,7 +287,7 @@ def create_refund():
                 document_no,supplier_id,store_id,business_date,refund_date,bank_account_id,
                 account_name,refund_cents,credits_json,remark,created_by,created_at,updated_at
             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (next_number(conn, values["business_date"]), values["supplier_id"], values["store_id"],
+            (next_number(conn, values["business_date"], reserve=True), values["supplier_id"], values["store_id"],
              values["business_date"], values["refund_date"], values["bank_account_id"],
              values["account_name"], values["refund_cents"],
              json.dumps([{"creditTransactionId": row["id"], "amount": amount(value)}

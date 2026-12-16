@@ -136,6 +136,25 @@ class SalesStockTests(unittest.TestCase):
         self.assertEqual(rejected.status_code, 400)
         self.assertEqual(self.client.get(url).get_json()['data'], {'allowNegativeStock': True, 'allowNegativeRawMaterial': False})
 
+    def test_document_number_settings_merge_single_rule_updates(self):
+        url = '/api/settings/document-numbers'
+        original = self.client.get(url).get_json()['data']['rules']
+        sales, purchase = (next(rule for rule in original if rule['type'] == key)
+                           for key in ('sales_order', 'purchase_order'))
+
+        for rule, prefix in ((sales, 'xs'), (purchase, 'PO')):
+            saved = self.client.put(url, json={'rules': [dict(rule, prefix=prefix)]})
+            self.assertEqual(saved.status_code, 200, saved.get_json())
+            self.assertEqual(saved.get_json()['message'], '单号规则已保存')
+
+        expected = [dict(rule, prefix={'sales_order': 'XS', 'purchase_order': 'PO'}.get(rule['type'], rule['prefix']))
+                    for rule in original]
+        self.assertEqual(saved.get_json()['data']['rules'], expected)
+
+        rejected = self.client.put(url, json={'rules': [dict(sales, prefix='ALT'), dict(purchase, digits=0)]})
+        self.assertEqual(rejected.status_code, 400)
+        self.assertEqual(self.client.get(url).get_json()['data']['rules'], expected)
+
     def test_default_negative_stock_posts_shortfall_and_reverses_exact_locations(self):
         self._receipt((1, 4, 'A01', 'BATCH-A'))
         self._receipt((1, 20, 'A02', 'BATCH-B'), warehouse=2)

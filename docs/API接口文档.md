@@ -77,6 +77,7 @@
 
 ## 版本历史
 
+- **v5.20** (2026-12-16，业务单号规则配置) - 系统设置支持自定义 12 类单据的字母前缀、日期组成、尾号位数及随机/总序号/当天序号方式；新建单据即时使用规则，历史编号不变
 - **v5.19** (2026-10-28，公司资质自定义文件与二维码分享) - 新增资质目录、自定义标题/字段文件、分享设置与只读游客接口；明确默认关闭、稳定二维码链接、后台权限和数据库升级规则
 - **v5.18** (2026-10-17，固固助手 AI 订单草稿修订) - 新增 `POST /api/ai/order-draft/revise`；摘要阶段将当前草稿和最近修改上下文交给 AI 理解，支持追问及白名单字段更新，服务端校验结果，仍由用户检查并保存订单
 - **v5.17** (2026-10-17，固固助手（GuGu）服务器历史聊天与对话式订单整理) - 新增按用户隔离的历史聊天列表、读取、保存和删除接口；前端聊天自动保存、恢复后继续上下文；新增订单文字解析接口及字段确认流程，最终仍由用户在原订单页面检查并保存
@@ -3636,7 +3637,7 @@ supplierPayable = 所选明细供应商在 supplier_account_transactions 中的�
 
 | 参数 | 类型 | 草稿必填 | 审核必填 | 说明 |
 |------|------|------|------|------|
-| `documentNo` | string | 否 | 否 | 首批为空时由后端生成 `RK + YYYYMMDD + 至少三位ID`；同一采购订单后续批次由后端沿用首批单号，其他采购单/独立入库不得重号 |
+| `documentNo` | string | 否 | 否 | 首批为空时按系统「单号规则设置」生成；同一采购订单后续批次由后端沿用首批单号，其他采购单/独立入库不得重号 |
 | `documentDate` | string | 是 | 是 | 本批入库日期，使用 `YYYY-MM-DD`；补充入库默认当天并独立保存，`createdAt` 记录服务端保存时间 |
 | `type` | string | 是 | 是 | `raw-material` 或 `finished-product` |
 | `documentSource` | string | 否 | 否 | `purchase-order`、`other` 或 `production`；关联采购订单时由后端固定为 `purchase-order`。独立采购入库传 `other`；未指定的原材料入库按 `other`、成品入库按 `production` 处理 |
@@ -4455,7 +4456,7 @@ GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&p
 
 模块前缀：`/api/settings`
 
-后台「设置 → 系统设置」按栏目加载数据。默认打开「参数开关」；「路径参数设置」「固固助手 AI 配置」和超级管理员的「登录设备」分别支持 `?section=path`、`?section=nomi`、`?section=devices` 直达。
+后台「设置 → 系统设置」按栏目加载数据。默认打开「参数开关」；「路径参数设置」「固固助手 AI 配置」「单号规则设置」和超级管理员的「登录设备」分别支持 `?section=path`、`?section=nomi`、`?section=numbering`、`?section=devices` 直达。
 7 项存储路径都支持手动填写或通过「选择目录」浏览服务器目录，选中后点击「保存路径配置」才生效。
 「业务规则设置」复用供应商见票付款规则、门店管理与原材料触屏录入设置；「消息通知设置」「系统安全设置」只提供已支持的入口和只读规则，不提供尚未实现的通知策略或安全开关。「模板与复制」中的入口沿用对应功能的权限。
 
@@ -4672,6 +4673,31 @@ services:
 `PUT` 支持只提交其中一个开关，未提交的开关保留原值。例如 `{"allowNegativeRawMaterial": false}` 只关闭原材料负库存。参数必须为 JSON 布尔值，空请求或无效参数返回 `400`；提交多个开关时统一校验，在同一事务内保存。两个方法都返回完整参数，例如 `{"success": true, "data": {"allowNegativeStock": true, "allowNegativeRawMaterial": false}}`。
 
 开关保存后立即生效，不修改已有余额和单据。同仓后续入库会增加该仓的净库存。关闭开关不会清零历史负库存，原材料出库反审核仍可按原流水回补；入库反审核、采购退货等动作保留各自的库存规则。
+
+### 15.7 单号规则
+
+单号规则保存在 `system_settings` 的 `document_numbers.rules` 键中；运行序号保存在 `document_number_counters`，并在创建单据的数据库事务内推进。配置包括英文字母前缀、日期组成、尾号位数和尾号排列方式；位数是序号的最小展示宽度，不足时补零，超过时保留完整序号。随机模式生成数字尾号并检查重复；总序号模式跨日期递增；当天序号模式按单据日期递增，并要求编号显示完整年月日。规则接口只预览、不占用序号；只有成功保存单据时才提交对应序号。修改规则只影响之后新建的单据，既有单号不会重写。
+
+当前覆盖销售订单、物流发货单、采购订单、采购申请、采购入库/独立入库、原材料出库、销售退货、采购退货、收款单、供应商付款单、供应商退款单和供应商对账单，共 12 类。默认前缀、日期格式和序号位数沿用原有编号；采购订单/申请、入库和原材料出库沿用全局单据序号，销售、退货及往来款单据沿用按日序号。
+
+#### 获取单号规则
+
+- **URL**: `/api/settings/document-numbers`
+- **Method**: `GET`
+- **权限**: `admin.route.system.settings`
+- **响应**: `{ "success": true, "data": { "rules": [{ "type", "label", "prefix", "dateParts", "digits", "mode" }] } }`
+- `dateParts` 可选 `year`、`month`、`day`；`mode` 为 `random`、`total` 或 `daily`。
+
+#### 保存单号规则
+
+- **URL**: `/api/settings/document-numbers`
+- **Method**: `PUT`
+- **权限**: `admin.route.system.settings`
+- **请求**: `{ "rules": [{ "type", "prefix", "dateParts", "digits", "mode" }] }`，可提交一项或多项规则。服务端在同一事务内合并所提交的规则。
+- **响应**: 保存成功后返回 `success`、`message` 和 `data.rules`，其中 `data.rules` 为最新的完整规则列表。
+- 前缀限制为 1 至 12 位英文字母，位数限制为 1 至 12 的整数。
+
+在规则列表中点击「编辑」，在弹窗内点击「保存单号规则」即可提交当前规则。保存成功后，弹窗关闭，列表显示新规则，页面顶部提示服务端返回的消息。
 
 ---
 
@@ -6800,7 +6826,7 @@ SQLite 支持**多读一写**模式：
 | `POST` | `/api/supplier-payments/{id}/audit` | `admin.finance.supplier_payment.audit` |
 | `POST` | `/api/supplier-payments/{id}/reverse-audit` | `admin.finance.supplier_payment.reverse_audit` |
 
-列表接受 `supplierId/storeId/status/startDate/endDate/keyword`，返回 `{items,total}`；日期按 `businessDate`。详情直接返回付款对象；写入响应为 `{success,payment}`，首次新增返回 `201`。单号按 `FKYYYYMMDDNNN` 自动生成，取号接口接受 `date`，返回 `{documentNo}`。
+列表接受 `supplierId/storeId/status/startDate/endDate/keyword`，返回 `{items,total}`；日期按 `businessDate`。详情直接返回付款对象；写入响应为 `{success,payment}`，首次新增返回 `201`。单号按「单号规则设置」生成；取号接口接受 `date`，返回 `{documentNo}`。
 
 付款草稿示例：
 

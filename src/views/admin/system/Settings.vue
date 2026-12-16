@@ -33,12 +33,13 @@
 <script setup>
 import { computed, reactive } from 'vue'
 import { useRoute } from 'vue-router'
-import { Bell, Bot, ClipboardList, Folder, MonitorSmartphone, Printer, Shield, SlidersHorizontal } from '@lucide/vue'
+import { Bell, Bot, ClipboardList, Folder, Hash, MonitorSmartphone, Printer, Shield, SlidersHorizontal } from '@lucide/vue'
 import { useUserStore } from '@/stores/user'
 import ParameterSwitches from '@/components/admin/settings/ParameterSwitches.vue'
 import PathSettings from '@/components/admin/settings/PathSettings.vue'
 import AssistantSettings from '@/components/admin/settings/AssistantSettings.vue'
 import BusinessRuleSettings from '@/components/admin/settings/BusinessRuleSettings.vue'
+import NumberingSettings from '@/components/admin/settings/NumberingSettings.vue'
 import LoginDevices from '@/components/admin/settings/LoginDevices.vue'
 import SettingsOverview from '@/components/admin/settings/SettingsOverview.vue'
 import '@/components/admin/settings/settings.css'
@@ -54,6 +55,7 @@ const sections = [
   { id: 'nomi', title: '固固助手 AI 配置', desc: '配置 GuGu 智能业务助手的服务商、接口地址、密钥与默认模型', icon: Bot, panel: AssistantSettings, badge: '服务商' },
   { id: 'message', title: '消息通知设置', desc: '查看审核提醒与站内留言的接收入口', icon: Bell, panel: SettingsOverview, badge: '2 项' },
   { id: 'business', title: '业务规则设置', desc: '管理供应商付款规则、门店与原材料触屏录入配置', icon: ClipboardList, panel: BusinessRuleSettings, badge: '按权限' },
+  { id: 'numbering', title: '单号规则设置', desc: '自定义业务单据编号前缀、日期格式、位数和排列方式', icon: Hash, panel: NumberingSettings, badge: '12 类单据' },
   { id: 'security', title: '系统安全设置', desc: '查看登录与密码规则，管理角色权限和操作审计', icon: Shield, panel: SettingsOverview, badge: '系统规则' },
   { id: 'devices', title: '登录设备', desc: '查看后台与触屏端会话，撤销设备登录或清理历史记录', icon: MonitorSmartphone, panel: LoginDevices, badge: '管理员', superAdmin: true },
   { id: 'templates', title: '模板与复制', desc: '管理打印模板、Excel 导出模板及后台复制字段', icon: Printer, panel: SettingsOverview, badge: '快捷入口' }

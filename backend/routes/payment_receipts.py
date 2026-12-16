@@ -8,6 +8,7 @@ import uuid
 from flask import Blueprint, jsonify, request, send_from_directory
 
 from utils.db import get_db
+from utils.document_numbers import configured_document_number
 from utils.store_visibility import store_is_visible, store_visibility_sql
 from utils.auth import current_identity, require_admin_permission
 from utils.notifications import create_audit_notifications, complete_audit_notifications
@@ -57,22 +58,8 @@ def _operator(conn, default='系统用户'):
     return current_identity(default)
 
 
-def _next_document_no(conn, document_date):
-    prefix = f"SK{document_date.replace('-', '')}"
-    rows = conn.execute(
-        '''
-        SELECT document_no
-        FROM payment_receipts
-        WHERE document_no LIKE ?
-        ''',
-        (f'{prefix}%',)
-    ).fetchall()
-    sequence = 0
-    for row in rows:
-        suffix = str(row['document_no'] or '')[len(prefix):]
-        if suffix.isdigit():
-            sequence = max(sequence, int(suffix))
-    return f'{prefix}{sequence + 1:03d}'
+def _next_document_no(conn, document_date, *, reserve=False):
+    return configured_document_number(conn, "payment_receipt", document_date, reserve=reserve)
 
 
 def _receipt_row(conn, receipt_id):
@@ -435,7 +422,7 @@ def create_payment_receipt():
             with get_db() as conn:
                 conn.execute('BEGIN IMMEDIATE')
                 values = _validate_values(conn, data)
-                document_no = _next_document_no(conn, values['document_date'])
+                document_no = _next_document_no(conn, values['document_date'], reserve=True)
                 now = datetime.now().isoformat(timespec='seconds')
                 cursor = conn.execute(
                     '''

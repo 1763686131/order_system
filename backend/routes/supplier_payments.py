@@ -8,6 +8,7 @@ from flask import Blueprint, current_app, jsonify, request, send_from_directory
 
 from utils.auth import current_identity, require_admin_permission, require_any_admin_permission
 from utils.db import get_db
+from utils.document_numbers import configured_document_number
 from utils.store_visibility import store_is_visible
 from utils.runtime_paths import upload_directory
 from utils.supplier_ledger import (
@@ -77,11 +78,8 @@ def serialize_payment(conn, row):
     return result
 
 
-def next_number(conn, date):
-    prefix = "FK" + date.replace("-", "")
-    rows = conn.execute("SELECT document_no FROM supplier_payments WHERE document_no LIKE ?", (prefix + "%",))
-    suffixes = [str(row["document_no"])[len(prefix):] for row in rows]
-    return prefix + f"{max([int(value) for value in suffixes if value.isdigit()] or [0]) + 1:03d}"
+def next_number(conn, date, *, reserve=False):
+    return configured_document_number(conn, "supplier_payment", date, reserve=reserve)
 
 
 def payment_values(conn, data):
@@ -289,7 +287,7 @@ def create_payment():
         if replay:
             return jsonify(replay)
         values, entries = payment_values(conn, data)
-        document_no = next_number(conn, values[2])
+        document_no = next_number(conn, values[2], reserve=True)
         cursor = conn.execute(
             """INSERT INTO supplier_payments (
                 document_no, supplier_id, store_id, business_date, payment_date, bank_account_id, account_name,

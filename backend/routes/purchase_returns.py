@@ -6,6 +6,7 @@ from flask import Blueprint, jsonify, request
 
 from utils.auth import current_identity, require_admin_permission
 from utils.db import get_db
+from utils.document_numbers import configured_document_number
 from utils.store_visibility import store_is_visible
 from utils.supplier_ledger import (
     FinanceError, amount, business_date, cents, check_scope, effective_sql,
@@ -170,10 +171,7 @@ def serialize_return(conn, row):
 
 
 def next_document_no(conn, date):
-    prefix = "TH" + date.replace("-", "")
-    rows = conn.execute("SELECT document_no FROM purchase_returns WHERE document_no LIKE ?", (prefix + "%",))
-    suffixes = [str(row["document_no"])[len(prefix):] for row in rows]
-    return prefix + f"{max([int(value) for value in suffixes if value.isdigit()] or [0]) + 1:03d}"
+    return configured_document_number(conn, "purchase_return", date, reserve=True)
 
 
 def replace_items(conn, return_id, items):

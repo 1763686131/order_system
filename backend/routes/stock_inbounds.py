@@ -10,6 +10,7 @@ from flask import Blueprint, jsonify, request
 
 from utils.access_scope import accessible_scope_ids, can_access_scope
 from utils.db import get_db
+from utils.document_numbers import configured_document_number
 from utils.db_helper import read_products
 from utils.store_visibility import active_store_sql, active_stores_only, store_is_visible, store_visibility_sql
 from utils.purchase_pricing import purchase_line_amounts
@@ -980,7 +981,10 @@ def _document_insert(conn, values):
         (values['settlement_type'], values['settlement_remark'], inbound_id),
     )
     if not values['document_no']:
-        generated = f"RK{values['document_date'].replace('-', '')[:8]}{inbound_id:03d}"
+        generated = configured_document_number(
+            conn, "stock_inbound", values['document_date'],
+            sequence_value=inbound_id, exclude_id=inbound_id, reserve=True,
+        )
         _validate_document_number(conn, generated, purchase_order_id, inbound_id)
         conn.execute('UPDATE stock_inbounds SET document_no = ? WHERE id = ?', (generated, inbound_id))
     _insert_items(conn, inbound_id, values['receipt_type'], values['items'])

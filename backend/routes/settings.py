@@ -11,6 +11,11 @@ from utils.auth import (
 from utils import ai_client, ai_config
 from utils.ai_secrets import decrypt_api_key
 from utils.db import get_db
+from utils.document_numbers import (
+    document_number_types,
+    get_document_number_rules,
+    save_document_number_rules,
+)
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
 from utils.system_settings import (
     ALLOW_NEGATIVE_RAW_MATERIAL_KEY,
@@ -84,6 +89,33 @@ def _parameter_values(conn):
         "allowNegativeStock": allow_negative_stock(conn),
         "allowNegativeRawMaterial": allow_negative_raw_material(conn),
     }
+
+
+@settings_bp.route("/document-numbers", methods=["GET"])
+@require_admin_permission(SETTINGS_PERMISSION)
+def get_document_number_settings():
+    with get_db() as conn:
+        rules = get_document_number_rules(conn)
+        data = [{**item, **rules[item["type"]]} for item in document_number_types()]
+    response = jsonify({"success": True, "data": {"rules": data}})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@settings_bp.route("/document-numbers", methods=["PUT"])
+@require_admin_permission(SETTINGS_PERMISSION)
+def save_document_number_settings():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "message": "单号规则格式不正确"}), 400
+    try:
+        with get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rules = save_document_number_rules(conn, data.get("rules"))
+            result = [{**item, **rules[item["type"]]} for item in document_number_types()]
+    except ValueError as error:
+        return jsonify({"success": False, "message": str(error)}), 400
+    return jsonify({"success": True, "message": "单号规则已保存", "data": {"rules": result}})
 
 
 @settings_bp.route("/ai", methods=["GET"])

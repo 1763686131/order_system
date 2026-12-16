@@ -46,6 +46,12 @@ let paths = {
 }
 const chosenPaths = Object.fromEntries(Object.keys(paths).map(key => [key, '/data/' + key]))
 let invoice = false
+let numberRules = [
+  { type: 'sales_order', label: '销售订单', prefix: 'ZG', dateParts: ['year', 'month', 'day'], digits: 3, mode: 'daily' },
+  { type: 'purchase_order', label: '采购订单', prefix: 'CG', dateParts: ['year', 'month', 'day'], digits: 4, mode: 'total' }
+]
+let finishRuleSave
+const ruleSavedMessage = '销售订单编号规则已更新'
 let ai = { provider: 'test', baseUrl: 'https://mock.invalid/v1', model: 'test-model', configured: false,
   activeProvider: 'test', activeConfigured: false, providers: [{ id: 'test', name: '测试服务商' }] }
 let sessions = Array.from({ length: 23 }, (_, index) => ({
@@ -80,6 +86,16 @@ request.defaults.adapter = async config => {
   } else if (url === '/supplier-finance/rules') {
     if (method === 'PUT') invoice = body.paymentRequireInvoice
     data = { paymentRequireInvoice: invoice }
+  } else if (url === '/settings/document-numbers') {
+    if (method === 'PUT') {
+      const accepted = await new Promise(resolve => { finishRuleSave = resolve })
+      finishRuleSave = null
+      if (accepted) numberRules = numberRules.map(rule => ({ ...rule, ...body.rules.find(item => item.type === rule.type) }))
+      data = accepted ? { success: true, message: ruleSavedMessage, data: { rules: numberRules } }
+        : { success: false, message: '规则保存失败，请重试' }
+    } else {
+      data = { success: true, data: { rules: numberRules } }
+    }
   } else if (url === '/settings/login-devices') {
     data = { success: true, data: sessions }
   } else if (url.startsWith('/settings/login-devices/')) {
@@ -153,7 +169,7 @@ async function section(id) {
 try {
   await waitFor(() => select('#allowNegativeStock'), 'initial switch')
   const nav = select('.sc-nav')
-  assert(all('a', nav).length === 8, 'Super administrator must see eight sections')
+  assert(all('a', nav).length === 9, 'Super administrator must see nine sections')
   assert(calls.filter(call => call.url.startsWith('/settings/')).map(call => call.url).join() === '/settings/parameters', 'Only the initial panel should fetch data')
   assert(nav.getBoundingClientRect().right < select('.sc-panel').getBoundingClientRect().left, 'Desktop panel must appear beside the navigation')
   const layout = select('.system-settings')
@@ -172,7 +188,7 @@ try {
     const dialog = select('dialog[open]')
     await waitFor(() => select('.directory-item', dialog), 'server directories')
     click(button(path, dialog), path)
-    await waitFor(() => select('code', dialog).textContent === path && !button('使用当前目录', dialog).disabled, 'selected directory')
+    await waitFor(() => select('code', dialog)?.textContent === path && !button('使用当前目录', dialog).disabled, 'selected directory')
     click(button('使用当前目录', dialog), 'apply directory')
     await nextTick()
     expectedDraft[key] = path
@@ -191,6 +207,36 @@ try {
   await waitFor(() => !switches.allowNegativeStock && button('保存参数').disabled, 'stored switches')
   assert(switches.allowNegativeRawMaterial, 'Unchanged switch must not be altered')
   checks.push('desktop/mobile layout', 'deferred API reads', 'all seven directory pickers and field isolation', 'seven tests and save', 'switch draft retained and saved')
+
+  await section('numbering')
+  await waitFor(() => all('.rules-table tbody tr').length === 2, 'number rules')
+  const numberDialog = select('.number-rule-dialog')
+  const numberRows = all('.rules-table tbody tr')
+  const editSalesRule = button('编辑', numberRows[0])
+  assert(all('button', select('.sc-panel')).every(el => !el.textContent.includes('保存单号规则')), 'Save belongs inside the editing dialog')
+  click(editSalesRule, 'edit sales number rule')
+  await nextTick()
+  const prefix = select('input[type="text"]', numberDialog)
+  const saveRule = select('button[type="submit"]', numberDialog)
+  input(prefix, 'xs')
+  await nextTick()
+  click(saveRule, 'save current number rule')
+  await waitFor(() => finishRuleSave && saveRule.disabled, 'pending rule save')
+  assert(numberDialog.open && numberRows[0].textContent.includes('ZG'), 'Keep original rule visible until the server confirms')
+  assert(!select('.page-notice'), 'Success must wait for the server')
+  finishRuleSave(false)
+  await waitFor(() => select('[role="alert"]', numberDialog) && !saveRule.disabled, 'failed rule save')
+  assert(numberDialog.open && prefix.value === 'xs' && select('[role="alert"]', numberDialog).textContent === '规则保存失败，请重试', 'Failed save must retain the draft and show the server error')
+  click(saveRule, 'retry rule save')
+  await waitFor(() => finishRuleSave, 'pending retry')
+  finishRuleSave(true)
+  await waitFor(() => !numberDialog.open && select('.page-notice'), 'rule save confirmation')
+  const ruleUpdates = calls.filter(call => call.method === 'PUT' && call.url === '/settings/document-numbers')
+  assert(ruleUpdates.length === 2 && ruleUpdates.every(call => call.body.rules.length === 1 && call.body.rules[0].type === 'sales_order' && call.body.rules[0].prefix === 'XS'), 'Each save must submit just the current rule')
+  assert(numberRows[0].textContent.includes('XS') && numberRows[1].textContent.includes('CG'), 'Successful response must refresh the rule list')
+  const ruleNotice = select('.page-notice')
+  assert(ruleNotice.textContent.trim() === ruleSavedMessage && ruleNotice.getAttribute('role') === 'status' && getComputedStyle(ruleNotice).position === 'fixed', 'Server message must appear in the top notice')
+  checks.push('per-rule save, error retry, server success notice')
 
   await router.push({ name: 'admin-settings', query: { section: 'nomi' } })
   await waitFor(() => select('#settings-ai-key'), 'AI deep link')
