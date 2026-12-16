@@ -16,6 +16,7 @@ from utils.document_numbers import (
     get_document_number_rules,
     save_document_number_rules,
 )
+from utils.document_personnel import get_personnel_department, set_personnel_department
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
 from utils.system_settings import (
     ALLOW_NEGATIVE_RAW_MATERIAL_KEY,
@@ -89,6 +90,51 @@ def _parameter_values(conn):
         "allowNegativeStock": allow_negative_stock(conn),
         "allowNegativeRawMaterial": allow_negative_raw_material(conn),
     }
+
+
+PERSONNEL_FIELDS = {"salesDepartmentId": "sales", "purchaseDepartmentId": "purchase"}
+
+
+def _document_personnel_values(conn):
+    departments = conn.execute(
+        "SELECT id, name FROM departments WHERE status = 'active' ORDER BY sort_order, id"
+    ).fetchall()
+    return {
+        **{field: get_personnel_department(conn, role) for field, role in PERSONNEL_FIELDS.items()},
+        "departments": [dict(department) for department in departments],
+    }
+
+
+@settings_bp.route("/document-personnel", methods=["GET"])
+@require_admin_permission(SETTINGS_PERMISSION)
+def get_document_personnel_settings():
+    with get_db() as conn:
+        data = _document_personnel_values(conn)
+    response = jsonify({"success": True, "data": data})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@settings_bp.route("/document-personnel", methods=["PUT"])
+@require_admin_permission(SETTINGS_PERMISSION)
+def save_document_personnel_settings():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data or set(data) - PERSONNEL_FIELDS.keys():
+        return jsonify({"success": False, "message": "请选择要保存的单据人员部门"}), 400
+
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        result = _document_personnel_values(conn)
+        department_ids = {department["id"] for department in result["departments"]}
+        for department_id in data.values():
+            if department_id is not None and (type(department_id) is not int or department_id not in department_ids):
+                return jsonify({"success": False, "message": "所选部门不存在或已停用，请重新选择"}), 400
+
+        for field, department_id in data.items():
+            set_personnel_department(conn, PERSONNEL_FIELDS[field], department_id)
+            result[field] = department_id
+
+    return jsonify({"success": True, "message": "单据人员部门绑定已保存", "data": result})
 
 
 @settings_bp.route("/document-numbers", methods=["GET"])

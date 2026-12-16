@@ -1,6 +1,7 @@
 import { ref, computed, inject, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
+import { loadDocumentPersonnel } from '@/api/documentPersonnel'
 import { useOrderDraftStore } from '@/stores/orderDraft'
 import { useUserStore } from '@/stores/user'
 import { toChineseMoney } from '@/utils/chineseMoney'
@@ -120,8 +121,8 @@ export function useSalesDocument(props) {
   const units = ref([])
   const packagingUnits = ref([])
   const bankAccounts = ref([])
-  const employees = ref([])
-  const departments = ref([])
+  const salesPeople = ref([])
+  const personnelUnavailable = ref(false)
   
   const DEFAULT_PACKAGING_OPTIONS = ['无', '桶装', '纸箱', '托盘', '袋装']
   const logisticsServiceOptions = [
@@ -202,18 +203,6 @@ export function useSalesDocument(props) {
   watch(currentCreatorName, creator => {
     formData.value.creator = creator
   }, { immediate: true })
-  
-  const salesPeople = computed(() => {
-    const salesDepartmentIds = new Set(
-      departments.value
-        .filter(department => department.name === '销售部')
-        .map(department => String(department.id))
-    )
-    return employees.value.filter(employee =>
-      employee.displayName &&
-      (employee.departmentIds || []).some(id => salesDepartmentIds.has(String(id)))
-    )
-  })
   
   const packagingOptions = computed(() => {
     const customPackaging = packagingUnits.value
@@ -886,24 +875,12 @@ export function useSalesDocument(props) {
     }
   }
   
-  const loadOrderDirectory = async () => {
+  const loadSalesPeople = async () => {
     try {
-      const response = await request.get('/admin/directory')
-      departments.value = Array.isArray(response?.departments)
-        ? response.departments
-        : []
-      employees.value = Array.isArray(response?.employees)
-        ? response.employees.map(employee => ({
-            ...employee,
-            departmentIds: Array.isArray(employee.departmentIds)
-              ? employee.departmentIds.map(Number).filter(Number.isFinite)
-              : []
-          }))
-        : []
+      salesPeople.value = await loadDocumentPersonnel('sales')
     } catch (error) {
-      console.warn('加载员工目录失败:', error)
-      departments.value = []
-      employees.value = []
+      console.warn('加载业务员失败:', error)
+      personnelUnavailable.value = true
     }
   }
   
@@ -1972,7 +1949,7 @@ export function useSalesDocument(props) {
       loadProducts(),
       loadUnits(),
       loadBankAccounts(),
-      loadOrderDirectory()
+      loadSalesPeople()
     ])
   
     const guGuDraft = readGuGuOrderDraft()
@@ -2019,7 +1996,12 @@ export function useSalesDocument(props) {
       }
     }
 
-    if (!isEditMode.value && !orderNumberEdited) await generateNewOrderNumber()
+    if (!isEditMode.value) {
+      if (!personnelUnavailable.value && !salesPeople.value.some(employee => employee.displayName === formData.value.salesPerson)) {
+        formData.value.salesPerson = ''
+      }
+      if (!orderNumberEdited) await generateNewOrderNumber()
+    }
   
     draftReady.value = true
     persistDraft()
@@ -2120,8 +2102,7 @@ export function useSalesDocument(props) {
     units,
     packagingUnits,
     bankAccounts,
-    employees,
-    departments,
+    personnelUnavailable,
     DEFAULT_PACKAGING_OPTIONS,
     logisticsServiceOptions,
     ORDER_FORM_DEFAULTS_STORAGE_KEY,
@@ -2193,7 +2174,6 @@ export function useSalesDocument(props) {
     loadProducts,
     loadUnits,
     loadBankAccounts,
-    loadOrderDirectory,
     loadOrderData,
     getUnitName,
     handlePackagingChange,

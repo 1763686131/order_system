@@ -277,12 +277,12 @@
 
         <div class="bottom-info-bar">
           <div class="finance-row-full" :class="{ 'has-inbound-settlement': isWarehouseInboundAudit }">
-            <label v-if="isSalesDocument && (ui.salesPeople.length || ui.form.salesPerson)" class="info-group salesperson-field">
+            <label v-if="isSale || (isReturn && (ui.salesPeople.length || ui.form.salesPerson))" class="info-group salesperson-field">
               <span>业务员</span>
               <span class="salesperson-control">
                 <span class="salesperson-sizer" aria-hidden="true">{{ salespersonLabel }}</span>
                 <select v-model="ui.form.salesPerson" @change="dismissHint('salesPerson')">
-                  <option value="">请选择业务员</option>
+                  <option value="">{{ salespersonPlaceholder }}</option>
                   <option v-if="ui.form.salesPerson && !ui.salesPeople.some(employee => employee.displayName === ui.form.salesPerson)" :value="ui.form.salesPerson">{{ ui.form.salesPerson }}（历史记录）</option>
                   <option v-for="employee in ui.salesPeople" :key="employee.id" :value="employee.displayName">{{ employee.displayName }}</option>
                 </select>
@@ -294,9 +294,9 @@
               <span class="salesperson-control">
                 <span class="salesperson-sizer" aria-hidden="true">{{ purchasePersonLabel }}</span>
                 <select v-model="ui.form.purchaser">
-                  <option value="">请选择采购人</option>
+                  <option value="">{{ purchasePersonPlaceholder }}</option>
                   <option v-if="ui.form.purchaser && !ui.purchasePeople.some(employee => employee.displayName === ui.form.purchaser)" :value="ui.form.purchaser">{{ ui.form.purchaser }}（历史记录）</option>
-                  <option v-for="employee in ui.purchasePeople" :key="employee.id || employee.username" :value="employee.displayName">{{ employee.displayName }}</option>
+                  <option v-for="employee in ui.purchasePeople" :key="employee.id" :value="employee.displayName">{{ employee.displayName }}</option>
                 </select>
               </span>
             </label>
@@ -576,14 +576,18 @@ const handlePurchaseProductInput = (index, event) => {
   ui.onProductInput(index)
   dismissHint(`item-product-${index}`)
 }
+const salespersonPlaceholder = computed(() => ui.personnelUnavailable ? '加载失败，请刷新'
+  : isSale.value && !ui.salesPeople.length ? '暂无可选业务员' : '请选择业务员')
+const purchasePersonPlaceholder = computed(() => ui.personnelUnavailable ? '加载失败，请刷新'
+  : !ui.purchasePeople.length ? '暂无可选采购人' : '请选择采购人')
 const salespersonLabel = computed(() => {
   const name = ui.form.salesPerson
-  if (!name) return '请选择业务员'
+  if (!name) return salespersonPlaceholder.value
   return ui.salesPeople.some(employee => employee.displayName === name) ? name : `${name}（历史记录）`
 })
 const purchasePersonLabel = computed(() => {
   const name = ui.form.purchaser
-  if (!name) return '请选择采购人'
+  if (!name) return purchasePersonPlaceholder.value
   return ui.purchasePeople.some(employee => employee.displayName === name) ? name : `${name}（历史记录）`
 })
 const latestReview = computed(() => ui.form.reviewHistory?.at(-1))

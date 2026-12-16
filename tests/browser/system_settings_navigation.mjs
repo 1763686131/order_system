@@ -46,6 +46,9 @@ let paths = {
 }
 const chosenPaths = Object.fromEntries(Object.keys(paths).map(key => [key, '/data/' + key]))
 let invoice = false
+let personnel = { salesDepartmentId: null, purchaseDepartmentId: null }
+const departments = [{ id: 1, name: '销售部' }, { id: 2, name: '财务部' }]
+const personnelSavedMessage = '单据人员部门绑定已保存'
 let numberRules = [
   { type: 'sales_order', label: '销售订单', prefix: 'ZG', dateParts: ['year', 'month', 'day'], digits: 3, mode: 'daily' },
   { type: 'purchase_order', label: '采购订单', prefix: 'CG', dateParts: ['year', 'month', 'day'], digits: 4, mode: 'total' }
@@ -86,6 +89,9 @@ request.defaults.adapter = async config => {
   } else if (url === '/supplier-finance/rules') {
     if (method === 'PUT') invoice = body.paymentRequireInvoice
     data = { paymentRequireInvoice: invoice }
+  } else if (url === '/settings/document-personnel') {
+    if (method === 'PUT') personnel = { ...personnel, ...body }
+    data = { success: true, message: personnelSavedMessage, data: { ...personnel, departments } }
   } else if (url === '/settings/document-numbers') {
     if (method === 'PUT') {
       const accepted = await new Promise(resolve => { finishRuleSave = resolve })
@@ -259,13 +265,33 @@ try {
   await section('business')
   assert(select('.sc-panel a[href="/admin/stores"]'), 'Store configuration must link to the existing store manager')
   await waitFor(() => select('#settings-invoice-rule'), 'invoice rule')
+  const departmentSelects = () => all('.personnel-fields select')
+  await waitFor(() => departmentSelects().length === 2, 'separate personnel bindings')
+  assert(departmentSelects().every(field => field.selectedOptions[0].textContent.includes('全部员工')), 'Both roles default to all employees')
+  const changeDepartment = (field, index) => {
+    field.selectedIndex = index
+    field.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  changeDepartment(departmentSelects()[0], 2)
+  changeDepartment(departmentSelects()[1], 1)
+  await nextTick()
+  click(button('保存业务规则'), 'save department bindings')
+  await waitFor(() => select('.sc-footer-status').textContent.includes(personnelSavedMessage), 'server confirmation')
+  assert(personnel.salesDepartmentId === 2 && personnel.purchaseDepartmentId === 1, 'Each role saves its own department ID')
+  assert(count('PUT', '/supplier-finance/rules') === 0, 'Saving departments must not resubmit the invoice rule')
+  changeDepartment(departmentSelects()[0], 0)
+  await nextTick()
+  click(button('保存业务规则'), 'clear sales department')
+  await waitFor(() => button('保存业务规则').disabled && personnel.salesDepartmentId === null, 'clear persisted binding')
+  const lastPersonnelWrite = calls.filter(call => call.method === 'PUT' && call.url === '/settings/document-personnel').at(-1)
+  assert(JSON.stringify(lastPersonnelWrite.body) === '{"salesDepartmentId":null}' && personnel.purchaseDepartmentId === 1, 'Clearing one binding must not save the other')
   click(select('#settings-invoice-rule'), 'change invoice rule')
   await nextTick()
   click(button('保存业务规则'), 'save invoice rule')
   await waitFor(() => invoice, 'stored invoice rule')
   click(select('.sc-panel a[href*="settings=touch"]'), 'open touch configuration')
   await waitFor(() => select('#outboundSettingsTitle'), 'existing material-outbound dialog')
-  checks.push('AI deep link and masked key', 'notification/message/copy shortcuts', 'read-only security policy', 'invoice save', 'touch settings shortcut')
+  checks.push('AI deep link and masked key', 'notification/message/copy shortcuts', 'read-only security policy', 'personnel bindings and confirmation', 'invoice save', 'touch settings shortcut')
 
   await router.push({ name: 'admin-settings', query: { section: 'devices' } })
   const rows = () => all('.device-table tbody tr')

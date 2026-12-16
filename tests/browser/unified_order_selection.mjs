@@ -231,9 +231,9 @@ request.defaults.adapter = async config => {
     { id: 1, storeId: 1, value: 'Test account', label: 'Test account', isDefault: true },
     { id: 2, storeId: 2, value: 'Other account', label: 'Other account', isDefault: true }
   ] }
-  if (creating && config.url === '/admin/directory') data = {
-    departments: [{ id: 1, name: '销售部' }],
-    employees: [{ id: 1, displayName: 'Test salesperson', departmentIds: [1] }]
+  if (creating && config.url === '/admin/directory/document-personnel') {
+    assert(config.params?.role === 'sales', 'The mobile wizard must fetch the sales-specific options')
+    data = { success: true, employees: [{ id: 1, displayName: 'Test salesperson' }, { id: 2, displayName: 'Finance employee' }] }
   }
   if (creating && config.url === '/orders' && config.method === 'post') {
     createAttempts++
@@ -595,6 +595,7 @@ const checkMobileCreation = async () => {
   await setValue(wizardField('项目名称'), 'New project')
   await setValue(wizardField('商品包装'), '纸箱')
   await setValue(wizardField('物流服务'), '用户自提', 'change')
+  assert([...wizardField('业务员').options].some(option => option.value === 'Finance employee'), 'The mobile wizard must not filter returned candidates to the sales department')
   await setValue(wizardField('业务员'), 'Test salesperson', 'change')
   if (taxed) {
     wizardField('含税订单').click()

@@ -29,7 +29,13 @@ export const request=async c=>{
  const url=c.url
  if(url==='/purchase-orders/131/available-inbound')return {...prior,items:[line(1000,500)]}
  if(url==='/purchase-orders')return orders
- if(url==='/purchase-orders/131')return state.mode==='regular'?{...prior,sourceType:'purchase-order',status:'draft'}:prior
+ if(url==='/purchase-orders/131')return state.mode==='regular'?{...prior,sourceType:'purchase-order',status:'draft',purchaser:'原采购人'}:prior
+ if(url==='/admin/directory/document-personnel'){
+  const isSale=state.mode==='sales'||state.mode==='sales-empty'
+  if(c.params?.role!==(isSale?'sales':'purchase'))throw Error('Wrong personnel role')
+  const employees=state.mode==='sales-empty'?[]:[{id:1,displayName:isSale?'财务成员':'采购成员'}]
+  return {success:true,employees}
+ }
  if(url==='/suppliers')return Array.from({length:19},(_,i)=>({id:i+1,supplierName:'供应商'+i,phone:'1861610'+i}))
  if(url==='/products')return [{id:9,storeIds:[1],name:'成品九号',code:'FINISH-9',unit:'件'}]
  if(url==='/stock-inbounds')return []
@@ -72,7 +78,14 @@ async function mount(scenario,layout){
  if(scenario==='restore' && state.legacy){const key='admin_business_document_drafts',d=JSON.parse(sessionStorage.getItem(key));Object.assign(d['purchase-order'].form.items[0],{showDropdown:true,filteredProducts:[{name:'old'}]});sessionStorage.setItem(key,JSON.stringify(d))}
  state.mode=scenario;state.sent=null;state.ui=null;state.fail=false
  route.query={}
- const list=['orders','reason','inbound'].includes(scenario);app=createApp(list?List:Form,list?{mode:scenario==='inbound'?'inbound':'orders'}:scenario==='receipt'?{documentType:'purchase',purchaseOrderId:131}:scenario==='independent'?{documentType:'purchase'}:scenario==='sales'?{documentType:'sale'}:{documentType:'purchase-order',action:'edit',documentId:131,applicationMode:scenario!=='regular'})
+ const list=['orders','reason','inbound'].includes(scenario)
+ const props=list?{mode:scenario==='inbound'?'inbound':'orders'}
+  :scenario==='receipt'?{documentType:'purchase',purchaseOrderId:131}
+  :scenario==='independent'?{documentType:'purchase'}
+  :['sales','sales-empty'].includes(scenario)?{documentType:'sale'}
+  :scenario==='new-purchase'?{documentType:'purchase-order'}
+  :{documentType:'purchase-order',action:'edit',documentId:131,applicationMode:scenario!=='regular'}
+ app=createApp(list?List:Form,props)
  app.config.errorHandler=err=>{state.error=err.stack||String(err)}
  app.use(createPinia())
  app.directive('table-layout',layout?wrap:{})
@@ -149,13 +162,14 @@ const substitutions=[
 await build({
  configFile:false,logLevel:'warn',define:{'process.env.NODE_ENV':JSON.stringify('production')},
  plugins:[{name:'fixture',enforce:'pre',
-  resolveId(id){
+  resolveId(id,importer){
    if(id==='perf-entry'||id.replaceAll('\\','/').endsWith('/perf-entry'))return '\0perf-entry'
    if(id==='fixture-data')return '\0fixture-data'
    if(id.endsWith('PrintTemplateSelector.vue'))return '\0fixture-print'
    if(id==='vue-router')return '\0fixture-router'
    if(id===src+'/composables/documents/useBusinessDocument.js')return id
    const normalized=id.replaceAll('\\','/')
+   if(normalized==='./request'&&importer?.replaceAll('\\','/').startsWith(src+'/api/'))return '\0fixture-request'
    for(const [re,to] of substitutions)if(re.test(normalized))return to
   },
   load(id){return virtual[id]}
@@ -352,7 +366,16 @@ const aligned=label=>{
     assert(all('.customer-option').length===1&&$('.customer-option').textContent.includes('供应商17'),'supplier filter')
     await click($('.customer-option'))
     assert(input.value==='供应商17'&&!$('.customer-dropdown'),'supplier selection '+input.value)
-    return 'tax columns, supplier search, paging, selection OK'
+    const purchaser=$('.purchaser-field select')
+    assert(purchaser?.value==='原采购人' && purchaser.selectedOptions[0].textContent.includes('历史记录') && [...purchaser.options].some(option=>option.value==='采购成员'),'recorded purchaser or current candidates lost')
+    return 'tax columns, supplier search, paging, selection and recorded purchaser OK'
+  },
+  async function verifyNewPurchasePersonnel(){
+    localStorage.clear()
+    await mount('new-purchase',true)
+    const purchaser=$('.purchaser-field select')
+    assert(purchaser?.value==='' && [...purchaser.options].map(option=>option.value).join(',')===',采购成员','purchase candidates '+purchaser?.outerHTML)
+    return 'new purchase offers only the configured candidates'
   },
   async function verifyTabs(){
     localStorage.clear()
@@ -406,6 +429,8 @@ const aligned=label=>{
     localStorage.clear()
     await mount('sales',true)
     const ui=state.ui
+    const salesperson=$('.salesperson-field select')
+    assert(salesperson && [...salesperson.options].map(option=>option.value).join(',')===',财务成员','sales candidates')
     const count=ui.form.items.length
     const input=$('input[aria-label="行备注"]')
     await type(input,'销售备注')
@@ -415,7 +440,10 @@ const aligned=label=>{
     await click(all('button[aria-label="删除此行"]')[1])
     assert(ui.form.items.length===count,'sales remove')
     aligned('sale')
-    return 'sale remark, add/remove and totals alignment OK'
+    await mount('sales-empty',true)
+    const emptySelect=$('.salesperson-field select')
+    assert(emptySelect?.options.length===1 && emptySelect.options[0].textContent==='暂无可选业务员','empty department')
+    return 'sale remark, add/remove, totals alignment, filtered and empty personnel options OK'
   }
  ]
  for(const check of checks){

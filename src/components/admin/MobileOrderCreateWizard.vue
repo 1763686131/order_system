@@ -67,7 +67,7 @@
                   </label>
                   <label class="field">
                     <span>业务员</span>
-                    <select v-model="form.salesPerson" aria-label="业务员"><option value="">未指定</option><option v-for="employee in salesPeople" :key="employee.id" :value="employee.displayName">{{ employee.displayName }}</option></select>
+                    <select v-model="form.salesPerson" aria-label="业务员"><option value="">{{ salesPeople.length ? '未指定' : '暂无可选业务员' }}</option><option v-for="employee in salesPeople" :key="employee.id" :value="employee.displayName">{{ employee.displayName }}</option></select>
                   </label>
                   <label class="field">
                     <span>结算账户</span>
@@ -98,6 +98,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowLeft, ArrowRight, RefreshCw, Search, X } from '@lucide/vue'
 import request from '@/api/request'
+import { loadDocumentPersonnel } from '@/api/documentPersonnel'
 import { useUserStore } from '@/stores/user'
 import { filterAccessibleOptions } from '@/utils/accessControl'
 import { currentBusinessDate } from '@/utils/documentNumbers'
@@ -117,8 +118,7 @@ const optionsWarning = ref('')
 const validationError = ref('')
 const customers = ref([])
 const accounts = ref([])
-const employees = ref([])
-const departments = ref([])
+const salesPeople = ref([])
 const customerSearch = ref('')
 const logisticsOptions = ['送货上门+回单拍照回传', '送货上门+回单邮回', '送货上门', '用户自提', '无']
 let defaults = {}
@@ -147,10 +147,6 @@ const filteredCustomers = computed(() => {
     .some(value => String(value || '').toLocaleLowerCase().includes(query)))
 })
 const availableAccounts = computed(() => accounts.value.filter(account => sameId(account.storeId ?? account.store_id, form.value.storeId)))
-const salesPeople = computed(() => {
-  const salesDepartments = new Set(departments.value.filter(department => department.name === '销售部').map(department => String(department.id)))
-  return employees.value.filter(employee => employee.displayName && employee.departmentIds?.some(id => salesDepartments.has(String(id))))
-})
 const packagingOptions = computed(() => [...new Set(['无', '桶装', '纸箱', '托盘', '袋装', form.value.packaging].filter(Boolean))])
 const setDefaultAccount = () => {
   const saved = defaults.settlementAccountsByStore?.[String(form.value.storeId)]
@@ -174,22 +170,21 @@ const loadOptions = async () => {
   loadError.value = ''
   optionsWarning.value = ''
   try {
-    const [customerData, accountData, directory] = await Promise.all([
+    const [customerData, accountData, personnel] = await Promise.all([
       request({ url: '/customers', method: 'GET' }),
       request({ url: '/bank-accounts/options', method: 'GET' }).catch(() => {
         optionsWarning.value = '结算账户暂未加载，提交时使用门店默认账户。'
         return null
       }),
-      request({ url: '/admin/directory', method: 'GET' }).catch(() => {
+      loadDocumentPersonnel('sales').catch(() => {
         optionsWarning.value = '业务员信息暂未加载，可稍后在完整订单页面修改。'
-        return null
+        return []
       })
     ])
     if (!Array.isArray(customerData)) throw new Error('客户数据加载失败，请重试。')
     customers.value = customerData
     accounts.value = Array.isArray(accountData?.data) ? accountData.data : Array.isArray(accountData?.items) ? accountData.items : []
-    employees.value = Array.isArray(directory?.employees) ? directory.employees : []
-    departments.value = Array.isArray(directory?.departments) ? directory.departments : []
+    salesPeople.value = personnel
     form.value.salesPerson = salesPeople.value.some(employee => employee.displayName === defaults.salesPerson) ? defaults.salesPerson : ''
     setDefaultAccount()
   } catch (error) {

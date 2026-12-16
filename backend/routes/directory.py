@@ -1,9 +1,10 @@
 """Read-only employee directory for authenticated admin users."""
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 
 from utils.auth import require_admin_access
 from utils.db import get_db
+from utils.document_personnel import PERSONNEL_DEPARTMENT_KEYS, get_personnel_department
 
 
 directory_bp = Blueprint(
@@ -13,6 +14,43 @@ directory_bp = Blueprint(
 )
 
 ONLINE_WINDOW_MINUTES = 10
+
+
+@directory_bp.route("/document-personnel", methods=["GET"])
+@require_admin_access
+def get_document_personnel():
+    role = request.args.get("role")
+    if role not in PERSONNEL_DEPARTMENT_KEYS:
+        return jsonify({"success": False, "message": "请选择销售或采购单据人员"}), 400
+
+    with get_db() as conn:
+        department_id = get_personnel_department(conn, role)
+        rows = conn.execute(
+            """
+            SELECT e.id, e.display_name AS displayName
+            FROM employees e
+            WHERE e.employment_status IN ('active', 'probation', 'leave')
+              AND TRIM(e.display_name) <> ''
+              AND (
+                  :department_id IS NULL OR EXISTS (
+                      SELECT 1
+                      FROM departments d
+                      WHERE d.id = :department_id AND d.status = 'active'
+                        AND (e.department_id = d.id OR EXISTS (
+                            SELECT 1 FROM employee_departments ed
+                            WHERE ed.employee_id = e.id AND ed.department_id = d.id
+                        ))
+                  )
+              )
+            ORDER BY CASE e.employment_status WHEN 'active' THEN 0 WHEN 'probation' THEN 1 ELSE 2 END,
+                     e.display_name COLLATE NOCASE, e.id
+            """,
+            {"department_id": department_id},
+        ).fetchall()
+
+    response = jsonify({"success": True, "employees": [dict(row) for row in rows]})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @directory_bp.route("", methods=["GET"])

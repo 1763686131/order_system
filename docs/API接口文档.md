@@ -4458,7 +4458,7 @@ GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&p
 
 后台「设置 → 系统设置」按栏目加载数据。默认打开「参数开关」；「路径参数设置」「固固助手 AI 配置」「单号规则设置」和超级管理员的「登录设备」分别支持 `?section=path`、`?section=nomi`、`?section=numbering`、`?section=devices` 直达。
 7 项存储路径都支持手动填写或通过「选择目录」浏览服务器目录，选中后点击「保存路径配置」才生效。
-「业务规则设置」复用供应商见票付款规则、门店管理与原材料触屏录入设置；「消息通知设置」「系统安全设置」只提供已支持的入口和只读规则，不提供尚未实现的通知策略或安全开关。「模板与复制」中的入口沿用对应功能的权限。
+「业务规则设置」支持单据人员部门绑定，复用供应商见票付款规则、门店管理与原材料触屏录入设置；「消息通知设置」「系统安全设置」只提供已支持的入口和只读规则，不提供尚未实现的通知策略或安全开关。「模板与复制」中的入口沿用对应功能的权限。
 
 系统路径配置保存在 SQLite 的 `system_settings` 表中。检测报告模块使用键 `reports.path` 保存报告根目录；银行卡背景图和银行图标分别使用 `bank_cards.bg_path`、`bank_cards.icon_path`；收款单附件和供应商付款单附件分别使用 `payment_receipts.attachment_path`、`supplier_payments.attachment_path`。相关上传接口读取当前目录，附件记录保留各文件原存储目录，因此修改配置不影响历史附件访问。默认目录分别为 `uploads/payment-receipts` 和 `uploads/supplier-payments`。
 
@@ -4698,6 +4698,16 @@ services:
 - 前缀限制为 1 至 12 位英文字母，位数限制为 1 至 12 的整数。
 
 在规则列表中点击「编辑」，在弹窗内点击「保存单号规则」即可提交当前规则。保存成功后，弹窗关闭，列表显示新规则，页面顶部提示服务端返回的消息。
+
+### 15.8 单据人员部门绑定
+
+后台「设置 → 系统设置 → 业务规则设置」可分别设置销售订单业务员和采购订单采购人的候选部门。默认均为全部员工（不含离职员工）。绑定的是部门 ID，主部门或兼任部门命中均可选；不包含只属于下级部门的员工。部门停用或删除后不自动扩大候选范围，可重新选部门或解除绑定。此设置不改变权限或历史单据已记录的人员。
+
+| 方法与路径 | 权限 | 数据 |
+| --- | --- | --- |
+| `GET /api/settings/document-personnel` | `admin.route.system.settings` | `data` 含 `salesDepartmentId`、`purchaseDepartmentId` 和启用部门列表 `departments: [{ id, name }]` |
+| `PUT /api/settings/document-personnel` | `admin.route.system.settings` | 提交一个或两个部门字段；传启用部门的整数 ID 或 `null`（解除绑定）；响应含 `message` 和更新后的 `data` |
+| `GET /api/admin/directory/document-personnel?role=sales` | 后台访问权限 | `role` 为 `sales` 或 `purchase`；按当前配置返回 `employees: [{ id, displayName }]` |
 
 ---
 

@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import request from '@/api/request'
+import { loadDocumentPersonnel } from '@/api/documentPersonnel'
 import { useUserStore } from '@/stores/user'
 import {
   DOCUMENT_TYPES, inboundAmounts, localDate, purchaseApplicationPayload, purchaseOrderPayload,
@@ -36,6 +37,7 @@ export function usePurchaseOrderDocument(props) {
   const finishedProducts = shallowRef([])
   const units = shallowRef([])
   const employees = ref([])
+  const personnelUnavailable = ref(false)
   const bankAccounts = ref([])
   const stockBalances = shallowRef([])
   const visiblePaymentAccountId = ref(null)
@@ -89,10 +91,8 @@ export function usePurchaseOrderDocument(props) {
     const width = Math.min(220, Math.max(78, nameLength * 16 + 24))
     return { width: `${width}px`, minWidth: `${width}px` }
   })
-  const purchasePeople = computed(() => employees.value
-    .filter(employee => employee.displayName)
-    .slice()
-    .sort((a, b) => String(a.displayName).localeCompare(String(b.displayName), 'zh-CN')))
+  const purchasePeople = computed(() => [...employees.value]
+    .sort((a, b) => a.displayName.localeCompare(b.displayName, 'zh-CN')))
   const storeBankAccounts = computed(() => bankAccounts.value
     .filter(account => String(account.storeId ?? account.store_id) === String(form.value.storeId))
     .slice()
@@ -597,6 +597,10 @@ export function usePurchaseOrderDocument(props) {
     form.value.items.forEach(calculateRow)
     rowKey = Math.max(rowKey, ...form.value.items.map(item => Number(item.key) || 0))
     savedDocumentId.value = draft.savedDocumentId ?? props.documentId
+    if (!applicationMode.value && !savedDocumentId.value && !personnelUnavailable.value &&
+        !purchasePeople.value.some(employee => employee.displayName === form.value.purchaser)) {
+      form.value.purchaser = ''
+    }
     ensureMinimumRows()
   }
   const validateForm = () => {
@@ -753,11 +757,10 @@ export function usePurchaseOrderDocument(props) {
             ])
           : Promise.resolve([])
       ])
-      const [directoryResult, bankAccountResult] = await Promise.allSettled([
-        applicationMode.value ? Promise.resolve(null) : request({ url: '/admin/directory', method: 'GET' }),
+      const [personnelResult, bankAccountResult] = await Promise.allSettled([
+        applicationMode.value ? Promise.resolve([]) : loadDocumentPersonnel('purchase'),
         applicationMode.value ? Promise.resolve(null) : request({ url: '/bank-accounts/options', method: 'GET' })
       ])
-      const directoryData = directoryResult.status === 'fulfilled' ? directoryResult.value : null
       const bankAccountData = bankAccountResult.status === 'fulfilled' ? bankAccountResult.value : null
       allStores.value = Array.isArray(storeData) ? storeData : []
       suppliers.value = Array.isArray(supplierData) ? supplierData.filter(item => item.status !== 'inactive') : []
@@ -766,12 +769,8 @@ export function usePurchaseOrderDocument(props) {
       finishedProducts.value = Array.isArray(finishedProductData) ? finishedProductData.filter(item => item.enabled !== false) : []
       units.value = Array.isArray(unitData) ? unitData : []
       stockBalances.value = stockData.flatMap(entries => Array.isArray(entries) ? entries : [])
-      employees.value = Array.isArray(directoryData?.employees)
-        ? directoryData.employees.map(employee => ({
-            ...employee,
-            displayName: employee.displayName || employee.name || employee.username || ''
-          }))
-        : []
+      personnelUnavailable.value = personnelResult.status === 'rejected'
+      employees.value = personnelResult.value ?? []
       bankAccounts.value = Array.isArray(bankAccountData?.data)
         ? bankAccountData.data
         : (Array.isArray(bankAccountData?.items) ? bankAccountData.items : [])
@@ -803,7 +802,7 @@ export function usePurchaseOrderDocument(props) {
   return {
     ...validation, config, form, loading, loadFailed, saving, readOnly, auditMode, applicationMode, warehouseInboundMode, lockRequestedItems, statusLabel,
     stores, selectedStoreName, suppliers, filteredWarehouses, products, savedDocumentId, notice, totalQuantity, totalActualQuantity, totalAmount, totalTaxAmount, totalTaxIncludedAmount,
-    currentCreatorName, creatorNameStyle, purchasePeople, storeBankAccounts,
+    currentCreatorName, creatorNameStyle, purchasePeople, personnelUnavailable, storeBankAccounts,
     supplierPayable, purchaseOrderPayable, currentPayable,
     selectedProduct, filteredProducts, categoriesForItem, addRow, removeRow, onProductChange, onProductInput, selectProduct,
     showProductDropdown, hideProductDropdown, closeProductDropdown, activeProductRow, focusedRow,
