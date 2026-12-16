@@ -806,7 +806,7 @@ input, select, button { font: inherit; }
 .info-group.wide { flex: 1 1 230px; }
 .info-group.wide input { width: 100%; }
 .info-group.salesperson-field, .info-group.purchaser-field { flex: 0 1 auto; max-width: 100%; }
-.info-group > .salesperson-control { position: relative; display: inline-block; min-width: 72px; max-width: 280px; color: #17212b; font-size: 13px; font-weight: 400; }
+.info-group > .salesperson-control { position: relative; display: inline-block; flex: 0 0 112px; width: 112px; min-width: 112px; max-width: 112px; color: #17212b; font-size: 13px; font-weight: 400; }
 .salesperson-sizer { display: block; visibility: hidden; height: 34px; padding: 0 32px 0 11px; white-space: nowrap; }
 .info-group .salesperson-control select { position: absolute; inset: 0; width: 100%; min-width: 0; padding: 0 28px 0 9px; }
 input[type=number] { -moz-appearance: textfield; appearance: textfield; }
