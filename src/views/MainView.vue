@@ -304,25 +304,29 @@ const handleCopy = (orderId) => {
 }
 
 // 处理审核（已出库订单）
+const findShippedOrder = orderId => shippedOrders.value.find(
+  item => String(item.id) === String(orderId)
+)
+
 const handleAudit = (orderId) => {
-  window.triggerShippedActionModal(orderId, 'audit')
+  window.triggerShippedActionModal(orderId, 'audit', findShippedOrder(orderId))
 }
 
 const handleLogistics = (orderId) => {
-  const order = orderStore.allOrders.find(item => item.id === orderId)
+  const order = findShippedOrder(orderId)
   const logistics = String(order?.logistics_no || '').trim()
   const hasNumber = Boolean(logistics) && !['暂未录入单号', '无单号记录', '暂无记录'].includes(logistics)
-  window.triggerShippedActionModal(orderId, hasNumber ? 'edit' : 'entry')
+  window.triggerShippedActionModal(orderId, hasNumber ? 'edit' : 'entry', order)
 }
 
 // 处理管理回单
 const handleManageReceipt = (orderId) => {
-  window.triggerShippedActionModal(orderId, 'receipt')
+  window.triggerShippedActionModal(orderId, 'receipt', findShippedOrder(orderId))
 }
 
 // 处理查看回单
 const handleViewReceipt = (orderId) => {
-  window.triggerShippedActionModal(orderId, 'view_receipt')
+  window.triggerShippedActionModal(orderId, 'view_receipt', findShippedOrder(orderId))
 }
 
 // 获取当前 Tab 名称（供固固助手使用）
@@ -469,8 +473,8 @@ onMounted(() => {
   window.triggerStatusConfirm = (order, status) => {
     confirmModal.value?.open(order, status)
   }
-  window.triggerShippedActionModal = (orderId, mode) => {
-    shippedActionModal.value?.open(orderId, mode)
+  window.triggerShippedActionModal = (orderId, mode, order) => {
+    shippedActionModal.value?.open(orderId, mode, order)
   }
   window.openShippedOrderActionModal = (orderId, mode, imgUrl) => {
     shippedActionModal.value?.open(orderId, mode)

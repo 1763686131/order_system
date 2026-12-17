@@ -199,7 +199,7 @@
                     </dl>
                   </section>
 
-                  <section v-if="currentOrderInfo.goodsInfo" class="order-goods-summary" aria-labelledby="logisticsGoodsTitle">
+                  <section v-if="currentOrderInfo.goodsPreview" class="order-goods-summary" aria-labelledby="logisticsGoodsTitle">
                     <header class="contact-group-header">
                       <h4 id="logisticsGoodsTitle">订单商品信息</h4>
                       <button
@@ -680,8 +680,8 @@ const shouldShowGoodsToggle = computed(() =>
   currentOrderInfo.value.goodsItemCount > 2
 )
 const displayedGoodsInfo = computed(() => {
-  if (goodsExpanded.value || !shouldShowGoodsToggle.value) {
-    return currentOrderInfo.value.goodsInfo
+  if (goodsExpanded.value && shouldShowGoodsToggle.value && currentGoodsOrder) {
+    return getGoodsDisplayData(currentGoodsOrder, true).fullText
   }
   return currentOrderInfo.value.goodsPreview
 })
@@ -694,10 +694,10 @@ const currentOrderInfo = ref({
   receiverName: '',
   receiverPhone: '',
   receiverAddress: '',
-  goodsInfo: '',
   goodsPreview: '',
   goodsItemCount: 0
 })
+let currentGoodsOrder = null
 
 // 消息提示状态
 const messageVisible = ref(false)
@@ -878,11 +878,11 @@ const showLargePreview = ref(false)
 const largePreviewSrc = ref('')
 let originalReceiptBlobUrl = ''
 
-// 全局变量，用于存储当前所有订单（照搬原生）
-let allOrdersLocal = []
+// 仅保留当前操作订单，避免弹窗长期持有整份订单列表。
+let targetOrderLocal = null
 
 // 获取商品摘要（兼容新旧订单）
-const getGoodsDisplayData = (order) => {
+const getGoodsDisplayData = (order, includeFullText = false) => {
   if (!order) {
     return {
       fullText: '',
@@ -892,19 +892,24 @@ const getGoodsDisplayData = (order) => {
   }
 
   if (Array.isArray(order.order_goods) && order.order_goods.length > 0) {
-    const lines = order.order_goods.map((item, index) =>
+    const formatLine = (item, index) =>
       `${index + 1}. ${item.goods_name || '—'}${item.spec ? ` ${item.spec}` : ''} × ${item.quantity ?? 0}${item.unit || ''}（${item.packages ?? 0}件）`
-    )
-    const totalPkg = order.total_packages ?? order.order_goods.reduce((sum, item) => sum + (Number(item.packages) || 0), 0)
-    const units = new Set(order.order_goods.map(item => item.unit || ''))
-    const totalQty = order.order_goods.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0)
+    const items = order.order_goods
+    const totalPkg = order.total_packages ?? items.reduce((sum, item) => sum + (Number(item.packages) || 0), 0)
+    const units = new Set()
+    let totalQty = 0
+    for (const item of items) {
+      units.add(item.unit || '')
+      totalQty += Number(item.quantity) || 0
+    }
     const totalLine = units.size === 1
-      ? `总计：${totalQty}${order.order_goods[0].unit || ''}，${totalPkg}件`
-      : `共 ${lines.length} 种商品，${totalPkg}件`
+      ? `总计：${totalQty}${items[0].unit || ''}，${totalPkg}件`
+      : `共 ${items.length} 种商品，${totalPkg}件`
+    const previewLines = items.slice(0, 2).map(formatLine)
     return {
-      fullText: [...lines, totalLine].join('\n'),
-      previewText: [...lines.slice(0, 2), totalLine].join('\n'),
-      itemCount: lines.length
+      fullText: includeFullText ? [...items.map(formatLine), totalLine].join('\n') : '',
+      previewText: [...previewLines, totalLine].join('\n'),
+      itemCount: items.length
     }
   }
 
@@ -1031,16 +1036,18 @@ const open = (orderId, mode, selectedOrder) => {
   if (receiptBusy.value || logisticsSaving.value) return
   clearReceiptImage()
   receiptOriginalUrl.value = ''
+  currentGoodsOrder = null
   targetOrderId.value = orderId
   currentMode.value = mode
   deleteConfirmVisible.value = false
   clearConfirmVisible.value = false
   shipmentNumberError.value = ''
 
-  allOrdersLocal = orderStore.allOrders
   const order = mode === 'create' ? null : (
-    selectedOrder ?? allOrdersLocal.find(o => String(o.id) === String(orderId))
+    selectedOrder ?? orderStore.allOrders.find(o => String(o.id) === String(orderId))
   )
+  targetOrderLocal = order || null
+  currentGoodsOrder = order
   targetStockRevision.value = order?.stock_revision ?? null
   targetShipmentId.value = order?.shipmentId ?? null
   if (isStandaloneLogistics.value && isLogisticsEntryMode.value) {
@@ -1091,7 +1098,6 @@ const open = (orderId, mode, selectedOrder) => {
     receiverName: order?.contact_person || order?.receiver_name || '',
     receiverPhone: order?.contact_phone || order?.receiver_phone || '',
     receiverAddress: order?.contact_address || order?.receiver_address || '',
-    goodsInfo: goodsDisplayData.fullText,
     goodsPreview: goodsDisplayData.previewText,
     goodsItemCount: goodsDisplayData.itemCount
   }
@@ -1134,6 +1140,8 @@ const closeShippedActionModal = () => {
   clearConfirmVisible.value = false
   clearReceiptImage()
   receiptOriginalUrl.value = ''
+  targetOrderLocal = null
+  currentGoodsOrder = null
 }
 
 // 1. 撤销出库：已出库订单按流程退回已完成，不直接回到未完成
@@ -1174,7 +1182,7 @@ const submitAuditShipOrder = async () => {
   const freightData = buildFreightCosts()
 
   // 保存历史标签。专车和其它属于临时信息，不进入快捷标签库。
-  const order = allOrdersLocal.find(o => o.id == id)
+  const order = targetOrderLocal
   await saveCarrierTag(shippingMethod.value, carrier)
 
   const isAccountOrder = Boolean(
@@ -1458,8 +1466,8 @@ defineExpose({
 
 // 监听来自UnifiedOrderList的编辑事件
 const handleEditEvent = (event) => {
-  const { orderId, mode } = event.detail
-  open(orderId, mode)
+  const { orderId, mode, order } = event.detail
+  open(orderId, mode, order)
 }
 
 onMounted(() => {
@@ -1496,7 +1504,6 @@ onUnmounted(() => {
   padding: 24px;
   color: var(--text);
   background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(1px);
   box-sizing: border-box;
 }
 
