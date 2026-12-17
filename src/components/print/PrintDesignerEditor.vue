@@ -162,6 +162,8 @@ const confirmation = ref({
 const configured = ref(false)
 const NEW_TEMPLATE_ID = '__order_system_new_template__'
 let activeDesignerTemplateId = ''
+let activeBusinessType = 'sale'
+let designerTemplateGroups = new Map()
 let activeCanvasSizeKey = ''
 let designerDomObserver = null
 
@@ -511,29 +513,28 @@ const getCurrentDatabaseTemplate = () => {
   const currentId = String(
     designerRef.value?.templateStore?.currentTemplateId || ''
   )
-  if (!currentId || currentId === NEW_TEMPLATE_ID) {
+  if (currentId === NEW_TEMPLATE_ID) {
     return props.template || null
   }
+  if (!currentId) return null
   return props.templates.find(template => (
     getDesignerTemplateId(template) === currentId
   )) || props.template || null
 }
 
-const getCurrentDesignerData = () => {
+const getCurrentDesignerData = (type = businessType.value) => {
   const design = designerRef.value.getTemplateData()
   return {
     ...design,
-    ext: { ...(design.ext || {}), businessType: businessType.value }
+    ext: { ...(design.ext || {}), businessType: type }
   }
 }
 
-const syncDesignerVariables = (resetData = false) => {
+const syncDesignerVariables = () => {
   const designer = designerRef.value
   if (!designer || !configured.value) return
   const type = businessType.value
-  const data = resetData
-    ? getPrintTemplateSampleData(type)
-    : getPrintTemplateTestData(type, getCurrentDesignerData())
+  const data = getPrintTemplateTestData(type, getCurrentDesignerData())
   designer.setAvailableVariables(availableVariables.value)
   designer.setTestData(data, { merge: false })
   designer.setTemplateVariables(data, { merge: false })
@@ -556,10 +557,51 @@ const syncDesignerVariables = (resetData = false) => {
   }
 }
 
+const showDesignerTemplateGroup = () => {
+  const designer = designerRef.value
+  const group = designerTemplateGroups.get(businessType.value)
+  if (!designer || !group) return
+
+  activeDesignerTemplateId = ''
+  activeBusinessType = businessType.value
+  activeCanvasSizeKey = ''
+  designer.templateStore.currentTemplateId = null
+  designer.setTemplates(group.templates, { currentTemplateId: group.currentTemplateId })
+  if (group.templates.length) {
+    syncActiveTemplateName()
+  } else {
+    const label = businessTypeOptions.find(option => option.value === businessType.value)?.label || '单据'
+    const draft = group.draft || {
+      name: `${label}单-新模板`,
+      paperType: '三联单',
+      data: getDesignerData({ businessType: businessType.value })
+    }
+    designer.loadTemplateData(draft.data)
+    templateName.value = draft.name
+    paperType.value = draft.paperType
+    syncDesignerVariables()
+  }
+  syncDesignerPageSize()
+}
+
 const handleBusinessTypeChange = () => {
-  const previousType = designerRef.value?.getTemplate?.(activeDesignerTemplateId)?.data?.ext?.businessType || 'sale'
-  syncDesignerVariables(true)
-  ensureLiveTableFooters(previousType)
+  const designer = designerRef.value
+  const group = designerTemplateGroups.get(activeBusinessType)
+  if (!designer || !configured.value || !group) return
+
+  group.templates = designer.getTemplates({ includeData: true })
+  group.currentTemplateId = designer.templateStore.currentTemplateId
+  const data = getCurrentDesignerData(activeBusinessType)
+  const currentTemplate = group.templates.find(template => template.id === group.currentTemplateId)
+  if (currentTemplate) {
+    if (currentTemplate.id === activeDesignerTemplateId) {
+      currentTemplate.name = templateName.value || currentTemplate.name
+    }
+    currentTemplate.data = data
+  } else {
+    group.draft = { name: templateName.value, paperType: paperType.value, data }
+  }
+  showDesignerTemplateGroup()
 }
 
 const syncActiveTemplateName = () => {
@@ -573,11 +615,12 @@ const syncActiveTemplateName = () => {
   ))
   const selectedTemplate = databaseTemplate || props.template || null
   const internalTemplate = designer.getTemplate?.(currentId)
-  templateName.value = databaseTemplate?.name ||
-    internalTemplate?.name ||
+  templateName.value = internalTemplate?.name ||
+    databaseTemplate?.name ||
     props.template?.name ||
     '销售三联单'
   businessType.value = internalTemplate?.data?.ext?.businessType || selectedTemplate?.businessType || 'sale'
+  activeBusinessType = businessType.value
   paperType.value = selectedTemplate?.paperType || '三联单'
   activeCanvasSizeKey = ''
   syncDesignerVariables()
@@ -673,11 +716,15 @@ const configureDesigner = async () => {
       { key: 'testData', actionKey: 'testData', label: '测试数据' }
     ]
   })
-  designer.setTemplates(getDesignerTemplateList(), {
-    currentTemplateId: getDesignerTemplateId(props.template) || NEW_TEMPLATE_ID
-  })
+  const templates = getDesignerTemplateList()
+  designerTemplateGroups = new Map(businessTypeOptions.map(({ value }) => [value, {
+    templates: templates.filter(template => template.data.ext.businessType === value),
+    currentTemplateId: null,
+    draft: null
+  }]))
+  designerTemplateGroups.get(businessType.value).currentTemplateId = getDesignerTemplateId(props.template) || NEW_TEMPLATE_ID
+  showDesignerTemplateGroup()
   await nextTick()
-  syncActiveTemplateName()
   installDesignerChromeObserver()
   startFooterFixTimer()
 }
@@ -717,7 +764,8 @@ watch(
       stopFooterFixTimer()
       stopDesignerChromeObserver()
     }
-  }
+  },
+  { immediate: true }
 )
 
 const handlePreview = async () => {

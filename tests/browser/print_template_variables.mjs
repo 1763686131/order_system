@@ -51,27 +51,39 @@ const detailTable = () => ({
     quantity: { value: '@totalQuantity' }, totalAmount: { value: '@totalTaxAmount' } }]
 })
 const template = (id, type) => ({
-  id, name: type + '-template', businessType: type, pageWidth: 210, pageHeight: 140,
+  id, name: type + '-template-' + id, businessType: type, pageWidth: 210, pageHeight: 140,
   content: { pages: [{ id: 'page', elements: [detailTable()] }], canvasSize: { width: 794, height: 529 },
     testData: { ...printTemplateSampleData } }
 })
-const templates = [template(1, 'sale'), template(2, 'purchase'), template(3, 'return')]
+const templates = [
+  template(1, 'sale'), template(2, 'purchase'), template(3, 'return'),
+  template(4, 'purchase')
+]
 templates[1].content.testData.supplierName = '保留的供应商'
+templates[3].content.testData.supplierName = '四号采购供应商'
 const router = createRouter({ history: createWebHistory(), routes: [{ path: '/:pathMatch(.*)*', component: {} }] })
 localStorage.setItem('order-system-print-client-config', JSON.stringify({ mode: 'browser' }))
 let saved
-const app = createApp({ render: () => h(Editor, {
-  visible: true, template: templates[0], templates, onSave: value => { saved = value }
-}) })
-app.config.errorHandler = error => result.errors.push(String(error.stack || error))
-app.use(router)
-await router.isReady()
-app.mount('#app')
+const mountEditor = async selectedTemplate => {
+  const app = createApp({ render: () => h(Editor, {
+    visible: true, template: selectedTemplate, templates, onSave: value => { saved = value }
+  }) })
+  app.config.errorHandler = error => result.errors.push(String(error.stack || error))
+  app.use(router)
+  await router.isReady()
+  app.mount('#app')
+  return app
+}
+let app = await mountEditor(templates[3])
 try {
   const designer = await waitFor(() => {
     const element = document.querySelector('.print-designer-canvas print-designer')
-    return element?.getTemplate?.('1') && element
+    return element?.getTemplate?.('4') && element
   }, 'Designer must load the supplied templates')
+  assert(designer.templateStore.currentTemplateId === '4', 'Opening a non-first template must keep it selected')
+  assert(designer.getTemplates().map(item => item.id).sort().join(',') === '2,4',
+    'Opening a purchase template must filter its sibling templates')
+  result.checks.push('initial category and non-first template selection')
   const select = document.querySelector('[aria-label="业务类型"]')
   const selectType = async type => {
     select.value = type
@@ -80,16 +92,37 @@ try {
     await pause(40)
   }
   const fields = () => designer.getTemplateData().ext.availableVariables.flatMap(group => group.children.map(field => field.id))
+  const templateIds = () => designer.getTemplates().map(item => item.id).sort()
+  const fixtureNames = new Set(templates.map(item => item.name))
+  const visibleTemplateNames = () => Array.from(designer.shadowRoot.querySelectorAll('[title]'))
+    .map(element => element.title).filter(name => fixtureNames.has(name)).sort()
+  const expectedIds = {
+    sale: ['1'], purchase: ['2', '4'], return: ['3'],
+    transfer: [], inventory: [], receipt: [], payment: []
+  }
   for (const { value: type } of printBusinessTypes) {
     await selectType(type)
+    assert(JSON.stringify(templateIds()) === JSON.stringify(expectedIds[type]), type + ' list must only contain matching templates')
+    assert(JSON.stringify(visibleTemplateNames()) === JSON.stringify(expectedIds[type].map(id => templates.find(item => String(item.id) === id).name).sort()),
+      type + ' sidebar must show only matching template rows')
+    assert(designer.getTemplates({ includeData: true }).every(item => item.data.ext.businessType === type),
+      type + ' template data must match the active category')
     const data = designer.getTestData()
-    assert(JSON.stringify(data) === JSON.stringify(getPrintTemplateSampleData(type)), type + ' samples must replace the previous type')
+    if (type === 'purchase') {
+      assert(data.supplierName === '四号采购供应商', 'Purchase template must load its own sample data')
+    } else {
+      assert(JSON.stringify(data) === JSON.stringify(getPrintTemplateSampleData(type)), type + ' samples must replace the previous type')
+    }
     assert(JSON.stringify(designer.getVariables()) === JSON.stringify(data), type + ' runtime variables must match test data')
     if (type !== 'sale') assert(!fields().includes('shouldReceive'), type + ' must remove sales-only variables')
+    assert(type === 'sale' || fields().includes({ purchase: 'purchaseNumber', return: 'refundAmount', transfer: 'transferNumber', inventory: 'inventoryNumber', receipt: 'documentNo', payment: 'documentNo' }[type]),
+      type + ' must expose its own variable fields')
+    if (!expectedIds[type].length) {
+      assert(designer.templateStore.currentTemplateId === null, type + ' with no templates must open a new blank design')
+      assert(designer.getTemplateData().pages[0].elements.length === 0, type + ' blank design must not carry another category layout')
+    }
   }
-  assert(designer.getTemplateData().pages[0].id === 'page', 'Type changes must preserve the canvas')
-  assert(designer.getTemplateData().pages[0].elements[0].id === 'detail-table', 'Type changes must preserve existing elements')
-  result.checks.push('seven business types and repeated changes', 'canvas preservation')
+  result.checks.push('seven category filters and matching sidebar rows', 'category specific variables and blank designs')
 
   await selectType('sale')
   await selectType('purchase')
@@ -106,25 +139,43 @@ try {
   assert(table.footerData[0].goodsName.value === '自定义合计', 'Custom footer values must survive type changes')
   result.checks.push('live variable panel')
 
-  designer.loadTemplate('2')
-  await waitFor(() => select.value === 'purchase' && designer.getTestData().supplierName === '保留的供应商', 'Switching templates must restore their own data')
+  const templateTab = Array.from(designer.shadowRoot.querySelectorAll('button'))
+    .find(button => button.textContent.trim() === '模版列表')
+  assert(templateTab, 'Template list tab must exist')
+  templateTab.click()
+  await nextTick()
+  const purchaseRow = Array.from(designer.shadowRoot.querySelectorAll('[title]'))
+    .find(element => element.title === 'purchase-template-2')
+  assert(purchaseRow, 'Other purchase templates must be present in the filtered sidebar')
+  purchaseRow.click()
+  await waitFor(() => designer.templateStore.currentTemplateId === '2' && select.value === 'purchase', 'Selecting a purchase row must load that template')
+  await pause(350)
+  assert(designer.getTestData().supplierName === '保留的供应商', 'Switching purchase templates must load their own test data')
   assert(!fields().includes('customerName'), 'Purchase templates must use suppliers')
   assert(designer.getTestData().totalTaxAmount === 162.5, 'Legacy sales tax samples must be migrated')
   assert(designer.getTemplateData().pages[0].elements[0].footerData[0].taxIncludedAmount.value === '@totalTaxIncludedAmount', 'Legacy non-sales footers must use the correct total')
-  designer.loadTemplate('3')
-  await waitFor(() => select.value === 'return' && designer.getVariables().returnNumber, 'Switching to a return template must refresh runtime variables')
-  assert(fields().includes('refundAmount') && !fields().includes('orderNumber'), 'Return templates must offer return fields')
-  result.checks.push('template selection and legacy samples')
-
-  await selectType('purchase')
-  designer.loadTemplate('2')
-  await waitFor(() => designer.getVariables().supplierName === '保留的供应商', 'Template switch must finish')
-  designer.loadTemplate('3')
-  await waitFor(() => select.value === 'purchase' && designer.getVariables().purchaseNumber, 'Changing type must survive selecting another template and returning')
+  const nameInput = document.querySelector('[aria-label="模板名称"]')
+  nameInput.value = '采购模板自定义名称'
+  nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  const purchaseDesign = designer.getTemplateData()
+  purchaseDesign.pages[0].elements[0].x = 77
+  designer.loadTemplateData(purchaseDesign)
   const data = { ...designer.getTestData(), supplierName: '测试采购供应商', currentPayment: 1250 }
   await designer.setTestData(data, { merge: false })
+  await selectType('return')
+  assert(JSON.stringify(templateIds()) === JSON.stringify(['3']), 'Switching to return must filter out purchase templates')
+  await selectType('purchase')
+  await waitFor(() => designer.templateStore.currentTemplateId === '2' && nameInput.value === '采购模板自定义名称',
+    'Returning to purchase must restore its selected template and edited name')
+  assert(designer.getTemplateData().pages[0].elements[0].x === 77, 'Returning to purchase must preserve its edited layout')
+  assert(designer.getTestData().supplierName === data.supplierName && designer.getVariables().currentPayment === 1250,
+    'Returning to purchase must preserve custom test data')
+  result.checks.push('template selection and per-category draft restoration')
+
   document.querySelector('.designer-actions > button').click()
   const preview = await waitFor(() => document.querySelector('.preview-driver')?.getTestData?.().supplierName === data.supplierName
+    && document.querySelector('.preview-driver')?.getVariables?.().currentPayment === 1250
     && document.querySelector('.preview-driver'), 'Preview must receive current purchase test data')
   assert(preview.getVariables().currentPayment === 1250, 'Preview must preserve manually edited test values')
   assert(preview.getTestData().customerReceivable === undefined, 'Preview must exclude inherited sales fields')
@@ -134,12 +185,60 @@ try {
   await nextTick()
   document.querySelector('.btn-modal-confirm').click()
   await waitFor(() => saved, 'Save must emit a template')
-  assert(saved.id === 3 && saved.businessType === 'purchase', 'Save must retain the selected template and changed type')
+  assert(saved.id === 2 && saved.businessType === 'purchase', 'Save must retain the selected purchase template')
   assert(saved.content.ext.businessType === 'purchase', 'Save must identify the test data business type')
   assert(saved.content.testData.supplierName === data.supplierName && saved.content.testData.currentPayment === 1250, 'Save must retain current custom test data')
   assert(saved.content.ext.availableVariables.some(group => group.id === 'purchaseInfo'), 'Save must persist matching available variables')
-  assert(saved.content.pages[0].id === 'page', 'Save must preserve the canvas')
+  assert(saved.content.pages[0].elements[0].x === 77, 'Save must preserve the edited layout')
   result.checks.push('preview and save with custom data')
+
+  await selectType('inventory')
+  nameInput.value = '自定义盘点模板'
+  nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  const inventoryDesign = designer.getTemplateData()
+  inventoryDesign.canvasSize.width = 900
+  designer.loadTemplateData(inventoryDesign)
+  await designer.setTestData({ ...designer.getTestData(), inventoryPerson: '夜班盘点人' }, { merge: false })
+  await selectType('return')
+  await selectType('inventory')
+  await waitFor(() => nameInput.value === '自定义盘点模板' && designer.getTestData().inventoryPerson === '夜班盘点人',
+    'Returning to an empty category must restore its draft')
+  assert(designer.getTemplateData().canvasSize.width === 900, 'Empty-category draft must preserve its canvas settings')
+  document.querySelector('.designer-save-main').click()
+  await nextTick()
+  document.querySelector('.btn-modal-confirm').click()
+  await waitFor(() => saved?.businessType === 'inventory', 'Saving an empty-category draft must emit a template')
+  assert(saved.id === null && saved.content.testData.inventoryPerson === '夜班盘点人',
+    'Saving an empty-category draft must create a new template with its own data')
+  result.checks.push('empty-category draft restoration and create save')
+
+  app.unmount()
+  document.querySelector('#app').replaceChildren()
+  app = await mountEditor({
+    id: null, name: '新建采购模板', businessType: 'purchase', pageWidth: 210, pageHeight: 140,
+    content: { pages: [{ id: 'new-page', elements: [] }], testData: getPrintTemplateSampleData('purchase') }
+  })
+  const newDesigner = await waitFor(() => {
+    const element = document.querySelector('.print-designer-canvas print-designer')
+    return element?.templateStore?.currentTemplateId === '__order_system_new_template__' && element
+  }, 'New templates must appear in their own category')
+  assert(newDesigner.getTemplates().map(item => item.id).sort().join(',') === '2,4,__order_system_new_template__',
+    'New purchase template must be listed with the purchase templates only')
+  const newTypeSelect = document.querySelector('[aria-label="业务类型"]')
+  newTypeSelect.value = 'return'
+  newTypeSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  await nextTick()
+  await pause(40)
+  newTypeSelect.value = 'purchase'
+  newTypeSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  await nextTick()
+  await waitFor(() => newDesigner.templateStore.currentTemplateId === '__order_system_new_template__',
+    'Changing category must restore the unsaved new template')
+  assert(document.querySelector('[aria-label="模板名称"]').value === '新建采购模板',
+    'Changing category must preserve the new template name')
+  result.checks.push('new-template category filtering and restoration')
+
   assert(result.errors.length === 0, result.errors.join('\\n'))
   result.pass = true
 } catch (error) {
