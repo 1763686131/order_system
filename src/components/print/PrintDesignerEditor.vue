@@ -16,6 +16,7 @@
           class="designer-business-select"
           aria-label="业务类型"
           title="业务类型"
+          @change="handleBusinessTypeChange"
         >
           <option
             v-for="option in businessTypeOptions"
@@ -93,7 +94,7 @@
     <OrderPrintPreview
       :visible="previewVisible"
       :template="previewTemplate"
-      :variables="defaultVariables"
+      :variables="previewVariables"
       preview-label="模板测试数据预览"
       @close="closePreview"
     />
@@ -117,9 +118,13 @@ import 'vue-print-designer'
 import 'vue-print-designer/style.css'
 import {
   printBusinessTypes as businessTypeOptions,
-  printPaperPresets as paperSizePresets,
-  printTemplateSampleData as defaultVariables
+  printPaperPresets as paperSizePresets
 } from '@/utils/printTemplateDefaults'
+import {
+  getPrintTemplateSampleData,
+  getPrintTemplateTestData,
+  getPrintTemplateVariables
+} from '@/utils/printTemplateVariables.js'
 import OrderPrintPreview from '@/components/print/OrderPrintPreview.vue'
 import CustomModal from '@/components/CustomModal.vue'
 
@@ -136,6 +141,11 @@ const saveMenuRef = ref(null)
 const saveMenuOpen = ref(false)
 const templateName = ref('')
 const businessType = ref('sale')
+const availableVariables = computed(() => getPrintTemplateVariables(businessType.value))
+const previewVariables = computed(() => getPrintTemplateTestData(
+  businessType.value,
+  previewTemplate.value?.content || {}
+))
 const paperType = ref('三联单')
 const pageWidth = ref(210)
 const pageHeight = ref(140)
@@ -229,96 +239,6 @@ const syncDesignerPageSize = () => {
   }
 }
 
-const availableVariables = [
-  {
-    id: 'orderInfo',
-    label: '订单信息',
-    children: [
-      { id: 'orderNumber', label: '单据编号' },
-      { id: 'orderNo', label: '订单号（兼容别名）' },
-      { id: 'orderDate', label: '单据日期' },
-      { id: 'storeName', label: '门店名称' },
-      { id: 'customerName', label: '客户名称' },
-      { id: 'warehouseName', label: '仓库名称' },
-      { id: 'storeId', label: '门店ID' },
-      { id: 'customerId', label: '客户ID' },
-      { id: 'warehouseId', label: '仓库ID' }
-    ]
-  },
-  {
-    id: 'contactInfo',
-    label: '联系人信息',
-    children: [
-      { id: 'contactPerson', label: '联系人' },
-      { id: 'contactPhone', label: '联系方式' },
-      { id: 'contactAddress', label: '联系地址' },
-      { id: 'projectName', label: '工程项目' }
-    ]
-  },
-  {
-    id: 'businessInfo',
-    label: '业务信息',
-    children: [
-      { id: 'logisticsService', label: '物流服务' },
-      { id: 'goodsPackaging', label: '包装方式' },
-      { id: 'packaging', label: '包装' },
-      { id: 'salesPerson', label: '业务员' },
-      { id: 'creator', label: '制单人' },
-      { id: 'orderRemark', label: '订单备注' }
-    ]
-  },
-  {
-    id: 'items',
-    label: '商品明细（用于表格数据变量）',
-    isArray: true,
-    children: [
-      { id: 'index', label: '序号' },
-      { id: 'productId', label: '商品ID' },
-      { id: 'goodsName', label: '商品信息' },
-      { id: 'spec', label: '规格型号' },
-      { id: 'unit', label: '单位（公斤/吨/件等）' },
-      { id: 'warehouseName', label: '所属仓库' },
-      { id: 'currentStock', label: '当前库存' },
-      { id: 'baseUnitId', label: '基础单位ID' },
-      { id: 'conversionRate', label: '单位换算比例' },
-      { id: 'packages', label: '件数/包装数' },
-      { id: 'quantity', label: '数量（可表示公斤数）' },
-      { id: 'price', label: '单价（元）' },
-      { id: 'taxRate', label: '税率（%）' },
-      { id: 'taxIncludedPrice', label: '含税单价' },
-      { id: 'amount', label: '金额（元）' },
-      { id: 'totalAmount', label: '含税金额' },
-      { id: 'remark', label: '商品备注' }
-    ]
-  },
-  {
-    id: 'summaryInfo',
-    label: '合计与收款',
-    children: [
-      { id: 'totalPackages', label: '合计件数' },
-      { id: 'totalQuantity', label: '合计数量' },
-      { id: 'totalAmount', label: '合计金额' },
-      { id: 'totalTaxAmount', label: '合计含税金额' },
-      { id: 'discountAmount', label: '折扣金额/本单金额' },
-      { id: 'otherFees', label: '其他费用' },
-      { id: 'settlementAccount', label: '结算账户' },
-      { id: 'customerReceivable', label: '客户欠款' },
-      { id: 'shouldReceive', label: '本单应收' },
-      { id: 'amountInWords', label: '金额中文大写' },
-      { id: 'currentPayment', label: '本次收款' },
-      { id: 'currentDebt', label: '本单欠款' }
-    ]
-  },
-  {
-    id: 'taxInfo',
-    label: '税务信息',
-    children: [
-      { id: 'taxEnabled', label: '是否含税' },
-      { id: 'taxRate', label: '默认税率（%）' }
-    ]
-  }
-]
-
 const normalizeVariableKey = (value) => {
   const token = String(value ?? '').trim()
   if (!token) return ''
@@ -349,10 +269,14 @@ const tableHeaderFieldMap = {
   金额: 'amount',
   含税单价: 'taxIncludedPrice',
   含税金额: 'totalAmount',
+  税额: 'taxAmount',
+  账面数量: 'bookQuantity',
+  实盘数量: 'actualQuantity',
+  盈亏数量: 'differenceQuantity',
   备注: 'remark'
 }
 
-const normalizeTableDetailBinding = (element) => {
+const normalizeTableDetailBinding = (element, sampleData) => {
   if (!element || !['table', 'TABLE'].includes(element.type)) return
 
   const dataVariableKey = normalizeVariableKey(element.variable)
@@ -371,7 +295,7 @@ const normalizeTableDetailBinding = (element) => {
 
   if (normalizeVariableKey(element.variable) !== 'items') return
 
-  const sampleItem = defaultVariables.items?.[0] || {}
+  const sampleItem = sampleData.items?.[0] || {}
   const columns = Array.isArray(element.columns) ? element.columns : []
   const layoutRows = Array.isArray(element.data) ? element.data : []
   const fieldMap = new Map()
@@ -394,7 +318,9 @@ const normalizeTableDetailBinding = (element) => {
     }
 
     const header = String(column?.header || '').trim()
-    const headerField = tableHeaderFieldMap[header]
+    const headerField = header === '含税金额' && Object.hasOwn(sampleItem, 'taxIncludedAmount')
+      ? 'taxIncludedAmount'
+      : tableHeaderFieldMap[header]
     if (headerField && Object.prototype.hasOwnProperty.call(sampleItem, headerField)) {
       fieldMap.set(currentField, headerField)
     }
@@ -430,17 +356,26 @@ const normalizeTableDetailBinding = (element) => {
   })
 }
 
-const getTableFooterVariable = (column) => {
+const getTableFooterVariable = (column, type) => {
   const field = String(column?.field || '').trim().toLowerCase()
   const header = String(column?.header || '').trim()
+  const inventoryTotals = {
+    bookquantity: '@totalBookQuantity',
+    actualquantity: '@totalActualQuantity',
+    differencequantity: '@totalDifferenceQuantity'
+  }
 
+  if (type === 'inventory' && inventoryTotals[field]) return inventoryTotals[field]
   if (field === 'packages' || field === 'package' || field === 'qtypackages' || header.includes('件数') || header.includes('包装')) {
     return '@totalPackages'
   }
   if (field === 'quantity' || field === 'qty' || header.includes('数量')) {
     return '@totalQuantity'
   }
-  if (field === 'totalamount' || field === 'taxamount' || header.includes('含税金额')) {
+  if (field === 'taxincludedamount' || header.includes('含税金额')) {
+    return type === 'sale' ? '@totalTaxAmount' : '@totalTaxIncludedAmount'
+  }
+  if (field === 'totalamount' || field === 'taxamount' || header === '税额') {
     return '@totalTaxAmount'
   }
   if (field === 'amount' || field === 'total' || header.includes('金额')) {
@@ -449,12 +384,12 @@ const getTableFooterVariable = (column) => {
   return ''
 }
 
-const createDefaultTableFooter = (columns) => {
+const createDefaultTableFooter = (columns, type) => {
   const footerRow = {}
 
   columns.forEach((column, index) => {
     const field = String(column?.field || `col${index + 1}`).trim()
-    const variable = getTableFooterVariable(column)
+    const variable = getTableFooterVariable(column, type)
     footerRow[field] = {
       value: index === 0 ? '合计' : variable
     }
@@ -463,26 +398,45 @@ const createDefaultTableFooter = (columns) => {
   return footerRow
 }
 
-const normalizeTableFooters = (design) => {
-  const cloned = JSON.parse(JSON.stringify(design || {}))
-  cloned.testData = {
-    ...defaultVariables,
-    ...(cloned.testData || {})
+const normalizeTableFooter = (element, type, previousType) => {
+  if (!Array.isArray(element.columns) || element.columns.length === 0) return
+  if (!Array.isArray(element.footerData) || element.footerData.length === 0) {
+    element.footerData = [createDefaultTableFooter(element.columns, type)]
+    return
   }
+  if (type === previousType) return
+
+  element.footerData.forEach(row => {
+    element.columns.forEach(column => {
+      const previousVariable = getTableFooterVariable(column, previousType)
+      const variable = getTableFooterVariable(column, type)
+      if (!previousVariable || !variable || previousVariable === variable) return
+      const cell = row[column.field]
+      if (cell?.value === previousVariable) {
+        cell.value = variable
+      } else if (cell === previousVariable) {
+        row[column.field] = variable
+      }
+    })
+  })
+}
+
+const normalizeTableFooters = (design, type = 'sale') => {
+  const cloned = JSON.parse(JSON.stringify(design || {}))
+  const previousType = cloned.ext?.businessType || 'sale'
+  const sampleData = getPrintTemplateTestData(type, cloned)
+  cloned.testData = sampleData
   cloned.ext = {
     ...(cloned.ext || {}),
-    availableVariables
+    availableVariables: getPrintTemplateVariables(type),
+    businessType: type
   }
 
   ;(cloned.pages || []).forEach((page) => {
     ;(page.elements || []).forEach((element) => {
       if (!element || !['table', 'TABLE'].includes(element.type)) return
-      normalizeTableDetailBinding(element)
-      if (!Array.isArray(element.columns) || element.columns.length === 0) return
-
-      if (!Array.isArray(element.footerData) || element.footerData.length === 0) {
-        element.footerData = [createDefaultTableFooter(element.columns)]
-      }
+      normalizeTableDetailBinding(element, sampleData)
+      normalizeTableFooter(element, type, previousType)
     })
   })
 
@@ -497,9 +451,10 @@ const getDesignerData = template => normalizeTableFooters(
       width: (Number(template?.pageWidth) || 210) * 96 / 25.4,
       height: (Number(template?.pageHeight) || 140) * 96 / 25.4
     },
-    pages: [{ id: 'sale-page', elements: [] }],
+    pages: [{ id: 'template-page', elements: [] }],
     unit: 'mm'
-  }
+  },
+  template?.businessType || 'sale'
 )
 
 const getDesignerTemplateId = (template) => (
@@ -525,7 +480,7 @@ const getDesignerTemplateList = () => {
       copyable: false
     },
     ext: {
-      availableVariables
+      availableVariables: getPrintTemplateVariables(template.businessType || 'sale')
     }
   })).filter(template => template.id)
 
@@ -545,7 +500,7 @@ const getDesignerTemplateList = () => {
         copyable: false
       },
       ext: {
-        availableVariables
+        availableVariables: getPrintTemplateVariables(props.template?.businessType || 'sale')
       }
     },
     ...mappedTemplates
@@ -564,6 +519,49 @@ const getCurrentDatabaseTemplate = () => {
   )) || props.template || null
 }
 
+const getCurrentDesignerData = () => {
+  const design = designerRef.value.getTemplateData()
+  return {
+    ...design,
+    ext: { ...(design.ext || {}), businessType: businessType.value }
+  }
+}
+
+const syncDesignerVariables = (resetData = false) => {
+  const designer = designerRef.value
+  if (!designer || !configured.value) return
+  const type = businessType.value
+  const data = resetData
+    ? getPrintTemplateSampleData(type)
+    : getPrintTemplateTestData(type, getCurrentDesignerData())
+  designer.setAvailableVariables(availableVariables.value)
+  designer.setTestData(data, { merge: false })
+  designer.setTemplateVariables(data, { merge: false })
+  designer.setVariables(data, { merge: false })
+
+  const currentTemplate = designer.templateStore?.templates?.find(template => (
+    template.id === designer.templateStore.currentTemplateId
+  ))
+  if (currentTemplate) {
+    currentTemplate.data.testData = data
+    currentTemplate.data.ext = {
+      ...(currentTemplate.data.ext || {}),
+      availableVariables: availableVariables.value,
+      businessType: type
+    }
+    currentTemplate.ext = {
+      ...(currentTemplate.ext || {}),
+      availableVariables: availableVariables.value
+    }
+  }
+}
+
+const handleBusinessTypeChange = () => {
+  const previousType = designerRef.value?.getTemplate?.(activeDesignerTemplateId)?.data?.ext?.businessType || 'sale'
+  syncDesignerVariables(true)
+  ensureLiveTableFooters(previousType)
+}
+
 const syncActiveTemplateName = () => {
   const designer = designerRef.value
   const currentId = String(designer?.templateStore?.currentTemplateId || '')
@@ -579,27 +577,25 @@ const syncActiveTemplateName = () => {
     internalTemplate?.name ||
     props.template?.name ||
     '销售三联单'
-  businessType.value = selectedTemplate?.businessType || 'sale'
+  businessType.value = internalTemplate?.data?.ext?.businessType || selectedTemplate?.businessType || 'sale'
   paperType.value = selectedTemplate?.paperType || '三联单'
   activeCanvasSizeKey = ''
+  syncDesignerVariables()
 }
 
-const ensureLiveTableFooters = () => {
+const ensureLiveTableFooters = (previousType = businessType.value) => {
   const designer = designerRef.value
   syncActiveTemplateName()
   syncDesignerPageSize()
   const pages = designer?.designerStore?.pages
   if (!Array.isArray(pages)) return
+  const sampleData = getPrintTemplateSampleData(businessType.value)
 
   pages.forEach((page) => {
     ;(page.elements || []).forEach((element) => {
       if (!element || !['table', 'TABLE'].includes(element.type)) return
-      normalizeTableDetailBinding(element)
-      if (!Array.isArray(element.columns) || element.columns.length === 0) return
-
-      if (!Array.isArray(element.footerData) || element.footerData.length === 0) {
-        element.footerData = [createDefaultTableFooter(element.columns)]
-      }
+      normalizeTableDetailBinding(element, sampleData)
+      normalizeTableFooter(element, businessType.value, previousType)
     })
   })
 }
@@ -670,8 +666,6 @@ const configureDesigner = async () => {
     showTitle: true
   })
   designer.setLanguage('zh')
-  await designer.setTestData(defaultVariables, { merge: false })
-  await designer.setTemplateVariables(defaultVariables, { merge: false })
   designer.setTemplateContextMenu({
     mode: 'replace',
     items: [
@@ -739,7 +733,7 @@ const handlePreview = async () => {
     paperType: paperType.value || '自定义',
     pageWidth: pageWidth.value || 210,
     pageHeight: pageHeight.value || 140,
-    content: normalizeTableFooters(designer.getTemplateData())
+    content: normalizeTableFooters(getCurrentDesignerData(), businessType.value)
   }
   previewVisible.value = true
 }
@@ -797,7 +791,7 @@ const saveTemplate = async () => {
   if (!designer || props.saving) return
   await nextTick()
   ensureLiveTableFooters()
-  const design = normalizeTableFooters(designer.getTemplateData())
+  const design = normalizeTableFooters(getCurrentDesignerData(), businessType.value)
   const currentTemplate = getCurrentDatabaseTemplate()
   const currentId = String(designer.templateStore?.currentTemplateId || '')
   emit('save', {

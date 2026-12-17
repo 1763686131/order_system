@@ -1,4 +1,4 @@
-import { toChineseMoney } from './chineseMoney'
+import { toChineseMoney } from './chineseMoney.js'
 
 export const printBusinessTypes = [
   { value: 'sale', label: '销售' },

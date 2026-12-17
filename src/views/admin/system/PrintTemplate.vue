@@ -349,8 +349,9 @@ import {
   createTemplate, deleteTemplate, getTemplates, migrateTemplates, setDefaultTemplate, updateTemplate
 } from '@/api/printTemplate'
 import {
-  printBusinessTypes, printPaperPresets, printTemplateSampleData
+  printBusinessTypes, printPaperPresets
 } from '@/utils/printTemplateDefaults'
+import { getPrintTemplateTestData } from '@/utils/printTemplateVariables.js'
 import {
   normalizePrintTemplateHtml, wrapPrintTemplateThumbnailHtml
 } from '@/utils/printTemplatePreview'
@@ -409,10 +410,10 @@ const categoryCounts = computed(() => {
   }
   return counts
 })
-const previewVariables = computed(() => ({
-  ...printTemplateSampleData,
-  ...previewTemplate.value?.content?.testData
-}))
+const previewVariables = computed(() => getPrintTemplateTestData(
+  previewTemplate.value?.businessType,
+  previewTemplate.value?.content || {}
+))
 const thumbnailTemplateSignature = computed(() => (
   view.value === 'cards'
     ? visibleTemplates.value
@@ -492,12 +493,9 @@ const renderThumbnail = async (template, renderVersion) => {
   }
 
   try {
-    const variables = {
-      ...printTemplateSampleData,
-      ...(design.testData || {})
-    }
+    const variables = getPrintTemplateTestData(template.businessType, design)
     const runtimeDesign = JSON.parse(JSON.stringify(design))
-    runtimeDesign.testData = { ...(runtimeDesign.testData || {}), ...variables }
+    runtimeDesign.testData = variables
     designer.setLanguage('zh')
     designer.loadTemplateData(runtimeDesign)
     await designer.setTestData(variables, { merge: false })
