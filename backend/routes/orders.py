@@ -299,6 +299,7 @@ def get_history_price():
             (customer_id,),
         ).fetchall()
 
+    unassigned_variant_price = None
     for row in rows:
         try:
             order_goods = json.loads(row['order_goods'] or '[]')
@@ -319,6 +320,14 @@ def get_history_price():
             except (TypeError, ValueError):
                 continue
             if item_variant_id != variant_id:
+                if variant_id > 0 and item_variant_id == 0 and unassigned_variant_price is None:
+                    raw_price = item.get('price')
+                    try:
+                        fallback_price = Decimal(str(raw_price))
+                    except (InvalidOperation, TypeError, ValueError):
+                        continue
+                    if fallback_price.is_finite() and fallback_price >= 0:
+                        unassigned_variant_price = (row, fallback_price)
                 continue
 
             raw_price = item.get('price')
@@ -335,6 +344,15 @@ def get_history_price():
                 'orderNumber': row['order_number'] or '',
                 'orderDate': row['date'] or '',
             })
+
+    if unassigned_variant_price is not None:
+        row, price = unassigned_variant_price
+        return jsonify({
+            'success': True,
+            'price': float(price.quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)),
+            'orderNumber': row['order_number'] or '',
+            'orderDate': row['date'] or '',
+        })
 
     return jsonify({
         'success': True,

@@ -99,6 +99,42 @@ class OrderAttributeTests(unittest.TestCase):
             self.assertEqual(conn.execute('SELECT order_goods FROM orders WHERE id = ?',
                                           (created['id'],)).fetchone()[0], saved_json)
 
+    def test_history_price_for_new_attribute_falls_back_only_to_unassigned_legacy_price(self):
+        legacy_payload = self._payload((1, 1, 1))
+        legacy_payload['items'][0]['price'] = 10
+        legacy = self.client.post('/api/orders', json=legacy_payload)
+        self.assertEqual(legacy.status_code, 200, legacy.get_json())
+
+        self.configure_product()
+        other_variant_payload = self.sales_payload(102)
+        other_variant_payload['items'][0]['price'] = 20
+        other_variant = self.client.post('/api/orders', json=other_variant_payload)
+        self.assertEqual(other_variant.status_code, 200, other_variant.get_json())
+
+        fallback = self.client.get('/api/orders/history-price', query_string={
+            'customerId': 1, 'productId': 1, 'variantId': 101,
+        })
+        self.assertEqual(fallback.status_code, 200, fallback.get_json())
+        self.assertEqual(fallback.get_json()['price'], 10)
+
+        exact_payload = self.sales_payload(101)
+        exact_payload['items'][0]['price'] = 15
+        exact = self.client.post('/api/orders', json=exact_payload)
+        self.assertEqual(exact.status_code, 200, exact.get_json())
+        newer_legacy_payload = self._payload((1, 1, 1))
+        newer_legacy_payload['items'][0]['price'] = 12
+        newer_legacy = self.client.post('/api/orders', json=newer_legacy_payload)
+        self.assertEqual(newer_legacy.status_code, 200, newer_legacy.get_json())
+
+        exact_price = self.client.get('/api/orders/history-price', query_string={
+            'customerId': 1, 'productId': 1, 'variantId': 101,
+        })
+        other_attribute_price = self.client.get('/api/orders/history-price', query_string={
+            'customerId': 1, 'productId': 1, 'variantId': 102,
+        })
+        self.assertEqual(exact_price.get_json()['price'], 15)
+        self.assertEqual(other_attribute_price.get_json()['price'], 20)
+
     def test_return_attributes_are_snapshots_and_specification_stays_separate(self):
         self.configure_product()
         response = self.client.post('/api/returns', json={
