@@ -121,7 +121,7 @@
             <col v-if="!isRawMaterial" data-column-key="available" data-min-width="64" style="width: calc(var(--inventory-column-unit) * 88)" />
             <col v-if="isRawMaterial" data-column-key="inventory-amount" data-min-width="64" style="width: calc(var(--inventory-column-unit) * 110)" />
             <col data-column-key="unit" data-min-width="32" style="width: calc(var(--inventory-column-unit) * 52)" />
-            <col v-if="!isRawMaterial" data-column-key="attributes" data-min-width="96" style="width: calc(var(--inventory-column-unit) * 150)" />
+            <col data-column-key="attributes" data-min-width="96" style="width: calc(var(--inventory-column-unit) * 150)" />
             <col data-column-key="min-stock" data-min-width="44" style="width: calc(var(--inventory-column-unit) * 76)" />
             <col data-column-key="max-stock" data-min-width="44" style="width: calc(var(--inventory-column-unit) * 76)" />
             <col data-column-key="stock-status" data-min-width="52" style="width: calc(var(--inventory-column-unit) * 90)" />
@@ -155,7 +155,7 @@
                 库存金额<span class="sort-icon" aria-hidden="true">{{ getSortIcon('inventoryAmount') }}</span>
               </th>
               <th class="col-unit" data-column-key="unit">单位</th>
-              <th v-if="!isRawMaterial" class="col-attributes" data-column-key="attributes" data-column-label="属性 / 零售价格">属性 / 零售价格</th>
+              <th class="col-attributes" data-column-key="attributes" data-column-label="属性 / 零售价格">属性 / 零售价格</th>
               <th class="col-min-stock" data-column-key="min-stock">最低库存</th>
               <th class="col-max-stock" data-column-key="max-stock">最高库存</th>
               <th class="col-status" data-column-key="stock-status">库存状态</th>
@@ -197,14 +197,26 @@
               </td>
               <td v-if="isRawMaterial" class="col-amount">¥{{ formatPrice(item.inventoryAmount) }}</td>
               <td class="col-unit">{{ item.unit || '-' }}</td>
-              <td v-if="!isRawMaterial" class="col-attributes">
-                <div class="attribute-summary">
-                  <button type="button" class="attribute-summary-trigger" :aria-label="`查看${item.productName}属性明细`" aria-haspopup="dialog" @click="openAttributeDetail(item)">
+              <td class="col-attributes">
+                <button
+                  type="button"
+                  class="attribute-summary-trigger"
+                  :aria-label="`查看${item.productName}属性明细`"
+                  :aria-describedby="attributePreview?.data.id === item.id ? attributePreviewId : undefined"
+                  aria-haspopup="dialog"
+                  @pointerenter="openAttributePreview(item, $event)"
+                  @pointerleave="closeAttributePreview"
+                  @focus="openAttributePreview(item, $event)"
+                  @blur="closeAttributePreview"
+                  @keydown.esc.stop="closeAttributePreview"
+                  @click="openAttributeDetail(item)"
+                >
+                  <span class="attribute-summary-label">
                     <span class="attribute-summary-name">{{ getPrimaryAttributeCombination(item)?.name || '无' }}</span>
                     <span v-if="getAdditionalAttributeCount(item)" class="attribute-count-badge">属性 +{{ getAdditionalAttributeCount(item) }}</span>
-                  </button>
-                  <span class="attribute-summary-price">{{ formatPrice(getAttributeRetailPrice(item, getPrimaryAttributeCombination(item))) }} 元</span>
-                </div>
+                  </span>
+                  <span class="attribute-summary-price">{{ formatAttributeRetailPrice(item, getPrimaryAttributeCombination(item)) }}</span>
+                </button>
               </td>
               <td class="col-min-stock">{{ item.minStock || '-' }}</td>
               <td class="col-max-stock">{{ item.maxStock || '-' }}</td>
@@ -311,6 +323,17 @@
       @query-change="changeMovementQuery"
       @close="closeMovementDetail"
     />
+    <GoodsHoverTable
+      v-if="attributePreview"
+      :id="attributePreviewId"
+      :position="attributePreview.position"
+      :title="`${attributePreview.data.productName} 属性明细`"
+      :subtitle="`共 ${attributePreviewRows.length} 项`"
+      :columns="attributePreviewColumns"
+      :rows="attributePreviewRows.slice(0, attributePreview.limit)"
+      :total-rows="attributePreviewRows.length"
+      empty-text="未设置属性"
+    />
     <Teleport to="body">
       <div v-if="attributeDetailItem" class="attribute-detail-layer" @click.self="closeAttributeDetail" @keydown.esc.stop.prevent="closeAttributeDetail" @keydown.tab="trapAttributeDialogFocus">
         <section ref="attributeDetailDialog" class="attribute-detail-modal" role="dialog" aria-modal="true" aria-labelledby="attributeDetailTitle">
@@ -335,15 +358,15 @@
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="(combination, index) in getAllAttributeCombinations(attributeDetailItem)" :key="combination.id ?? index">
-                  <td>{{ combination.name || '未命名属性' }}</td>
-                  <td>{{ formatPrice(getAttributeRetailPrice(attributeDetailItem, combination)) }} 元</td>
-                  <td>{{ formatNumber(combination.onHandQuantity ?? combination.stock) }} {{ attributeDetailItem.unit || '' }}</td>
-                  <td>{{ formatNumber(combination.availableQuantity ?? combination.stock) }} {{ attributeDetailItem.unit || '' }}</td>
-                  <td><span :class="['attribute-detail-status', combination.enabled === false ? 'is-disabled' : 'is-enabled']">{{ combination.enabled === false ? '停用' : '启用' }}</span></td>
+                <tr v-for="row in attributeDetailRows" :key="row.key">
+                  <td>{{ row.name }}</td>
+                  <td>{{ row.retailPrice }}</td>
+                  <td>{{ row.onHandQuantity }}</td>
+                  <td>{{ row.availableQuantity }}</td>
+                  <td><span :class="['attribute-detail-status', row.enabled ? 'is-enabled' : 'is-disabled']">{{ row.enabled ? '启用' : '停用' }}</span></td>
                 </tr>
-                <tr v-if="!getAllAttributeCombinations(attributeDetailItem).length">
-                  <td colspan="5" class="attribute-detail-empty">该商品未设置属性</td>
+                <tr v-if="!attributeDetailRows.length">
+                  <td colspan="5" class="attribute-detail-empty">该{{ entityLabel }}未设置属性</td>
                 </tr>
               </tbody>
             </table>
@@ -361,8 +384,10 @@ import request from '@/api/request'
 import { getMeasurementUnits } from '@/utils/unitHelper'
 import { filterActiveStores } from '@/utils/storeHelper'
 import CustomModal from '@/components/CustomModal.vue'
+import GoodsHoverTable from '@/components/common/GoodsHoverTable.vue'
 import ProductFormModal from '@/components/admin/ProductFormModal.vue'
 import InventoryMovementModal from '@/components/admin/InventoryMovementModal.vue'
+import { useTableHoverPreview } from '@/composables/useTableHoverPreview'
 import { useUserStore } from '@/stores/user'
 import { useRoute } from 'vue-router'
 import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
@@ -460,7 +485,7 @@ const productStatusOptions = [
   { value: 'disabled', label: '停用' }
 ]
 const pageSizes = computed(() => isRawMaterial.value ? [8, 15, 30] : [30, 50, 100])
-const columnCount = computed(() => isRawMaterial.value ? 16 : 18)
+const columnCount = computed(() => isRawMaterial.value ? 17 : 18)
 const visibleColumnCount = ref(columnCount.value)
 const hasActiveFilters = computed(() => selectedStoreId.value !== null || Object.entries(createFilters())
   .some(([key, initial]) => filters.value[key] !== initial))
@@ -583,7 +608,8 @@ const inventory = computed(() => products.value.flatMap(product => {
     stock: sumBalance('quantity'),
     reservedQuantity: sumBalance('reservedQuantity'),
     availableQuantity: isRawMaterial.value ? sumBalance('quantity') : sumBalance('availableQuantity'),
-    visibleBalanceCount: balances.length
+    visibleBalanceCount: balances.length,
+    scopedBalances: balances
   }
   if (!isRawMaterial.value) return item
 
@@ -674,10 +700,63 @@ const getAllAttributeCombinations = item => item?.enableAttributes && Array.isAr
 const getActiveAttributeCombinations = item => getAllAttributeCombinations(item).filter(combination => combination.enabled !== false)
 const getPrimaryAttributeCombination = item => getActiveAttributeCombinations(item)[0] || null
 const getAdditionalAttributeCount = item => Math.max(0, getActiveAttributeCombinations(item).length - 1)
-const getAttributeRetailPrice = (item, combination) => {
-  const price = combination?.retailPrice
-  return price !== null && price !== undefined && price !== '' ? price : item?.price
+const formatAttributeRetailPrice = (item, combination) => {
+  const attributePrice = combination?.retailPrice
+  const price = attributePrice == null || attributePrice === '' ? item.price : attributePrice
+  return price == null || price === '' ? '—' : `${formatPrice(price)} 元`
 }
+
+const getAttributeRows = item => {
+  const combinations = getAllAttributeCombinations(item)
+  if (!combinations.length) return []
+
+  // 属性预览和明细共用当前门店/仓库筛选后的余额，不使用接口的全范围属性合计。
+  const balances = item.scopedBalances
+  const merged = (balances[0]?.attributeStockMerged ?? item.attributeStockMerged) !== false
+  const stockKey = variantId => {
+    const id = Number(variantId)
+    return !merged && Number.isInteger(id) && id > 0 ? id : 0
+  }
+  const totalsByVariant = new Map()
+  for (const balance of balances) {
+    const key = stockKey(balance.variantId)
+    const totals = totalsByVariant.get(key) || { onHand: 0, available: 0 }
+    totals.onHand += toFiniteNumber(balance.quantity)
+    totals.available += toFiniteNumber(balance.availableQuantity ?? balance.quantity)
+    totalsByVariant.set(key, totals)
+  }
+  const withUnit = quantity => `${formatNumber(quantity)}${item.unit ? ` ${item.unit}` : ''}`
+
+  return combinations.map((combination, index) => {
+    const totals = totalsByVariant.get(stockKey(combination.id))
+    return {
+      key: combination.id ?? index,
+      enabled: combination.enabled !== false,
+      name: combination.name || '未命名属性',
+      retailPrice: formatAttributeRetailPrice(item, combination),
+      onHandQuantity: withUnit(totals?.onHand ?? 0),
+      availableQuantity: withUnit(totals?.available ?? 0)
+    }
+  })
+}
+const { preview: attributePreview, previewId: attributePreviewId, openPreview, closePreview: closeAttributePreview } =
+  useTableHoverPreview({ width: 560 })
+const attributePreviewColumns = [
+  { key: 'name', label: '商品属性', width: '34%' },
+  { key: 'retailPrice', label: '零售价格', width: '22%', numeric: true },
+  { key: 'onHandQuantity', label: '在库数量', width: '22%', numeric: true },
+  { key: 'availableQuantity', label: '可用数量', width: '22%', numeric: true }
+]
+const attributePreviewRows = computed(() => getAttributeRows(attributePreview.value?.data).map(row =>
+  row.enabled ? row : { ...row, name: `${row.name}（停用）` }
+))
+const attributeDetailRows = computed(() => getAttributeRows(attributeDetailItem.value))
+const openAttributePreview = (item, event) => {
+  if (loading.value || attributeDetailItem.value || movementDetailItem.value || deleteConfirmation.value || deleteError.value) return
+  openPreview(item, event, { rowCount: getAllAttributeCombinations(item).length })
+}
+watch([paginatedInventory, loading, movementDetailItem, attributeDetailItem, deleteConfirmation, deleteError], closeAttributePreview)
+
 const summaryStats = computed(() => {
   const items = inventoryForFilters.value
   const counts = { normal: 0, low: 0, out: 0 }
@@ -882,7 +961,8 @@ const openMovementDetail = item => {
   loadMovementDetail()
 }
 const openAttributeDetail = item => {
-  if (isRawMaterial.value) return
+  if (loading.value) return
+  closeAttributePreview()
   attributeDetailItem.value = item
 }
 const closeAttributeDetail = () => { attributeDetailItem.value = null }
@@ -1214,9 +1294,9 @@ button:focus-visible, select:focus-visible, .jump-input:focus-visible, .product-
   font-size: 13px;
 }
 .raw-material-mode .inventory-table {
-  --inventory-table-min-width: 1350px;
+  --inventory-table-min-width: 1490px;
   --inventory-actions-width: 144px;
-  --inventory-column-weight: 1286;
+  --inventory-column-weight: 1436;
 }
 .inventory-table th, .inventory-table td { padding: 10px 8px; overflow: hidden; text-overflow: ellipsis; }
 .inventory-table th {
@@ -1282,8 +1362,8 @@ th[aria-sort] .sort-icon { color: var(--inv-brand); }
   font-size: 12px;
   vertical-align: middle;
 }
-.attribute-summary { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 3px; line-height: 1.3; }
-.attribute-summary-trigger { display: flex; max-width: 100%; min-width: 0; align-items: center; gap: 5px; padding: 0; overflow: hidden; border: 0; background: transparent; color: var(--inv-brand); font: inherit; text-align: left; cursor: pointer; }
+.attribute-summary-trigger { display: inline-flex; max-width: 100%; min-width: 0; flex-direction: column; align-items: flex-start; gap: 3px; padding: 0; border: 0; background: transparent; color: var(--inv-brand); font: inherit; line-height: 1.3; text-align: left; vertical-align: middle; cursor: pointer; }
+.attribute-summary-label { display: flex; max-width: 100%; min-width: 0; align-items: center; gap: 5px; }
 .attribute-summary-name { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .attribute-count-badge { flex: 0 0 auto; padding: 2px 5px; border-radius: 5px; background: var(--inv-brand-bg); color: var(--inv-brand); font-size: 10px; font-weight: 600; white-space: nowrap; }
 .attribute-summary-price { color: var(--inv-text); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }

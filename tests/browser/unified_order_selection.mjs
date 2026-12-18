@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 // Run from the repository root: node tests/browser/unified_order_selection.mjs [scenario]
-// Scenarios also include stock-inventory, sticky-navigation (-mobile), inline-mobile, create-mobile, audit-mobile, inactive-store, and copy-ios (cold, legacy, denied).
+// Scenarios also include goods-hover, stock-inventory, sticky-navigation (-mobile), inline-mobile, create-mobile, audit-mobile, inactive-store, and copy-ios (cold, legacy, denied).
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const scenario = process.argv[2] || 'reordered-hidden'
 const browserPath = [
@@ -40,6 +40,7 @@ import request from '/src/api/request.js'
 
 const results = { errors: [], calls: [], scroll: [] }
 const stockInventoryCheck = location.search.includes('stock-inventory')
+const goodsHoverCheck = location.search.includes('goods-hover')
 const inactiveStoreCheck = location.search.includes('inactive-store')
 if (inactiveStoreCheck) history.replaceState(null, '', '/admin/sales' + location.search)
 if (location.search.includes('legacy')) Element.prototype.moveBefore = undefined
@@ -177,6 +178,32 @@ if (stockInventoryCheck) {
 const stockFixture = (productId, warehouseId, quantity, reservedQuantity) => ({
   productType: 'finished-product', productId, storeId: 1, warehouseId,
   quantity, reservedQuantity, availableQuantity: quantity - reservedQuantity
+})
+if (goodsHoverCheck) {
+  orderData = orderData.map(order => ({
+    ...order,
+    order_goods: [
+      { product_id: 1, goods_name: 'Blue tape', spec: 'BT-30', variant_name: '蓝色', unit: '卷',
+        quantity: 3, packages: 2, price: 4.5, amount: 13.5, tax_rate: 13, total_amount: 15.26 },
+      { product_id: 2, goods_name: 'Paper carton', spec: 'PC-10', unit: '件',
+        quantity: 1, packages: 1, price: 7, amount: 7, total_amount: 7 }
+    ],
+    total_amount: 22.26
+  }))
+}
+const hoverStore = { id: 2, name: 'Other store', status: 'active' }
+const hoverProduct = {
+  id: 1, code: 'HOVER', name: 'Hover stock', warehouseId: 1, storeIds: [1, 2], unitId: 1,
+  enableAttributes: true,
+  attributeCombinations: [
+    { id: 1, name: '蓝色', retailPrice: 12.5 },
+    { id: 2, name: '绿色', retailPrice: 0 }
+  ]
+}
+const hoverBalance = (warehouseId, variantId, quantity, reservedQuantity, merged) => ({
+  ...stockFixture(1, warehouseId, quantity, reservedQuantity),
+  productType: merged ? 'finished-product' : 'raw-material',
+  storeId: warehouseId, variantId, attributeStockMerged: merged
 })
 request.defaults.adapter = async config => {
   results.calls.push([config.method, config.url])
@@ -335,6 +362,30 @@ request.defaults.adapter = async config => {
         stockByWarehouse: [stockFixture(3, 1, 0, 0)] }
     ].map(product => ({ storeIds: [1], warehouseId: 1, unitId: 1, ...product }))
   }
+  if (goodsHoverCheck) {
+    if (config.url === '/stores') data = [...data, hoverStore]
+    if (config.url === '/warehouses') data = [
+      { id: 1, storeId: 1, name: 'First warehouse' },
+      { id: 2, storeId: 2, name: 'Second warehouse' }
+    ]
+    if (config.url === '/products/units/measurements') data = [{ id: 1, name: '件' }]
+    if (config.url === '/products/inventory') data = [{
+      ...hoverProduct,
+      attributeStockMerged: true,
+      // The product attributes carry the all-warehouse totals returned by this endpoint.
+      attributeCombinations: hoverProduct.attributeCombinations.map(combination => ({
+        ...combination, onHandQuantity: 100, availableQuantity: 85
+      })),
+      stockByWarehouse: [hoverBalance(1, 0, 30, 5, true), hoverBalance(2, 0, 70, 10, true)]
+    }]
+    if (config.url === '/raw-material-products') data = [{ ...hoverProduct, attributeStockMerged: false }]
+    if (config.url === '/stock-balances' && config.params.type === 'raw-material') {
+      data = [
+        hoverBalance(1, 1, 7, 2, false), hoverBalance(1, 2, 3, 0, false),
+        hoverBalance(2, 1, 11, 3, false), hoverBalance(2, 2, 16, 3, false)
+      ]
+    }
+  }
   return { data, status: 200, statusText: 'OK', headers: {}, config }
 }
 const pinia = createPinia()
@@ -348,6 +399,7 @@ const router = createRouter({
   routes: [
     { path: '/', name: 'admin-sales', component: OrderList, props: { mode: 'finance' } },
     { path: '/inventory', component: InventoryList },
+    { path: '/materials', component: InventoryList, props: { mode: 'raw-material' } },
     { path: '/outbound', component: StockRecordList, props: { mode: 'OUTBOUND' } },
     { path: '/sales/create', name: 'admin-sales-create', component: form },
     { path: '/sales/edit/:id', name: 'admin-sales-edit', component: form },
@@ -424,6 +476,102 @@ const waitForOrders = async () => {
   for (let count = 0; count < 100 && document.querySelectorAll('.record-row').length < 30; count++) await pause()
   await settle()
   assert(document.querySelectorAll('.record-row').length === 30, 'Orders must finish loading')
+}
+const checkGoodsHover = async () => {
+  const rows = table => [...table.tBodies[0].rows].map(row => [...row.cells].map(cell => cell.textContent.trim()))
+  const headers = table => [...table.tHead.rows[0].cells].map(cell => cell.textContent.trim())
+  const assertData = (actual, expected, message) => {
+    assert(JSON.stringify(actual) === JSON.stringify(expected), message + ': ' + JSON.stringify(actual))
+  }
+  const hoverTable = async (target, anchor = target) => {
+    assert(target && anchor, 'The hover trigger must render')
+    target.scrollIntoView({ block: 'center', inline: 'center' })
+    await settle()
+    const rect = target.getBoundingClientRect()
+    const clientX = rect.left + rect.width / 2
+    const clientY = rect.top + rect.height / 2
+    assert(target.contains(document.elementFromPoint(clientX, clientY)), 'The hover coordinates must hit ' + target.className)
+    anchor.dispatchEvent(new PointerEvent('pointerenter', { clientX, clientY, pointerType: 'mouse' }))
+    await settle()
+    const tooltip = document.getElementById(anchor.getAttribute('aria-describedby'))
+    assert(tooltip?.matches('.goods-hover-table[role="tooltip"]'), 'The trigger must describe the shared hover table')
+    assert(document.querySelectorAll('.goods-hover-table').length === 1, 'Only the current hover table may be open')
+    const table = tooltip.querySelector('table')
+    assert(table, 'The hover details must render as a table')
+    return table
+  }
+  const assertClosed = async reason => {
+    await settle()
+    assert(!document.querySelector('.goods-hover-table'), reason + ' must dismiss the hover table')
+  }
+  const checkOrderPreview = async () => {
+    const summary = document.querySelector('.record-row .goods-summary')
+    for (const selector of ['.goods-summary-name', '.goods-count-badge']) {
+      const table = await hoverTable(summary?.querySelector(selector), summary)
+      assertData(headers(table), ['商品名称', '规格型号', '属性', '数量', '件数', '单价', '未税金额', '税率 / 税额', '含税金额'], 'Order preview columns')
+      assertData(rows(table)[0], ['Blue tape', 'BT-30', '蓝色', '3 卷', '2', '¥4.50', '¥13.50', '13% / ¥1.76', '¥15.26'], 'Order preview values')
+      assert(rows(table).length === 2 && rows(table)[1][2] === '无' &&
+        table.tFoot?.textContent.includes('合计'), 'Order preview must include each line and the totals')
+      if (selector === '.goods-summary-name') {
+        summary.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }))
+        await assertClosed('Moving outside the order summary')
+      }
+    }
+  }
+  await checkOrderPreview()
+  await router.push('/logistics')
+  await waitForOrders()
+  await assertClosed('Switching to logistics')
+  await checkOrderPreview()
+  const main = document.querySelector('.main-content')
+  const oldScrollTop = main.scrollTop
+  main.scrollTop += 48
+  assert(main.scrollTop > oldScrollTop, 'The order list must actually scroll')
+  await assertClosed('Scrolling the order list')
+
+  const attributeTrigger = () => document.querySelector('.inventory-list-page .attribute-summary-trigger')
+  const expectedAttributes = (blueQuantity, blueAvailable, greenQuantity, greenAvailable) => [
+    ['蓝色', '12.50 元', blueQuantity + ' 件', blueAvailable + ' 件'],
+    ['绿色', '0.00 元', greenQuantity + ' 件', greenAvailable + ' 件']
+  ]
+  const checkAttributePreview = async (expected, message) => {
+    for (let count = 0; count < 100 && !attributeTrigger(); count++) await pause()
+    const table = await hoverTable(attributeTrigger())
+    assertData(headers(table), ['商品属性', '零售价格', '在库数量', '可用数量'], 'Inventory preview columns')
+    assertData(rows(table), expected, message)
+  }
+  const checkAttributeDetail = async expected => {
+    attributeTrigger().click()
+    await assertClosed('Opening the attribute dialog')
+    const table = document.querySelector('.attribute-detail-modal .attribute-detail-table')
+    assert(table, 'Clicking attributes must still open the detail dialog')
+    assertData(rows(table).map(row => row.slice(0, 4)), expected, 'Dialog and hover values must match')
+    document.querySelector('.attribute-detail-close').click()
+    await settle()
+  }
+
+  await router.push('/inventory')
+  await checkAttributePreview(expectedAttributes(100, 85, 100, 85), 'Finished attributes share merged stock')
+  const warehouse = [...document.querySelectorAll('.inventory-list-page select')]
+    .find(select => [...select.options].some(option => option.textContent === 'First warehouse'))
+  warehouse.value = '1'
+  warehouse.dispatchEvent(new Event('change', { bubbles: true }))
+  await assertClosed('Changing the warehouse filter')
+  const filteredFinished = expectedAttributes(30, 25, 30, 25)
+  await checkAttributePreview(filteredFinished, 'Finished attributes share only the selected warehouse stock')
+  await checkAttributeDetail(filteredFinished)
+
+  await router.push('/materials')
+  await checkAttributePreview(expectedAttributes(18, 13, 19, 16), 'Raw material attributes hold independent stock')
+  const otherStore = [...document.querySelectorAll('.inventory-list-page .store-tab')]
+    .find(button => button.textContent.trim() === hoverStore.name)
+  otherStore.click()
+  await assertClosed('Changing the store filter')
+  const filteredRaw = expectedAttributes(11, 8, 16, 13)
+  await checkAttributePreview(filteredRaw, 'Raw material attributes hold only the selected store stock')
+  await checkAttributeDetail(filteredRaw)
+  assert(!results.errors.length, 'Hover previews must not report runtime errors')
+  results.checks = ['sales and logistics name/count hover', 'scroll and navigation dismiss', 'merged and independent attributes with warehouse/store filters', 'click attribute detail']
 }
 const findOrderRow = id => [...document.querySelectorAll('.record-row')].find(row =>
   row.querySelector('[data-column-key="order-number"]')?.textContent.trim() === 'TEST-' + id
@@ -1272,6 +1420,8 @@ try {
   if (!inactiveStoreCheck && !stockInventoryCheck) await waitForOrders()
   if (stockInventoryCheck) {
     await checkStockInventory()
+  } else if (goodsHoverCheck) {
+    await checkGoodsHover()
   } else if (inactiveStoreCheck) {
     await checkInactiveStore()
   } else if (location.search.includes('sticky-navigation')) {

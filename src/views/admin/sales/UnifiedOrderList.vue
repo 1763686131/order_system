@@ -567,17 +567,17 @@
                   {{ getContactAddress(order).substring(0, 15) }}{{ getContactAddress(order).length > 15 ? '...' : '' }}
                 </td>
                 <td v-else-if="column.key === 'goods'" class="material-cell">
-                  <div class="goods-summary">
-                    <strong
-                      class="goods-summary-name"
-                      tabindex="0"
-                      :aria-describedby="goodsPreview?.order.id === order.id ? goodsPreviewId : undefined"
-                      @mouseenter="openGoodsPreview(order, $event)"
-                      @mouseleave="closeGoodsPreview"
-                      @focus="openGoodsPreview(order, $event)"
-                      @blur="closeGoodsPreview"
-                      @keydown.esc.stop="closeGoodsPreview"
-                    >
+                  <div
+                    class="goods-summary"
+                    tabindex="0"
+                    :aria-describedby="goodsPreview?.data?.id === order.id ? goodsPreviewId : undefined"
+                    @pointerenter="openGoodsPreview(order, $event)"
+                    @pointerleave="closeGoodsPreview"
+                    @focus="openGoodsPreview(order, $event)"
+                    @blur="closeGoodsPreview"
+                    @keydown.esc.stop="closeGoodsPreview"
+                  >
+                    <strong class="goods-summary-name">
                       {{ getGoodsDisplay(order).substring(0, 12) }}{{ getGoodsDisplay(order).length > 12 ? '...' : '' }}
                     </strong>
                     <span v-if="getGoodsCount(order) > 1" class="goods-count-badge">
@@ -1216,41 +1216,18 @@
       </div>
     </Teleport>
 
-    <Teleport to="body">
-      <section
-        v-if="goodsPreview"
-        :id="goodsPreviewId"
-        class="goods-preview"
-        :style="goodsPreview.position"
-        role="tooltip"
-      >
-        <header class="goods-preview-heading">
-          <strong>商品明细</strong>
-          <span>共 {{ goodsPreviewItems.length }} 项</span>
-        </header>
-        <ul v-if="goodsPreviewLines.length" class="goods-preview-list">
-          <li v-for="(line, index) in goodsPreviewLines" :key="index">
-            <div class="goods-preview-line">
-              <strong>{{ line.name }}</strong>
-              <span v-if="line.total" class="goods-preview-total">含税 {{ line.total }}</span>
-            </div>
-            <div class="goods-preview-meta">{{ line.details }}</div>
-            <div v-if="line.amounts" class="goods-preview-meta">{{ line.amounts }}</div>
-          </li>
-        </ul>
-        <p v-else class="goods-preview-note">暂无商品明细</p>
-        <p v-if="goodsPreviewItems.length > goodsPreviewLines.length" class="goods-preview-note">
-          另有 {{ goodsPreviewItems.length - goodsPreviewLines.length }} 项
-        </p>
-        <footer v-if="goodsPreviewTotals" class="goods-preview-footer">
-          <div class="goods-preview-line">
-            <strong>合计 · {{ goodsPreviewTotals.packages }} 件 · 数量 {{ goodsPreviewTotals.quantity }}</strong>
-            <span class="goods-preview-total">含税 ¥{{ goodsPreviewTotals.total }}</span>
-          </div>
-          <div class="goods-preview-meta">未税 ¥{{ goodsPreviewTotals.subtotal }} · 税额 ¥{{ goodsPreviewTotals.tax }}</div>
-        </footer>
-      </section>
-    </Teleport>
+    <GoodsHoverTable
+      v-if="goodsPreview"
+      :id="goodsPreviewId"
+      :position="goodsPreview.position"
+      title="商品明细"
+      :subtitle="`共 ${goodsPreviewItems.length} 项`"
+      :columns="goodsPreviewColumns"
+      :rows="goodsPreviewRows"
+      :total-rows="goodsPreviewItems.length"
+      :footer-values="goodsPreviewTotals"
+      empty-text="暂无商品明细"
+    />
 
     <!-- 订单详情居中弹窗 -->
     <Teleport to="body">
@@ -1842,7 +1819,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, inject, h, watch, nextTick, useId } from 'vue'
+import { ref, computed, onMounted, onUnmounted, inject, h, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Check, ChevronDown, Copy, EllipsisVertical, FileText, Pencil, Plus, Printer, RotateCcw, Trash2, Triangle, X } from '@lucide/vue'
 import request from '@/api/request'
@@ -1869,10 +1846,12 @@ import { toChineseMoney } from '@/utils/chineseMoney'
 import { DATA_STYLE, TITLE_STYLE, exportToExcel } from '@/utils/excelExport'
 import { exportTemplateWorkbook } from '@/utils/exportTemplateWorkbook'
 import { useAdminStickyPanel } from '@/composables/useAdminStickyPanel'
+import { useTableHoverPreview } from '@/composables/useTableHoverPreview'
 import PrintTemplateSelector from '@/components/print/PrintTemplateSelector.vue'
 import MobileOrderEditor from '@/components/admin/MobileOrderEditor.vue'
 import MobileOrderCreateWizard from '@/components/admin/MobileOrderCreateWizard.vue'
 import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
+import GoodsHoverTable from '@/components/common/GoodsHoverTable.vue'
 import {
   DEFAULT_LOGISTICS_EXPORT_SETTINGS,
   LOGISTICS_EXPORT_COLUMNS
@@ -2120,9 +2099,6 @@ onMounted(() => {
   // 添加点击外部关闭下拉框的监听
   document.addEventListener('click', handleClickOutside)
   document.addEventListener('scroll', handleActionMenuScroll, true)
-  document.addEventListener('pointermove', trackGoodsPreviewPointer, true)
-  document.documentElement.addEventListener('pointerleave', closeGoodsPreview)
-  window.addEventListener('blur', closeGoodsPreview)
   window.addEventListener('resize', handleActionMenuScroll)
   window.addEventListener('resize', restoreMobileCreateFabPosition)
   restoreMobileCreateFabPosition()
@@ -2139,9 +2115,6 @@ onUnmounted(() => {
   // 清理事件监听
   document.removeEventListener('click', handleClickOutside)
   document.removeEventListener('scroll', handleActionMenuScroll, true)
-  document.removeEventListener('pointermove', trackGoodsPreviewPointer, true)
-  document.documentElement.removeEventListener('pointerleave', closeGoodsPreview)
-  window.removeEventListener('blur', closeGoodsPreview)
   window.removeEventListener('resize', handleActionMenuScroll)
   window.removeEventListener('resize', restoreMobileCreateFabPosition)
   window.removeEventListener(LOGISTICS_COPY_SETTINGS_CHANGED_EVENT, refreshLogisticsCopySettings)
@@ -2982,14 +2955,37 @@ const calculateTaxAmount = (order) => {
   return tax.toFixed(2)
 }
 
-const goodsPreviewId = useId()
-const goodsPreview = ref(null)
+const {
+  preview: goodsPreview,
+  previewId: goodsPreviewId,
+  openPreview,
+  closePreview: closeGoodsPreview
+} = useTableHoverPreview({ width: 920, hasTotals: true })
+
+const goodsPreviewColumns = [
+  { key: 'name', label: '商品名称', width: '14%' },
+  { key: 'spec', label: '规格型号', width: '11%' },
+  { key: 'variant', label: '属性', width: '10%' },
+  { key: 'quantity', label: '数量', numeric: true, width: '11%' },
+  { key: 'packages', label: '件数', numeric: true, width: '6%' },
+  { key: 'price', label: '单价', numeric: true, width: '10%' },
+  { key: 'amount', label: '未税金额', numeric: true, width: '12%' },
+  { key: 'tax', label: '税率 / 税额', numeric: true, width: '14%' },
+  { key: 'total', label: '含税金额', numeric: true, width: '12%' }
+]
+
+const hasGoodsPreviewValue = value => value != null && value !== ''
+const formatGoodsPreviewValue = value => hasGoodsPreviewValue(value) ? String(value) : '—'
+const formatGoodsPreviewMoney = value => {
+  const formatted = formatMobileMoney(value)
+  return formatted === '-' ? '—' : `¥${formatted}`
+}
 
 const goodsPreviewItems = computed(() => {
-  const order = goodsPreview.value?.order
+  const order = goodsPreview.value?.data
   if (!order) return []
   if (isNewOrder(order)) return order.order_goods
-  if (!order.goods_name && !order.goods_quantity && !order.goods_weight) return []
+  if (![order.goods_name, order.goods_quantity, order.goods_weight].some(hasGoodsPreviewValue)) return []
   return [{
     goods_name: order.goods_name,
     spec: order.goods_spec || order.model,
@@ -3001,84 +2997,40 @@ const goodsPreviewItems = computed(() => {
 })
 
 const goodsPreviewTotals = computed(() => {
-  const order = goodsPreview.value?.order
+  const order = goodsPreview.value?.data
   if (!isNewOrder(order)) return null
   return {
-    packages: calculateTotalPackages(order),
+    name: '合计',
+    packages: String(calculateTotalPackages(order)),
     quantity: calculateTotalQuantity(order),
-    subtotal: calculateSubtotal(order),
-    tax: calculateTaxAmount(order),
-    total: calculateTotalAmount(order)
+    amount: `¥${calculateSubtotal(order)}`,
+    tax: `¥${calculateTaxAmount(order)}`,
+    total: `¥${calculateTotalAmount(order)}`
   }
 })
 
-const goodsPreviewLines = computed(() => goodsPreviewItems.value.slice(0, goodsPreview.value?.limit).map(item => {
-  const spec = getGoodsItemSpec(item)
+const goodsPreviewRows = computed(() => goodsPreviewItems.value.slice(0, goodsPreview.value?.limit).map(item => {
+  const quantity = formatGoodsPreviewValue(item.quantity)
+  const unit = item.unit || ''
   const tax = getItemTaxAmount(item)
   return {
     name: getGoodsItemName(item),
-    total: Number(item.total_amount) ? `¥${formatMobileMoney(item.total_amount)}` : '',
-    details: [
-      spec !== '-' && spec,
-      `属性 ${getGoodsItemVariant(item)}`,
-      item.quantity != null && item.quantity !== '' && `数量 ${item.quantity}${item.unit || ''}`,
-      item.packages && `件数 ${item.packages}`
-    ].filter(Boolean).join(' · '),
-    amounts: [
-      Number(item.price) && `单价 ¥${formatMobileMoney(item.price)}`,
-      Number(item.amount) && `未税 ¥${formatMobileMoney(item.amount)}`,
-      (Number(item.tax_rate) || tax) && `税 ${formatItemTaxRate(item)} ¥${tax.toFixed(2)}`
-    ].filter(Boolean).join(' · ')
+    spec: getGoodsItemSpec(item),
+    variant: getGoodsItemVariant(item),
+    quantity: hasGoodsPreviewValue(item.quantity) && !quantity.endsWith(unit) ? `${quantity} ${unit}` : quantity,
+    packages: formatGoodsPreviewValue(item.packages),
+    price: formatGoodsPreviewMoney(item.price),
+    amount: formatGoodsPreviewMoney(item.amount),
+    tax: hasGoodsPreviewValue(item.tax_rate) || tax !== 0
+      ? `${formatItemTaxRate(item)} / ${formatGoodsPreviewMoney(tax)}`
+      : '—',
+    total: formatGoodsPreviewMoney(item.total_amount)
   }
 }))
 
-function closeGoodsPreview() {
-  goodsPreview.value = null
-}
-
-function isPointerOnGoodsName(anchor, event) {
-  return anchor.contains(document.elementFromPoint(event.clientX, event.clientY))
-}
-
-function trackGoodsPreviewPointer(event) {
-  const anchor = goodsPreview.value?.anchor
-  // The table layout can move cells, so the original element may miss mouseleave.
-  if (anchor && !isPointerOnGoodsName(anchor, event)) closeGoodsPreview()
-}
-
 function openGoodsPreview(order, event) {
   if (loading.value || detailModalOpen.value) return
-
-  const anchor = event.currentTarget
-  if (event.type === 'focus' ? !anchor.matches(':focus-visible') : !isPointerOnGoodsName(anchor, event)) return
-
-  const rect = anchor.getBoundingClientRect()
-  const { clientWidth, clientHeight } = document.documentElement
-  const edge = 8
-  const gap = 4
-  const width = Math.min(348, clientWidth - edge * 2)
-  const below = clientHeight - rect.bottom - gap - edge
-  const above = rect.top - gap - edge
-  const maxItems = 4
-  const rowHeight = 62
-  const sectionHeight = 94
-  const preferredHeight = sectionHeight + Math.max(1, Math.min(maxItems, getGoodsCount(order))) * rowHeight
-  const openBelow = below >= preferredHeight || below >= above
-  const availableHeight = openBelow ? below : above
-
-  goodsPreview.value = {
-    order,
-    anchor,
-    limit: Math.max(1, Math.min(maxItems, Math.floor((availableHeight - sectionHeight) / rowHeight))),
-    position: {
-      width: `${width}px`,
-      left: `${Math.max(edge, Math.min(rect.left, clientWidth - width - edge))}px`,
-      maxHeight: `${availableHeight}px`,
-      ...(openBelow
-        ? { top: `${rect.bottom + gap}px` }
-        : { bottom: `${clientHeight - rect.top + gap}px` })
-    }
-  }
+  openPreview(order, event, { rowCount: getGoodsCount(order) })
 }
 
 watch([paginatedOrders, loading, detailModalOpen], closeGoodsPreview)
@@ -4058,7 +4010,6 @@ const closeActionMenu = (restoreFocus = false) => {
 
 const handleActionMenuScroll = () => {
   closeActionMenu()
-  closeGoodsPreview()
 }
 
 const toggleActionMenu = (order, event) => {
@@ -5813,93 +5764,16 @@ svg {
 }
 
 .goods-summary {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  min-width: 0;
+  max-width: 100%;
   gap: 6px;
 }
 
-.goods-summary-name:focus-visible {
+.goods-summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-
-.goods-preview {
-  position: fixed;
-  z-index: 2147481700;
-  pointer-events: none;
-  overflow: hidden;
-  box-sizing: border-box;
-  color: #334155;
-  background: #fff;
-  border: 1px solid #dbe4ed;
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
-  font-size: 12px;
-  line-height: 1.35;
-}
-
-.goods-preview-heading {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 9px;
-  color: #1e293b;
-  background: #f6f8fa;
-}
-
-.goods-preview-heading span,
-.goods-preview-meta,
-.goods-preview-note {
-  color: #64748b;
-  font-size: 11px;
-}
-
-.goods-preview-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.goods-preview-list li,
-.goods-preview-footer {
-  display: grid;
-  gap: 2px;
-  padding: 5px 9px;
-  border-top: 1px solid #edf1f5;
-}
-
-.goods-preview-line {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.goods-preview-line strong,
-.goods-preview-meta {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.goods-preview-meta:empty { display: none; }
-
-.goods-preview-total {
-  flex-shrink: 0;
-  color: #1e293b;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.goods-preview-note {
-  margin: 0;
-  padding: 4px 9px;
-  border-top: 1px solid #edf1f5;
-}
-
-.goods-preview-footer { background: #f6f8fa; }
 
 .material-cell .goods-summary-name {
   display: block;
