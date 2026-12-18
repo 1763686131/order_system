@@ -882,6 +882,7 @@
                           <div class="receipt-product-meta">
                             <span v-if="item.productCode">{{ item.productCode }}</span>
                             <span v-if="item.specification" class="receipt-product-spec">{{ item.specification }}</span>
+                            <span>属性：{{ item.variantName || item.variant_name || item.attribute || '无' }}</span>
                           </div>
                         </td>
                         <td v-for="field in receiptDetailFields" :key="field.key" class="receipt-number-cell">
@@ -925,6 +926,7 @@
                       <col style="width: 115px">
                       <col style="width: 130px">
                       <col style="width: 130px">
+                      <col style="width: 120px">
                       <col style="width: 75px">
                       <col v-if="selectedRecord.purchaseOrderId" style="width: 160px">
                       <col v-if="showItemProgress" style="width: 160px">
@@ -933,6 +935,7 @@
                       <col>
                     </colgroup>
                     <colgroup v-else>
+                      <col style="width: 9%">
                       <col style="width: 9%">
                       <col style="width: 9%">
                       <col style="width: 9%">
@@ -950,6 +953,7 @@
                         <th>物料编码</th>
                         <th>物料名称</th>
                         <th>规格型号</th>
+                        <th>属性</th>
                         <th>单位</th>
                         <th v-if="!isInbound">采购供应商</th>
                         <th v-if="isInbound && selectedRecord.purchaseOrderId">{{ isApplicationQueue ? '申请数量' : '应收数量' }}</th>
@@ -967,6 +971,7 @@
                         <td>{{ item.productCode }}</td>
                         <td>{{ item.goodsName }}</td>
                         <td>{{ item.specification || '—' }}</td>
+                        <td>{{ item.variantName || item.variant_name || item.attribute || '无' }}</td>
                         <td>{{ item.unit }}</td>
                         <td v-if="!isInbound" :title="item.supplierName || selectedRecord.supplierName">{{ item.supplierName || '—' }}</td>
                         <td v-if="isInbound && selectedRecord.purchaseOrderId">{{ formatNumber(isApplicationQueue ? item.orderedQty : item.expectedQty) }}</td>
@@ -992,7 +997,7 @@
                     <tfoot>
                       <tr>
                         <template v-if="isInbound">
-                          <td colspan="4" class="detail-total-label">合计</td>
+                          <td colspan="5" class="detail-total-label">合计</td>
                           <td v-if="selectedRecord.purchaseOrderId">{{ detailQuantityLabel(selectedRecord, isApplicationQueue ? 'orderedQty' : 'expectedQty') }}</td>
                           <td v-if="showItemProgress">{{ detailQuantityLabel(selectedRecord, 'remainingQty') }}</td>
                           <td v-if="!isApplicationQueue">{{ detailQuantityLabel(selectedRecord, 'receivedQty') }}</td>
@@ -1005,7 +1010,7 @@
                           <td></td>
                         </template>
                         <template v-else>
-                          <td colspan="4" class="detail-total-label">合计</td>
+                          <td colspan="5" class="detail-total-label">合计</td>
                           <td>—</td>
                           <td>{{ independentOrderDetail ? detailQuantityLabel(selectedRecord, 'warehouseReceivedQty') : hasMixedUnits(selectedRecord) ? '—' : formatNumber(detailTotals.plannedQuantity) }}</td>
                           <td v-if="!independentOrderDetail">{{ selectedRecord.actualTotalQuantity == null || hasMixedUnits(selectedRecord) ? '—' : formatNumber(selectedRecord.actualTotalQuantity) }}</td>

@@ -9,12 +9,12 @@ const request = {
   items: [{ productId: '9', goodsName: '物料', warehouseId: '1', quantity: 800, remark: '改数量' }]
 }
 
-test('采购和收货按行保留规格，漏选规格定位到该行的规格栏', () => {
+test('采购和收货按行保留属性，漏选属性定位到该行', () => {
   const item = { ...request.items[0], productType: 'finished-product', variantRequired: true, batchNo: 'A', price: 1 }
   const form = { ...request, documentDate: request.orderDate, warehouseId: 1, items: [item] }
   for (const validate of [validatePurchaseApplication, validatePurchase]) {
     let field = ''
-    assert.match(validate(form, key => { field = key }), /规格/)
+    assert.match(validate(form, key => { field = key }), /属性/)
     assert.equal(field, 'item-spec-0')
   }
   form.items = [{ ...item, variantId: '8', specification: '3cm' }, { ...item, variantId: '9', specification: '5cm' }]

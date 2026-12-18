@@ -8,11 +8,12 @@ import { DOCUMENT_TYPES, inboundAmounts, isLockedInbound, localDate, money, purc
 import { useDocumentValidation } from './useDocumentValidation'
 import { purchaseVariants, selectPurchaseVariant } from './purchaseProductLookup'
 import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
+import { attributeStockMerged, productVariantRequired } from '@/utils/productAttributes'
 
 const BLANK_ROWS = 8
 let rowKey = 0
 const blankItem = () => ({
-  key: ++rowKey, productType: '', variantId: '', variantRequired: false,
+  key: ++rowKey, productType: '', variantId: '', variantName: '', variantRequired: false,
   purchaseOrderItemId: '', productId: '', productCode: '', goodsName: '', specification: '', unit: '', warehouseId: '', warehouseName: '', expectedQty: '',
   quantity: '', price: '', precisePrice: '', priceBasis: 'exclusive', taxIncludedPrice: '', taxRate: 0, amount: 0, taxAmount: 0, taxIncludedAmount: 0,
   batchNo: '', binCode: '', remark: ''
@@ -143,7 +144,7 @@ export function usePurchaseDocument(props) {
     return stockBalances.value.filter(balance =>
       balance.productType === product.productType
       && String(balance.productId) === String(product.id)
-      && (hasVariants && !item.variantId || String(balance.variantId || 0) === String(item.variantId || 0))
+      && (attributeStockMerged(product) || hasVariants && !item.variantId || String(balance.variantId || 0) === String(item.variantId || 0))
       && String(balance.storeId) === String(form.value.storeId)
       && String(balance.warehouseId) === String(item.warehouseId || form.value.warehouseId))
     .reduce((sum, balance) => sum + Number(balance.quantity || 0), 0)
@@ -152,7 +153,8 @@ export function usePurchaseDocument(props) {
     item.warehouseName = warehouses.value.find(warehouse => String(warehouse.id) === String(item.warehouseId))?.name || ''
     const product = selectedProduct(item)
     if (product) {
-      item.variantRequired = purchaseVariants(product).length > 0
+      item.variantRequired = productVariantRequired(product)
+      item.variantName = item.variantName || purchaseVariants(product).find(variant => String(variant.id) === String(item.variantId))?.name || ''
       item.currentStock = getProductStock(product, item)
     }
   }
@@ -232,7 +234,7 @@ export function usePurchaseDocument(props) {
       attachments: data.attachments || [],
       items: (data.items || []).map(item => ({
         ...blankItem(), productType: normalizeInboundType(item.productType || data.type), purchaseOrderItemId: item.purchaseOrderItemId || '', productId: item.productId ? String(item.productId) : '', productCode: item.productCode || '', warehouseId: String(item.warehouseId || data.warehouseId || ''), warehouseName: warehouses.value.find(warehouse => String(warehouse.id) === String(item.warehouseId || data.warehouseId))?.name || '',
-        goodsName: item.productName || item.goodsName || '', variantId: item.variantId ? String(item.variantId) : '', specification: item.specification || '', unit: item.unit || '',
+        goodsName: item.productName || item.goodsName || '', variantId: item.variantId ? String(item.variantId) : '', variantName: item.variantName || '', specification: item.specification || '', unit: item.unit || '',
         expectedQty: item.expectedQty ?? '', quantity: item.receivedQty ?? '',
         price: item.unitPrice == null ? '' : Number(Number(item.unitPrice).toFixed(4)), precisePrice: item.unitPrice ?? '',
         priceBasis: item.priceBasis === 'included' ? 'included' : 'exclusive', taxIncludedPrice: item.taxIncludedPrice ?? '',
@@ -266,7 +268,7 @@ export function usePurchaseDocument(props) {
       items: remainingItems.map(item => ({
         ...blankItem(), productType: normalizeInboundType(item.productType), purchaseOrderItemId: item.orderItemId || item.id || '',
         productId: item.productId ? String(item.productId) : '', productCode: item.productCode || '',
-        goodsName: item.productName || '', variantId: item.variantId ? String(item.variantId) : '', specification: item.specification || '', unit: item.unit || '',
+        goodsName: item.productName || '', variantId: item.variantId ? String(item.variantId) : '', variantName: item.variantName || '', specification: item.specification || '', unit: item.unit || '',
         warehouseId: item.warehouseId ? String(item.warehouseId) : '', warehouseName: item.warehouseName || '',
         expectedQty: item.remainingQty, quantity: '',
         price: item.unitPrice == null ? '' : Number(Number(item.unitPrice).toFixed(4)), precisePrice: item.unitPrice ?? '',
@@ -274,7 +276,12 @@ export function usePurchaseDocument(props) {
         taxRate: Number(item.taxRate) || 0, amount: 0
       }))
     }
-    form.value.items.filter(item => item.productId).forEach(item => { item.warehouseId = item.warehouseId || form.value.warehouseId; onItemWarehouseChange(item); calculateRow(item) })
+    form.value.items.filter(item => item.productId).forEach(item => {
+      if (!item.variantId) selectPurchaseVariant(item, selectedProduct(item))
+      item.warehouseId = item.warehouseId || form.value.warehouseId
+      onItemWarehouseChange(item)
+      calculateRow(item)
+    })
   }
   const loadExisting = async () => {
     if (!props.documentId) {

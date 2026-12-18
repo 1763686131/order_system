@@ -17,6 +17,7 @@ from utils.purchase_pricing import purchase_line_amounts
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.auth import admin_permission_granted, get_current_user, require_admin_permission, require_login, current_identity
 from utils.sales_stock import REVERSAL_SOURCE, ensure_stock_removable
+from utils.system_settings import attribute_stock_merged, stock_variant_id
 from utils.supplier_ledger import (
     FinanceError, balance, business_date, check_scope, check_version, idempotent_result,
     post_inbound_payables, reverse_inbound_payables, save_operation, source_summary,
@@ -283,7 +284,7 @@ def _variant_details(
     if product_id is None:
         if variant_id:
             raise ValueError('未选择商品时不能选择规格')
-        return 0, specification
+        return 0, ''
 
     table = 'raw_material_products' if receipt_type == 'raw-material' else 'products'
     row = conn.execute(
@@ -295,18 +296,18 @@ def _variant_details(
         combinations = []
     combinations = combinations if isinstance(combinations, list) else []
 
-    if variant_id in (None, 0) and specification:
+    if variant_value is None and specification:
         matching = next((combo for combo in combinations
                          if isinstance(combo, dict)
                          and str(combo.get('name', '')).strip() == specification.strip()), None)
         if matching and _stored_variant_id(matching.get('id')):
             variant_id = _stored_variant_id(matching['id'])
     if variant_id in (None, 0):
-        if require_variant and row and row['enable_attributes'] and any(
+        if require_variant and not attribute_stock_merged(conn) and row and row['enable_attributes'] and any(
             isinstance(combo, dict) and combo.get('enabled') is not False for combo in combinations
         ):
-            raise ValueError('请选择商品规格')
-        return 0, specification
+            raise ValueError('属性库存合并已关闭，请选择商品属性')
+        return 0, ''
 
     if not row or not row['enable_attributes']:
         raise ValueError('该商品未启用规格')
@@ -319,7 +320,7 @@ def _variant_details(
         and int(allow_disabled_variant_id or 0) != variant_id
     ):
         raise ValueError('所选商品规格不存在或已停用')
-    return variant_id, _clean_text(selected.get('name') or specification, 180)
+    return variant_id, _clean_text(selected.get('name'), 180)
 
 
 def _normalize_items(
@@ -389,7 +390,7 @@ def _normalize_items(
         variant_value = raw.get('variantId', raw.get('variant_id'))
         if variant_value in (None, '') and linked_order_item:
             variant_value = linked_order_item['variant_id']
-        variant_id, specification = _variant_details(
+        variant_id, variant_name = _variant_details(
             conn, product_type, product_id,
             variant_value, specification, require_valid,
             allow_disabled_variant_id=(linked_order_item['variant_id'] if linked_order_item else None),
@@ -414,6 +415,7 @@ def _normalize_items(
             'purchase_order_item_id': purchase_order_item_id,
             'product_id': product_id,
             'variant_id': variant_id,
+            'variant_name': variant_name,
             'warehouse_id': warehouse_id,
             'product_code': _clean_text(raw.get('code', raw.get('productCode', raw.get('product_code', ''))), 80),
             'product_name': name,
@@ -593,7 +595,7 @@ def _validate_purchase_link(conn, purchase_order_id, supplier_id, items, receipt
             raise ValueError('入库类型与采购订单明细类型不一致')
         if item.get('product_id') is not None and order_item['product_id'] != item['product_id']:
             raise ValueError('入库物料与采购订单明细不一致')
-        if int(order_item['variant_id'] or 0) != int(item.get('variant_id') or 0):
+        if int(order_item['variant_id'] or 0) and int(order_item['variant_id'] or 0) != int(item.get('variant_id') or 0):
             raise ValueError('入库规格与采购订单明细不一致')
         for item_field, order_field in (
             ('product_code', 'product_code'),
@@ -653,7 +655,7 @@ def _serialize_item(row, default_warehouse_id=None, default_product_type=None):
     item['purchaseOrderItemId'] = item.pop('purchase_order_item_id', None)
     item['productId'] = item.pop('product_id', None)
     item['variantId'] = item.pop('variant_id', 0) or 0
-    item['variantName'] = item.get('specification') or ''
+    item['variantName'] = item.pop('variant_name', '') or (item.get('specification') if item['variantId'] else '') or ''
     item['warehouseId'] = item.pop('warehouse_id', None) or default_warehouse_id
     item['productCode'] = item.pop('product_code', '') or ''
     item['productName'] = item.pop('product_name', '') or ''
@@ -849,7 +851,7 @@ def _post_items(conn, document_row, item_rows):
         if qty <= 0 or item['product_id'] is None:
             continue
         product_id = int(item['product_id'])
-        variant_id = int(item.get('variant_id') or 0)
+        variant_id = stock_variant_id(conn, item.get('variant_id'))
         warehouse_id = int(item.get('warehouse_id') or document_row['warehouse_id'] or 0)
         store_id = int(document_row['store_id'] or 0)
         bin_code = item['bin_code'] or ''
@@ -1019,8 +1021,8 @@ def _insert_items(conn, inbound_id, receipt_type, items):
         )
         item['id'] = cursor.lastrowid
         conn.execute(
-            "UPDATE stock_inbound_items SET supplier_id = ?, supplier_assignment_status = ? WHERE id = ?",
-            (item.get('supplier_id'), item.get('supplier_assignment_status', 'not_required'), item['id']),
+            "UPDATE stock_inbound_items SET supplier_id = ?, supplier_assignment_status = ?, variant_name = ? WHERE id = ?",
+            (item.get('supplier_id'), item.get('supplier_assignment_status', 'not_required'), item.get('variant_name', ''), item['id']),
         )
 
 
@@ -1601,6 +1603,7 @@ def stock_read_filters(*, active_only=None):
 def read_stock_balances(receipt_type=None, *, active_only=False, user=None, store_id=None, warehouse_id=None):
     """Aggregate posted and reserved quantities using one inventory snapshot."""
     with get_db() as conn:
+        merged = attribute_stock_merged(conn)
         sql = '''
             WITH inbound_costs AS (
                 SELECT product_type, product_id, COALESCE(variant_id, 0) AS variant_id,
@@ -1668,6 +1671,17 @@ def read_stock_balances(receipt_type=None, *, active_only=False, user=None, stor
             LEFT JOIN stores s ON s.id = w.store_id
             WHERE (l.product_type <> 'finished-product' OR (s.id > 0 AND w.id > 0 AND s.id = l.store_id))
         '''
+        if merged:
+            sql = sql.replace(
+                'balance.product_id, COALESCE(balance.variant_id, 0) AS variant_id',
+                'balance.product_id, 0 AS variant_id',
+            ).replace(
+                'SELECT product_id, COALESCE(variant_id, 0) AS variant_id, store_id, warehouse_id,',
+                'SELECT product_id, 0 AS variant_id, store_id, warehouse_id,',
+            ).replace(
+                'GROUP BY product_id, COALESCE(variant_id, 0), store_id, warehouse_id',
+                'GROUP BY product_id, store_id, warehouse_id',
+            )
         params = [REVERSAL_SOURCE]
         if active_only:
             sql += active_store_sql('COALESCE(NULLIF(l.store_id, 0), w.store_id)')
@@ -1702,6 +1716,7 @@ def read_stock_balances(receipt_type=None, *, active_only=False, user=None, stor
                 'productType': row['product_type'],
                 'productId': row['product_id'],
                 'variantId': row['variant_id'] or 0,
+                'attributeStockMerged': merged,
                 'variantName': product_variants.get((row['product_type'], row['product_id']), {}).get(row['variant_id'] or 0, ''),
                 'warehouseId': row['warehouse_id'],
                 'storeId': row['store_id'],
@@ -1733,6 +1748,7 @@ def read_finished_inventory(*, user, active_only=False, store_id=None, warehouse
             by_variant[(balance['productId'], balance.get('variantId') or 0)].append(balance)
 
     with get_db() as conn:
+        merged = attribute_stock_merged(conn)
         stores = {row['id'] for row in conn.execute(
             'SELECT id FROM stores' + (" WHERE status = 'active'" if active_only else '')
         ) if can_access_scope(user, 'store', row['id'])}
@@ -1768,7 +1784,7 @@ def read_finished_inventory(*, user, active_only=False, store_id=None, warehouse
             if not isinstance(combination, dict):
                 continue
             variant_id = _stored_variant_id(combination.get('id'))
-            variant_rows = by_variant[(product['id'], variant_id)]
+            variant_rows = rows if merged else by_variant[(product['id'], variant_id)]
             combinations.append({
                 **combination,
                 'stock': round(sum(row['quantity'] for row in variant_rows), 7),
@@ -1779,6 +1795,7 @@ def read_finished_inventory(*, user, active_only=False, store_id=None, warehouse
             })
         result.append({
             **product,
+            'attributeStockMerged': merged,
             'attributeCombinations': combinations,
             'stock': on_hand,   # Legacy response field stays a physical stock number.
             'onHandQuantity': on_hand,
@@ -1830,6 +1847,7 @@ def list_stock_movements():
         # before search/pagination; posting IDs only break ties within a source.
         # Orders default to UTC CURRENT_TIMESTAMP; other documents store local
         # creation times, so normalize orders before comparing same-day sources.
+        merged = attribute_stock_merged(conn)
         sql = '''
             WITH movement_history AS (
                 SELECT movement.*,
@@ -1883,7 +1901,7 @@ def list_stock_movements():
                   AND movement.movement_type IN ('in', 'out')
         '''
         params = [product_type, product_id]
-        if variant_id is not None:
+        if variant_id is not None and not merged:
             sql += ' AND COALESCE(movement.variant_id, 0) = ?'
             params.append(variant_id)
         for dimension in ('store', 'warehouse'):
@@ -2018,6 +2036,14 @@ def list_stock_movements():
             LEFT JOIN page_documents AS documents ON 1 = 1
             ORDER BY {', '.join('documents.' + field.strip() for field in order.split(','))}
         '''
+        if merged:
+            sql = sql.replace(
+                'COALESCE(movement.variant_id, 0) AS variant_id', '0 AS variant_id',
+            ).replace(
+                'COALESCE(movement.variant_id, 0),', '(0 + 0),',
+            ).replace(
+                'AND COALESCE(balance.variant_id, 0) = documents.variant_id', '',
+            )
         params.extend([page_size if paginated else limit, (page - 1) * page_size if paginated else 0])
         rows = conn.execute(sql, params).fetchall()
         product_table = 'raw_material_products' if product_type == 'raw-material' else 'products'
@@ -2050,6 +2076,7 @@ def list_stock_movements():
                 'productType': row['product_type'],
                 'productId': row['product_id'],
                 'variantId': row['variant_id'] or 0,
+                'attributeStockMerged': merged,
                 'variantName': variant_names.get(row['variant_id'] or 0, ''),
                 'warehouseId': row['warehouse_id'],
                 'storeId': row['store_id'],

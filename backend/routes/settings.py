@@ -26,6 +26,7 @@ from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
 from utils.system_settings import (
     ALLOW_NEGATIVE_RAW_MATERIAL_KEY,
     ALLOW_NEGATIVE_STOCK_KEY,
+    ATTRIBUTE_STOCK_MERGED_KEY,
     DEFAULT_BANK_CARD_BG_PATH,
     DEFAULT_BANK_ICON_PATH,
     DEFAULT_DOCUMENT_PATH,
@@ -37,6 +38,7 @@ from utils.system_settings import (
     SUPPLIER_PAYMENT_ATTACHMENT_PATH_KEY,
     allow_negative_stock,
     allow_negative_raw_material,
+    attribute_stock_merged,
     get_browse_roots,
     get_default_report_path,
     get_payment_receipt_attachment_path,
@@ -73,6 +75,7 @@ def save_parameters():
     fields = {
         "allowNegativeStock": ALLOW_NEGATIVE_STOCK_KEY,
         "allowNegativeRawMaterial": ALLOW_NEGATIVE_RAW_MATERIAL_KEY,
+        "attributeStockMerged": ATTRIBUTE_STOCK_MERGED_KEY,
     }
     updates = {}
     for field, key in fields.items():
@@ -84,8 +87,12 @@ def save_parameters():
         return jsonify({"success": False, "message": "至少提交一个参数开关"}), 400
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        previous_merged = attribute_stock_merged(conn)
         for key, enabled in updates.items():
             set_setting(key, "1" if enabled else "0", conn=conn)
+        if previous_merged != attribute_stock_merged(conn):
+            from utils.sales_stock import rebuild_reservation_buckets
+            rebuild_reservation_buckets(conn)
         result = _parameter_values(conn)
     return jsonify({"success": True, "data": result})
 
@@ -94,6 +101,7 @@ def _parameter_values(conn):
     return {
         "allowNegativeStock": allow_negative_stock(conn),
         "allowNegativeRawMaterial": allow_negative_raw_material(conn),
+        "attributeStockMerged": attribute_stock_merged(conn),
     }
 
 

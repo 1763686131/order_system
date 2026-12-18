@@ -430,6 +430,30 @@
                     <strong>{{ selectedReturn.unit || '-' }}</strong>
                   </div>
                 </div>
+                <div class="return-items-scroll">
+                  <table class="return-items-table">
+                    <thead>
+                      <tr><th>序号</th><th>商品名称</th><th>规格型号</th><th>属性</th><th>单位</th><th>件数</th><th>退货数量</th><th>单价</th><th>金额</th><th>备注</th></tr>
+                    </thead>
+                    <tbody>
+                      <tr v-if="detailItemsLoading"><td colspan="10" class="empty-cell">正在读取商品明细…</td></tr>
+                      <tr v-else-if="detailItemsError"><td colspan="10" class="empty-cell"><p role="alert">{{ detailItemsError }}</p><button class="button button-secondary" type="button" @click="openDetailModal(selectedReturn)">重新读取</button></td></tr>
+                      <tr v-for="(item, index) in detailItemsLoading || detailItemsError ? [] : selectedReturnItems" :key="item.id || index">
+                        <td>{{ index + 1 }}</td>
+                        <td>{{ item.goodsName || item.goods_name || selectedReturn.goods_name || '-' }}</td>
+                        <td>{{ item.specification || item.spec || '-' }}</td>
+                        <td>{{ item.variantName || item.variant_name || item.attribute || '无' }}</td>
+                        <td>{{ item.unit || '-' }}</td>
+                        <td class="numeric">{{ item.packages ?? '-' }}</td>
+                        <td class="numeric">{{ item.quantity ?? '-' }}</td>
+                        <td class="numeric">¥{{ Number(item.price || 0).toFixed(2) }}</td>
+                        <td class="numeric">¥{{ Number(item.taxIncludedAmount ?? item.amount ?? 0).toFixed(2) }}</td>
+                        <td>{{ item.remark || '-' }}</td>
+                      </tr>
+                      <tr v-if="!detailItemsLoading && !detailItemsError && !selectedReturnItems.length"><td colspan="10" class="empty-cell">暂无商品明细</td></tr>
+                    </tbody>
+                  </table>
+                </div>
               </section>
 
               <!-- 备注信息 -->
@@ -508,6 +532,15 @@ const loading = ref(false)
 const selectedReturns = ref([])
 const detailModalOpen = ref(false)
 const selectedReturn = ref(null)
+const detailItemsLoading = ref(false)
+const detailItemsError = ref('')
+let detailRequestId = 0
+const selectedReturnItems = computed(() => {
+  const order = selectedReturn.value
+  if (Array.isArray(order?.items)) return order.items
+  if (Array.isArray(order?.order_goods)) return order.order_goods
+  return order?.goods_name ? [{ goodsName: order.goods_name, quantity: order.quantity, unit: order.unit }] : []
+})
 
 // 分页
 const currentPage = ref(1)
@@ -759,14 +792,30 @@ const openCreateModal = () => {
   })
 }
 
-const openDetailModal = (item) => {
+const openDetailModal = async (item) => {
+  const requestId = ++detailRequestId
   selectedReturn.value = item
   detailModalOpen.value = true
+  detailItemsError.value = ''
+  detailItemsLoading.value = true
+  try {
+    const detail = await request({ url: `/returns/${item.id}`, method: 'GET' })
+    if (requestId !== detailRequestId || !detailModalOpen.value) return
+    if (!Array.isArray(detail?.items)) throw new Error('退货商品明细响应无效')
+    selectedReturn.value = { ...item, items: detail.items }
+  } catch (error) {
+    if (requestId === detailRequestId) detailItemsError.value = error?.response?.data?.message || error.message || '读取商品明细失败，请重试。'
+  } finally {
+    if (requestId === detailRequestId) detailItemsLoading.value = false
+  }
 }
 
 const closeDetailModal = () => {
+  ++detailRequestId
   detailModalOpen.value = false
   selectedReturn.value = null
+  detailItemsLoading.value = false
+  detailItemsError.value = ''
 }
 
 const handleEdit = item => {
@@ -828,6 +877,11 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.return-items-scroll { overflow-x: auto; }
+.return-items-table { width: 100%; min-width: 850px; border-collapse: collapse; font-size: 13px; }
+.return-items-table th, .return-items-table td { padding: 12px; border-bottom: 1px solid #e2e8f0; text-align: left; }
+.return-items-table th { color: #64748b; background: #f8fafc; white-space: nowrap; }
+.return-items-table .numeric { text-align: right; font-variant-numeric: tabular-nums; }
 .return-order-list-page {
   --accent: #0f9f78;
   --accent-rgb: 15, 159, 120;

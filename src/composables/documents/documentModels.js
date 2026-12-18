@@ -41,6 +41,7 @@ export function purchasePayload(form) {
     items: form.items.filter(item => item.productId && (!form.purchaseOrderId || Number(item.quantity) > 0)).map(item => ({
       productId: Number(item.productId),
       variantId: item.variantId ? Number(item.variantId) : 0,
+      variantName: item.variantName || '',
       productType: item.productType || type,
       purchaseOrderItemId: item.purchaseOrderItemId ? Number(item.purchaseOrderItemId) : null,
       warehouseId: Number(item.warehouseId || form.warehouseId),
@@ -80,7 +81,7 @@ export function validatePurchase(form, onInvalid = () => {}) {
       return invalid(`item-quantity-${index}`, '请填写有效的实收数量。')
     }
     if (linked && quantity === 0) continue
-    if (item.variantRequired && !item.variantId) return invalid(`item-spec-${index}`, '请选择商品规格。')
+    if (item.variantRequired && !item.variantId) return invalid(`item-spec-${index}`, '请选择商品属性。')
     if (!item.batchNo?.trim()) return invalid(`item-batch-${index}`, `请填写${itemLabel}的批次号。`)
     if (form.purchaseOrderId && (!Number.isFinite(Number(item.price)) || Number(item.price) < 0)) return invalid(`item-price-${index}`, '单价必须为非负数。')
     if (form.taxEnabled && (!Number.isFinite(Number(item.taxRate)) || Number(item.taxRate) < 0 || Number(item.taxRate) > 100)) return invalid(`item-tax-${index}`, '税率必须在 0 到 100 之间。')
@@ -108,6 +109,7 @@ function applicationLine(item) {
     productType: item.productType || 'raw-material',
     productId: Number(item.productId),
     variantId: item.variantId ? Number(item.variantId) : 0,
+    variantName: item.variantName || '',
     productCode: item.productCode,
     productName: item.goodsName,
     categoryId: item.categoryId ? Number(item.categoryId) : null,
@@ -162,7 +164,7 @@ export function validatePurchaseApplication(form, onInvalid = () => {}) {
   if (!form.items.some(item => item.productId)) return invalid('item-product-0', '请至少选择一条商品。')
   for (const [index, item] of form.items.entries()) {
     if (!item.productId) continue
-    if (item.variantRequired && !item.variantId) return invalid(`item-spec-${index}`, '请选择商品规格。')
+    if (item.variantRequired && !item.variantId) return invalid(`item-spec-${index}`, '请选择商品属性。')
     if (!Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0) return invalid(`item-quantity-${index}`, '申请数量必须大于 0。')
   }
   return ''

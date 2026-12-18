@@ -25,6 +25,7 @@ export function useSalesOrderHistory(ui, enabled) {
 
   const hasCustomer = computed(() => Boolean(ui.form.storeId && ui.form.customerId))
   const productUsage = computed(() => data.value?.productUsage)
+  const variantUsage = computed(() => data.value?.variantUsage || {})
   const isContact = computed(() => field.value === 'contactPerson')
   const title = computed(() => TITLES[field.value])
   const valueOptions = computed(() => {
@@ -59,17 +60,22 @@ export function useSalesOrderHistory(ui, enabled) {
     : '暂无历史联系人，可手动填写')
 
   const load = async () => {
-    if (!enabled.value || !hasCustomer.value || data.value || pendingRequest) return
+    if (!enabled.value || !hasCustomer.value || data.value) return
+    if (pendingRequest) return pendingRequest.promise
     const controller = new AbortController()
     pendingRequest = controller
     loading.value = true
     error.value = ''
     try {
-      const response = await request.get('/orders/customer-history', {
+      controller.promise = request.get('/orders/customer-history', {
         params: { storeId: ui.form.storeId, customerId: ui.form.customerId },
         signal: controller.signal
+      }).then(response => {
+        if (pendingRequest === controller) data.value = response
+      }).catch(problem => {
+        if (pendingRequest === controller) error.value = problem.response?.data?.message || '历史记录加载失败，重新点开可重试'
       })
-      if (pendingRequest === controller) data.value = response
+      await controller.promise
     } catch (problem) {
       if (pendingRequest === controller) {
         error.value = problem.response?.data?.message || '历史记录加载失败，重新点开可重试'
@@ -241,6 +247,6 @@ export function useSalesOrderHistory(ui, enabled) {
 
   return {
     field, isContact, title, listId, addPackagingOption, valueOptions, emptyLabel, loading, error,
-    position, activeIndex, setPanel, optionId, inputBindings, pick, productUsage, load
+    position, activeIndex, setPanel, optionId, inputBindings, pick, productUsage, variantUsage, load
   }
 }

@@ -9,6 +9,8 @@ from uuid import uuid4
 
 from flask import Blueprint, jsonify, request
 
+from utils.system_settings import attribute_stock_merged
+
 from utils.auth import admin_permission_granted, current_identity, require_admin_permission
 from utils.db import get_db
 from utils.document_numbers import configured_document_number
@@ -163,11 +165,12 @@ def _normalize_items(conn, raw_items, existing_items=None, store_id=None, preser
                 product_variants = []
             if not isinstance(product_variants, list):
                 product_variants = []
-        if any(
+        if not attribute_stock_merged(conn) and any(
             isinstance(variant, dict) and variant.get("enabled") is not False
             for variant in product_variants
         ) and not variant_id:
             raise ValueError("请选择商品规格")
+        variant_name = ''
         if variant_id:
             if product_id is None or product is None or not product["enable_attributes"]:
                 raise ValueError("所选商品没有可用规格")
@@ -180,7 +183,7 @@ def _normalize_items(conn, raw_items, existing_items=None, store_id=None, preser
                 existing and int(existing.get("variant_id") or 0) == variant_id
             ):
                 raise ValueError("所选商品规格已停用")
-            specification = _text(selected_variant.get("name"), 180) or specification
+            variant_name = _text(selected_variant.get("name"), 180)
 
         ordered = _number(raw.get("orderedQty", raw.get("quantity", raw.get("qty", raw.get("ordered_qty")))))
         if ordered <= 0:
@@ -284,6 +287,7 @@ def _normalize_items(conn, raw_items, existing_items=None, store_id=None, preser
                 "product_type": product_type,
                 "product_id": product_id,
                 "variant_id": variant_id,
+                "variant_name": variant_name,
                 "warehouse_id": warehouse_id,
                 "category_id": category_id,
                 "category_name": category_name,
@@ -448,6 +452,7 @@ def _serialize_item(row):
     item["orderItemId"] = item.pop("id", None)
     item["productId"] = item.pop("product_id", None)
     item["variantId"] = int(item.pop("variant_id", 0) or 0)
+    item["variantName"] = item.pop("variant_name", "") or (item.get("specification") if item["variantId"] else "") or ""
     item["warehouseId"] = item.pop("warehouse_id", None)
     item["warehouseName"] = ""
     supplier_id = item.pop("supplier_id", None)
@@ -741,6 +746,8 @@ def _insert_items(conn, order_id, items):
             ),
         )
         item["id"] = cursor.lastrowid
+        conn.execute('UPDATE purchase_order_items SET variant_name = ? WHERE id = ?',
+                     (item.get('variant_name', ''), item['id']))
 
 
 def _validate_audit_items(conn, items, store_id):

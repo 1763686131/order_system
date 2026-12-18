@@ -50,7 +50,7 @@ const badges = reactive({})
 
 // Keep the existing ?section=nomi link from 固固助手.
 const sections = [
-  { id: 'parameters', title: '参数开关', desc: '控制库存校验等核心业务开关，修改后需点击保存生效', icon: SlidersHorizontal, panel: ParameterSwitches, badge: '2 项' },
+  { id: 'parameters', title: '参数开关', desc: '控制库存校验与属性库存合并等业务开关，修改后需点击保存生效', icon: SlidersHorizontal, panel: ParameterSwitches, badge: '3 项' },
   { id: 'path', title: '路径参数设置', desc: '管理服务器文件存储目录与附件上传路径，支持连通性检测', icon: Folder, panel: PathSettings, badge: '7 项配置' },
   { id: 'nomi', title: '固固助手 AI 配置', desc: '配置 GuGu 智能业务助手的服务商、接口地址、密钥与默认模型', icon: Bot, panel: AssistantSettings, badge: '服务商' },
   { id: 'message', title: '消息通知设置', desc: '查看审核提醒与站内留言的接收入口', icon: Bell, panel: SettingsOverview, badge: '2 项' },

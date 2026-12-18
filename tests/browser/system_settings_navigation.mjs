@@ -38,7 +38,7 @@ let confirm = false
 window.confirm = () => confirm
 
 const calls = []
-let switches = { allowNegativeStock: true, allowNegativeRawMaterial: true }
+let switches = { allowNegativeStock: true, allowNegativeRawMaterial: true, attributeStockMerged: true }
 let paths = {
   reportPath: '/reports', documentPath: '/documents', receiptPath: '/receipts',
   receiptAttachmentPath: '/receipts/attachments', paymentAttachmentPath: '/payments',
@@ -188,6 +188,7 @@ async function section(id) {
 
 try {
   await waitFor(() => select('#allowNegativeStock'), 'initial switch')
+  assert(select('#attributeStockMerged')?.checked, 'Attribute stock merging must appear enabled')
   const nav = select('.sc-nav')
   assert(all('a', nav).length === 9, 'Super administrator must see nine sections')
   assert(calls.filter(call => call.url.startsWith('/settings/')).map(call => call.url).join() === '/settings/parameters', 'Only the initial panel should fetch data')
@@ -223,9 +224,11 @@ try {
   await waitFor(() => Object.entries(chosenPaths).every(([key, path]) => paths[key] === path) && button('保存路径配置').disabled, 'stored paths')
   await section('parameters')
   assert(!select('#allowNegativeStock').checked && count('GET', '/settings/parameters') === 1, 'Changed toggle must stay in memory after switching tabs')
+  click(select('#attributeStockMerged'), 'attribute stock merging switch')
   click(button('保存参数'), 'save switches')
   await waitFor(() => !switches.allowNegativeStock && button('保存参数').disabled, 'stored switches')
   assert(switches.allowNegativeRawMaterial, 'Unchanged switch must not be altered')
+  assert(switches.attributeStockMerged === false, 'Attribute stock merging must save separately from negative stock settings')
   checks.push('desktop/mobile layout', 'deferred API reads', 'all seven directory pickers and field isolation', 'seven tests and save', 'switch draft retained and saved')
 
   await section('numbering')

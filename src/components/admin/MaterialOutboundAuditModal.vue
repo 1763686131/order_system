@@ -133,18 +133,19 @@
               <colgroup>
                 <col style="width: 4%" />
                 <col style="width: 3%" />
-                <col style="width: 13%" />
+                <col style="width: 12%" />
                 <col style="width: 4.5%" />
-                <col style="width: 7.5%" />
+                <col style="width: 6.5%" />
+                <col style="width: 5%" />
                 <col style="width: 8%" />
                 <col style="width: 7%" />
                 <col style="width: 7%" />
                 <col style="width: 2.5%" />
-                <col style="width: 12%" />
+                <col style="width: 10.5%" />
                 <col style="width: 8%" />
                 <col style="width: 8%" />
                 <col style="width: 7%" />
-                <col style="width: 8.5%" />
+                <col style="width: 7%" />
               </colgroup>
               <thead>
                 <tr>
@@ -153,6 +154,7 @@
                   <th>原材料</th>
                   <th>编码</th>
                   <th>规格 / 单位</th>
+                  <th>属性</th>
                   <th>出库仓库</th>
                   <th>仓库原材料数量</th>
                   <th>出库数量</th>
@@ -242,6 +244,29 @@
                       <div class="combined-spec">{{ row.specification || '-' }}</div>
                       <small class="cell-subtext">{{ row.unit || '-' }}</small>
                     </template>
+                  </td>
+                  <td>
+                    <select
+                      v-if="rawVariantsFor(row.productId, row.variantId).length"
+                      v-model="row.variantId"
+                      class="table-input"
+                      :class="{ invalid: rowErrors[index]?.variantId }"
+                      :disabled="!editing || saving"
+                      :required="rawVariantRequired(row)"
+                      aria-label="原材料属性"
+                      @change="selectRawVariant(row)"
+                    >
+                      <option value="">{{ rawVariantRequired(row) ? '请选择属性' : '无' }}</option>
+                      <option
+                        v-for="variant in rawVariantsFor(row.productId, row.variantId)"
+                        :key="variant.id"
+                        :value="String(variant.id)"
+                      >{{ variant.name }}{{ variant.enabled === false ? '（已停用）' : '' }}</option>
+                    </select>
+                    <span v-else-if="hasMaterial(row)" class="table-cell-value">无</span>
+                    <small v-if="rowErrors[index]?.variantId" class="cell-error">
+                      {{ rowErrors[index].variantId }}
+                    </small>
                   </td>
                   <td>
                     <template v-if="hasMaterial(row)">
@@ -668,6 +693,8 @@ const makeRow = (item, index = 0) => {
     productName: item?.productName || '',
     specification: item?.specification || '',
     unit: item?.unit || '',
+    variantId: item?.variantId ? String(item.variantId) : item?.variant_id ? String(item.variant_id) : '',
+    variantName: item?.variantName || item?.variant_name || '',
     warehouseId: form.warehouseId,
     quantity: item?.quantity != null ? String(item.quantity) : '',
     currentStock: 0,
@@ -788,18 +815,40 @@ const needsFinishedVariant = row => {
   return Boolean(product?.enableAttributes && (product.attributeCombinations || []).some(variant => variant.enabled !== false))
 }
 
-const stockFor = (productId, warehouseId, storeId) => stockBalances.value
+const rawVariantsFor = (productId, selectedVariantId = '') => {
+  const product = rawProducts.value.find(item => String(item.id) === String(productId))
+  if (!product?.enableAttributes) return []
+  const variants = Array.isArray(product.attributeCombinations) ? product.attributeCombinations : []
+  return variants.filter(variant => (
+    variant.enabled !== false || String(variant.id) === String(selectedVariantId)
+  ))
+}
+
+const rawVariantRequired = row => {
+  const product = rawProducts.value.find(item => String(item.id) === String(row?.productId))
+  return Boolean(product?.attributeStockMerged === false && rawVariantsFor(row?.productId, row?.variantId)
+    .some(variant => variant.enabled !== false))
+}
+
+const stockFor = (productId, warehouseId, storeId, variantId = '') => {
+  const product = rawProducts.value.find(item => String(item.id) === String(productId))
+  const merged = product?.attributeStockMerged !== false
+  const splitStockRequired = !merged && rawVariantsFor(productId, variantId)
+    .some(variant => variant.enabled !== false)
+  if (splitStockRequired && !variantId) return 0
+  return stockBalances.value
   .filter(item => (
     String(item.productId) === String(productId)
-    && String(item.variantId || item.variant_id || 0) === '0'
+    && (merged || String(item.variantId || item.variant_id || 0) === String(variantId || 0))
     && String(item.warehouseId) === String(warehouseId)
     && String(item.storeId) === String(storeId)
   ))
   .reduce((sum, item) => sum + Number(item.quantity || 0), 0)
+}
 
 const refreshRowStock = row => {
   row.currentStock = row.productId
-    ? stockFor(row.productId, form.warehouseId, form.storeId)
+    ? stockFor(row.productId, form.warehouseId, form.storeId, row.variantId)
     : 0
   row.warehouseId = form.warehouseId
 }
@@ -909,9 +958,22 @@ const selectRawProduct = (product, index) => {
   row.productCode = product.code || ''
   row.specification = product.specification || ''
   row.unit = productUnit(product)
+  const variants = rawVariantsFor(product.id)
+  const selected = variants.find(variant => variant.enabled !== false) || variants[0]
+  row.variantId = selected ? String(selected.id) : ''
+  row.variantName = selected?.name || ''
   refreshRowStock(row)
   if (index === 0) rawProductQuery.value = row.productQuery
   activePicker.value = ''
+}
+
+const selectRawVariant = row => {
+  const variant = rawVariantsFor(row.productId, row.variantId)
+    .find(item => String(item.id) === String(row.variantId))
+  row.variantName = variant?.name || ''
+  refreshRowStock(row)
+  const index = rows.value.indexOf(row)
+  if (rowErrors.value[index]) rowErrors.value[index].variantId = ''
 }
 
 const selectFinishedProduct = (product, index) => {
@@ -1047,8 +1109,14 @@ const validate = () => {
       rowError.warehouseId = '请选择仓库'
       valid = false
     }
+    if (rawVariantRequired(row) && !row.variantId) {
+      rowError.variantId = '请选择原材料属性'
+      valid = false
+    }
     const quantity = Number(row.quantity)
-    const key = `${row.productId}:${form.warehouseId}`
+    const product = rawProducts.value.find(item => String(item.id) === String(row.productId))
+    const stockVariantId = product?.attributeStockMerged === false ? row.variantId : 0
+    const key = `${row.productId}:${stockVariantId}:${form.warehouseId}`
     requestedByStock.set(key, (requestedByStock.get(key) || 0) + (Number.isFinite(quantity) ? quantity : 0))
     if (!Number.isFinite(quantity) || quantity <= 0) {
       rowError.quantity = '数量必须大于 0'
@@ -1077,7 +1145,9 @@ const validate = () => {
   })
   activeRows.forEach(row => {
     const index = rows.value.indexOf(row)
-    const key = `${row.productId}:${form.warehouseId}`
+    const product = rawProducts.value.find(item => String(item.id) === String(row.productId))
+    const stockVariantId = product?.attributeStockMerged === false ? row.variantId : 0
+    const key = `${row.productId}:${stockVariantId}:${form.warehouseId}`
     if (
       row.productId
       && requestedByStock.get(key) > Number(row.currentStock || 0) + 0.0000001
@@ -1129,6 +1199,8 @@ const submitChanges = async () => {
       finishedLinked: finishedLinked.value,
       items: activeRows.map(row => ({
         productId: Number(row.productId),
+        variantId: Number(row.variantId || 0),
+        variantName: row.variantName || '',
         quantity: Number(row.quantity),
         remark: row.remark || (finishedLinked.value ? primaryRemark.value : ''),
         ...(finishedLinked.value

@@ -43,10 +43,11 @@ const detailTable = () => ({
     { field: 'index', header: '序号', width: 60 },
     { field: 'goodsName', header: '商品名称', width: 240 },
     { field: 'quantity', header: '数量', width: 120 },
-    { field: 'totalAmount', header: '含税金额', width: 180 }
+    { field: 'totalAmount', header: '含税金额', width: 180 },
+    { field: 'attributeColumn', header: '属性', width: 120 }
   ],
   data: [{ index: { value: '@index' }, goodsName: { value: '@goodsName' },
-    quantity: { value: '@quantity' }, totalAmount: { value: '@totalAmount' } }],
+    quantity: { value: '@quantity' }, totalAmount: { value: '@totalAmount' }, attributeColumn: { value: '@variantName' } }],
   footerData: [{ index: { value: '合计' }, goodsName: { value: '自定义合计' },
     quantity: { value: '@totalQuantity' }, totalAmount: { value: '@totalTaxAmount' } }]
 })
@@ -114,6 +115,10 @@ try {
       assert(JSON.stringify(data) === JSON.stringify(getPrintTemplateSampleData(type)), type + ' samples must replace the previous type')
     }
     assert(JSON.stringify(designer.getVariables()) === JSON.stringify(data), type + ' runtime variables must match test data')
+    if (data.items) {
+      assert(fields().includes('variantName') && fields().includes('attribute'), type + ' must expose product attributes')
+      assert(data.items[0].variantName === '草莓味' && data.items[0].spec === '标准规格', type + ' must keep attributes separate from product specifications')
+    }
     if (type !== 'sale') assert(!fields().includes('shouldReceive'), type + ' must remove sales-only variables')
     assert(type === 'sale' || fields().includes({ purchase: 'purchaseNumber', return: 'refundAmount', transfer: 'transferNumber', inventory: 'inventoryNumber', receipt: 'documentNo', payment: 'documentNo' }[type]),
       type + ' must expose its own variable fields')
@@ -135,6 +140,7 @@ try {
   assert(!designer.shadowRoot.textContent.includes('合计与收款'), 'Purchase UI must remove the sales summary')
   const table = designer.getTemplateData().pages[0].elements[0]
   assert(table.columns[3].field === 'taxIncludedAmount', 'Purchase detail binding must match its tax-included amount field')
+  assert(table.columns[4].field === 'variantName', 'Attribute column must bind to the saved attribute name')
   assert(table.footerData[0].taxIncludedAmount.value === '@totalTaxIncludedAmount', 'Purchase footer must use the tax-included total')
   assert(table.footerData[0].goodsName.value === '自定义合计', 'Custom footer values must survive type changes')
   result.checks.push('live variable panel')
@@ -178,6 +184,7 @@ try {
     && document.querySelector('.preview-driver')?.getVariables?.().currentPayment === 1250
     && document.querySelector('.preview-driver'), 'Preview must receive current purchase test data')
   assert(preview.getVariables().currentPayment === 1250, 'Preview must preserve manually edited test values')
+  assert(preview.getVariables().items[0].variantName === '草莓味' && preview.getVariables().items[0].attribute === '草莓味', 'Preview must receive product attributes and their compatibility alias')
   assert(preview.getTestData().customerReceivable === undefined, 'Preview must exclude inherited sales fields')
   document.querySelector('.preview-close').click()
   await waitFor(() => !document.querySelector('.order-print-preview-overlay'), 'Preview must close')

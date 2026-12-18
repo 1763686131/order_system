@@ -878,7 +878,7 @@
               >
                 <strong class="mobile-order-product-name">{{ getGoodsItemName(item) }}</strong>
                 <strong class="mobile-order-product-amount">¥{{ getMobileGoodsAmount(editor.order, item) }}</strong>
-                <span class="mobile-order-product-spec">{{ getGoodsItemSpec(item) }}</span>
+                <span class="mobile-order-product-spec">{{ getGoodsItemSpec(item) }} · 属性：{{ getGoodsItemVariant(item) }}</span>
                 <span class="mobile-order-product-calc">
                   {{ item.quantity ?? '-' }}{{ item.unit || '' }} × ¥{{ formatMobileMoney(getMobileGoodsPrice(editor.order, item)) }}
                 </span>
@@ -1372,6 +1372,7 @@
                       <col data-column-key="index" style="width: 45px" />
                       <col data-column-key="name" />
                       <col data-column-key="spec" style="width: 90px" />
+                      <col data-column-key="attribute" style="width: 100px" />
                       <col data-column-key="unit" style="width: 50px" />
                       <col data-column-key="packages" style="width: 55px" />
                       <col data-column-key="quantity" style="width: 65px" />
@@ -1386,6 +1387,7 @@
                         <th data-column-key="index">序号</th>
                         <th class="material-detail-column" data-column-key="name" data-min-width="100">商品名称</th>
                         <th data-column-key="spec" data-min-width="64">规格型号</th>
+                        <th data-column-key="attribute" data-min-width="70">属性</th>
                         <th data-column-key="unit">单位</th>
                         <th class="number-column" data-column-key="packages">件数</th>
                         <th class="number-column" data-column-key="quantity">数量</th>
@@ -1413,6 +1415,7 @@
                           </strong>
                         </td>
                         <td>{{ item.spec || '-' }}</td>
+                        <td>{{ getGoodsItemVariant(item) }}</td>
                         <td>{{ item.unit || '-' }}</td>
                         <td class="number-column numeric">{{ item.packages || '-' }}</td>
                         <td class="number-column numeric">{{ item.quantity || '-' }}</td>
@@ -1423,12 +1426,12 @@
                         <td class="money-column item-amount">{{ item.total_amount ? `¥${item.total_amount.toFixed(2)}` : '-' }}</td>
                       </tr>
                       <tr v-if="!selectedOrder.order_goods || selectedOrder.order_goods.length === 0">
-                        <td colspan="11" class="detail-modal-empty">暂无商品明细</td>
+                        <td colspan="12" class="detail-modal-empty">暂无商品明细</td>
                       </tr>
                     </tbody>
                     <tfoot v-if="selectedOrder.order_goods && selectedOrder.order_goods.length > 0">
                       <tr class="detail-total-row">
-                        <td colspan="4" class="detail-total-label">合计</td>
+                        <td colspan="5" class="detail-total-label">合计</td>
                         <td class="number-column numeric">{{ calculateTotalPackages(selectedOrder) }}</td>
                         <td class="number-column numeric">
                           <button
@@ -1761,6 +1764,7 @@
                   <th>序号</th>
                   <th>商品名称</th>
                   <th>规格型号</th>
+                  <th>属性</th>
                   <th>单位</th>
                   <th>件数</th>
                   <th>数量</th>
@@ -1775,6 +1779,7 @@
                   <td>{{ index + 1 }}</td>
                   <td>{{ getGoodsItemName(item) }}</td>
                   <td>{{ item.spec || '-' }}</td>
+                  <td>{{ getGoodsItemVariant(item) }}</td>
                   <td>{{ item.unit || '-' }}</td>
                   <td>{{ item.packages || '-' }}</td>
                   <td>{{ item.quantity || '-' }}</td>
@@ -1786,7 +1791,7 @@
               </tbody>
               <tfoot>
                 <tr class="detail-total-row">
-                  <td colspan="4" class="detail-total-label">合计</td>
+                  <td colspan="5" class="detail-total-label">合计</td>
                   <td>{{ getDetailTotalPackages(currentDetailOrder) }}</td>
                   <td>{{ getDetailTotalQuantity(currentDetailOrder) }}</td>
                   <td colspan="4"></td>
@@ -2875,6 +2880,8 @@ const getGoodsItemSpec = (item) => {
   return item?.spec || item?.model || '-'
 }
 
+const getGoodsItemVariant = item => item?.variant_name || item?.variantName || item?.attribute || '无'
+
 const formatMobileMoney = (value) => {
   if (value === undefined || value === null || value === '') return '-'
   const amount = Number(value)
@@ -3013,6 +3020,7 @@ const goodsPreviewLines = computed(() => goodsPreviewItems.value.slice(0, goodsP
     total: Number(item.total_amount) ? `¥${formatMobileMoney(item.total_amount)}` : '',
     details: [
       spec !== '-' && spec,
+      `属性 ${getGoodsItemVariant(item)}`,
       item.quantity != null && item.quantity !== '' && `数量 ${item.quantity}${item.unit || ''}`,
       item.packages && `件数 ${item.packages}`
     ].filter(Boolean).join(' · '),
@@ -3098,6 +3106,9 @@ const getOrderPrintVariables = (order) => {
     productId: item.product_id || item.productId || '',
     goodsName: getGoodsItemName(item),
     spec: item.spec || '',
+    variantId: item.variant_id ?? item.variantId ?? 0,
+    variantName: getGoodsItemVariant(item),
+    attribute: getGoodsItemVariant(item),
     unit: item.unit || '',
     warehouseId: item.warehouse_id || item.warehouseId || order.warehouse_id || '',
     warehouseName: item.warehouse_name ||

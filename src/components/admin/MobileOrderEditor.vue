@@ -73,21 +73,22 @@
                     @click="chooseProduct(product)"
                   >
                     <span class="product-option-name">{{ product.name }}</span>
-                    <span v-if="product.code || product.specification" class="product-option-detail">{{ [product.code, product.specification].filter(Boolean).join(' · ') }}</span>
+                    <span class="product-option-detail">{{ [product.code, product.specification, productAttributesLabel(product)].filter(Boolean).join(' · ') }}</span>
                   </button>
                   <div v-if="!filteredProducts.length" class="product-search-empty" role="status">暂无匹配商品</div>
                 </div>
               </div>
             </div>
+            <label><span>规格型号</span><input :value="itemDraft.spec" aria-label="规格型号" readonly /></label>
             <label v-if="variantsForItem(itemDraft).length" class="full-width">
-              <span>属性规格</span>
-              <select v-model="itemDraft.variantId" aria-label="商品属性规格" required @change="selectVariant(itemDraft, $event.target.value)">
-                <option value="">请选择规格</option>
-                <option v-if="itemDraft.variantId && !variantsForItem(itemDraft).some(variant => sameId(variant.id, itemDraft.variantId))" :value="itemDraft.variantId">{{ itemDraft.variantName || itemDraft.spec }}（历史规格）</option>
+              <span>属性</span>
+              <select v-model="itemDraft.variantId" aria-label="商品属性" :required="productVariantRequired(productForItem(itemDraft))" @change="selectVariant(itemDraft, $event.target.value)">
+                <option value="">{{ productVariantRequired(productForItem(itemDraft)) ? '请选择属性' : '无' }}</option>
+                <option v-if="itemDraft.variantId && !variantsForItem(itemDraft).some(variant => sameId(variant.id, itemDraft.variantId))" :value="itemDraft.variantId">{{ itemDraft.variantName || itemDraft.spec }}（历史属性）</option>
                 <option v-for="variant in variantsForItem(itemDraft)" :key="variant.id" :value="variant.id">{{ variant.name }}</option>
               </select>
             </label>
-            <label><span>规格型号</span><input :value="itemDraft.spec" aria-label="规格型号" readonly /></label>
+            <label v-else><span>属性</span><input :value="itemDraft.productId ? itemDraft.variantName || '无' : ''" aria-label="商品属性" readonly /></label>
             <label><span>单位</span><input :value="itemDraft.unit" aria-label="单位" readonly /></label>
             <label class="full-width">
               <span>所属仓库</span>
@@ -126,6 +127,7 @@ import request from '@/api/request'
 import { money } from '@/composables/documents/documentModels'
 import { documentNumberProblem, previewSalesOrderNumber } from '@/utils/documentNumbers'
 import { createSalesSubmitKey, getSalesStock, salesProductMatchesLocation } from '@/utils/salesStock'
+import { productVariants, productVariantRequired, productAttributesLabel } from '@/utils/productAttributes'
 
 const props = defineProps({
   order: { type: Object, required: true },
@@ -168,6 +170,29 @@ let packagesChanged = false
 let previousBodyOverflow = null
 const units = ref([])
 const unitsReady = ref(false)
+const customerHistory = ref({})
+let customerHistoryKey = ''
+let pendingCustomerHistory = null
+const loadCustomerHistory = () => {
+  const storeId = props.order.store_id
+  const customerId = props.order.customer_id
+  if (!storeId || !customerId) return Promise.resolve()
+  const key = `${storeId}:${customerId}`
+  if (customerHistoryKey === key) return Promise.resolve()
+  if (pendingCustomerHistory?.key === key) return pendingCustomerHistory.promise
+  const pending = { key, promise: null }
+  pendingCustomerHistory = pending
+  pending.promise = request.get('/orders/customer-history', { params: { storeId, customerId } })
+    .then(data => {
+      if (pendingCustomerHistory === pending && sameId(props.order.store_id, storeId) && sameId(props.order.customer_id, customerId)) {
+        customerHistory.value = data || {}
+        customerHistoryKey = key
+      }
+    }).catch(() => {}).finally(() => {
+      if (pendingCustomerHistory === pending) pendingCustomerHistory = null
+    })
+  return pending.promise
+}
 let nextItemKey = 0
 
 const taxEnabled = Boolean(props.creating && props.order.tax_enabled) || (props.order.order_goods || []).some(item =>
@@ -222,27 +247,17 @@ const productsForItem = item => props.products.filter(product =>
 const productForItem = item => props.products.find(product => sameId(product.id, item?.productId))
 const variantsForItem = item => {
   const product = productForItem(item)
-  if (!product?.enableAttributes || !Array.isArray(product.attributeCombinations)) return []
-  return product.attributeCombinations.filter(variant => variant && variant.enabled !== false)
+  return productVariants(product, customerHistory.value.variantUsage)
 }
 const hasValidVariant = item => {
   const product = productForItem(item)
   const activeVariants = variantsForItem(item)
-  if (!activeVariants.length) return true
+  if (!activeVariants.length || !item?.variantId && !productVariantRequired(product)) return true
   return Boolean(item?.variantId && product?.attributeCombinations?.some(variant => sameId(variant.id, item.variantId)))
 }
 const availableStock = computed(() => {
   const product = productForItem(itemDraft.value)
-  const balances = product?.stockByWarehouse || []
-  if (itemDraft.value?.variantId && balances.some(balance => balance.variantId != null || balance.variant_id != null)) {
-    const variantStock = balances.filter(balance =>
-      sameId(balance.variantId ?? balance.variant_id, itemDraft.value.variantId) &&
-      sameId(balance.storeId, props.order.store_id) &&
-      sameId(balance.warehouseId, itemDraft.value.warehouseId)
-    ).reduce((sum, balance) => sum + number(balance.availableQuantity), 0)
-    return variantStock.toLocaleString('zh-CN', { maximumFractionDigits: 7 })
-  }
-  return getSalesStock(product, props.order.store_id, itemDraft.value?.warehouseId).toLocaleString('zh-CN', { maximumFractionDigits: 7 })
+  return getSalesStock(product, props.order.store_id, itemDraft.value?.warehouseId, itemDraft.value?.variantId).toLocaleString('zh-CN', { maximumFractionDigits: 7 })
 })
 const filteredProducts = computed(() => {
   if (!itemDraft.value) return []
@@ -251,7 +266,7 @@ const filteredProducts = computed(() => {
     !query || [product.name, product.specification, product.code].some(value =>
       String(value || '').toLocaleLowerCase().includes(query)
     )
-  )
+  ).sort((first, second) => (customerHistory.value.productUsage?.[second.id] || 0) - (customerHistory.value.productUsage?.[first.id] || 0))
 })
 const scrollActiveProductIntoView = () => nextTick(() => {
   if (!productSearchOpen.value || activeProductIndex.value < 0) return
@@ -287,9 +302,18 @@ const handleProductSearchInput = event => {
   activeProductIndex.value = filteredProducts.value.length ? 0 : -1
   itemError.value = ''
 }
-const chooseProduct = product => {
+let productSelection = 0
+const chooseProduct = async product => {
   const item = itemDraft.value
   if (!item) return
+  const selection = ++productSelection
+  const rowContext = [item.productId, item.warehouseId, productSearch.value]
+  const customerId = props.order.customer_id
+  const storeId = props.order.store_id
+  await loadCustomerHistory()
+  if (selection !== productSelection || itemDraft.value !== item || !props.editing || saving.value
+    || customerId !== props.order.customer_id || storeId !== props.order.store_id
+    || [item.productId, item.warehouseId, productSearch.value].some((value, key) => value !== rowContext[key])) return
   if (!sameId(item.productId, product.id)) {
     item.productId = product.id
     selectProduct(item)
@@ -393,17 +417,17 @@ const changeIncludedPrice = item => {
 const selectVariant = (item, variantId) => {
   const product = productForItem(item)
   const variant = variantsForItem(item).find(candidate => sameId(candidate.id, variantId))
-  if (!variant) return
-  item.variantId = variant.id
-  item.variantName = variant.name || ''
-  item.spec = variant.name || product?.specification || ''
-  item.unitConversions = Array.isArray(variant.unitConversions) && variant.unitConversions.length
+  if (!variant && variantId) return
+  item.variantId = variant?.id || ''
+  item.variantName = variant?.name || ''
+  item.spec = product?.specification || ''
+  item.unitConversions = Array.isArray(variant?.unitConversions) && variant.unitConversions.length
     ? variant.unitConversions
     : (product?.unitConversions || [])
   item.conversionRate = number(item.unitConversions[0]?.value)
   item.price = number(product?.price)
-  const variantPrice = Number(variant.retailPrice)
-  if (variant.retailPrice !== '' && variant.retailPrice != null && Number.isFinite(variantPrice)) {
+  const variantPrice = Number(variant?.retailPrice)
+  if (variant?.retailPrice !== '' && variant?.retailPrice != null && Number.isFinite(variantPrice)) {
     item.price = variantPrice
   }
   if (number(item.packages) > 0 && item.conversionRate > 0) {
@@ -430,7 +454,7 @@ const selectProduct = item => {
     quantity: ''
   })
   const variants = variantsForItem(item)
-  if (variants.length === 1) selectVariant(item, variants[0].id)
+  if (variants.length) selectVariant(item, variants[0].id)
   if (variants.length === 0) {
     item.unitConversions = product?.unitConversions || []
     item.conversionRate = number(item.unitConversions[0]?.value)
@@ -507,7 +531,7 @@ const confirmItem = () => {
   }
   const item = itemDraft.value
   if (item && !hasValidVariant(item)) {
-    itemError.value = '请选择商品属性规格。'
+    itemError.value = '请选择商品属性。'
     return
   }
   if (!item || !validItem(item) || !validItemAmounts(item)) {
@@ -537,7 +561,11 @@ watch(() => props.editing, async editing => {
   stockConfirmed.value = false
   salesSubmitKey = createSalesSubmitKey()
   closeItemDialog()
+  pendingCustomerHistory = null
+  customerHistoryKey = ''
+  customerHistory.value = {}
   if (!editing) return
+  void loadCustomerHistory()
   form.value = createForm()
   errorMessage.value = ''
   numberError.value = ''
@@ -581,7 +609,7 @@ const saveOrder = async () => {
     return
   }
   if (form.value.items.some(item => !hasValidVariant(item))) {
-    errorMessage.value = '请为每项商品选择属性规格。'
+    errorMessage.value = '请为每项商品选择属性。'
     return
   }
   if (form.value.items.some(item => !validItemAmounts(item)) ||

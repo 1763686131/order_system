@@ -229,6 +229,8 @@ def write_warehouses(warehouses_list):
 def read_products():
     """读取商品数据（兼容 JSON 格式）"""
     with get_db() as conn:
+        from utils.system_settings import attribute_stock_merged
+        merged = attribute_stock_merged(conn)
         cursor = conn.cursor()
 
         # 读取单位，并按类型拆成计量单位和包装。
@@ -274,6 +276,7 @@ def read_products():
             product['enableMultiUnit'] = product.pop('enable_multi_unit')
             product['warehouseId'] = product.pop('warehouse_id')
             product['enableAttributes'] = product.pop('enable_attributes')
+            product['attributeStockMerged'] = merged
             product['createdAt'] = product.pop('created_at')
             product['updatedAt'] = product.pop('updated_at', None)
 
@@ -568,6 +571,47 @@ def serialize_order(row):
     }
 
 
+def _fill_order_attribute_names(conn, orders):
+    """Resolve older lines without replacing attribute names saved on new orders."""
+    pending = []
+    for order in orders:
+        goods = order.get('order_goods')
+        if not isinstance(goods, list):
+            continue
+        for item in goods:
+            if not isinstance(item, dict):
+                continue
+            if item.get('variant_name') or item.get('variantName'):
+                continue
+            try:
+                product_id = int(item.get('product_id', item.get('productId')) or 0)
+                variant_id = int(item.get('variant_id', item.get('variantId')) or 0)
+            except (TypeError, ValueError):
+                continue
+            if 0 < product_id < 2**63 and 0 < variant_id < 2**63:
+                pending.append((item, product_id, variant_id))
+    if not pending:
+        return
+    product_ids = list({product_id for _, product_id, _ in pending})
+    names = {}
+    for offset in range(0, len(product_ids), 500):
+        batch = product_ids[offset:offset + 500]
+        placeholders = ','.join('?' for _ in batch)
+        for product in conn.execute(
+            f'SELECT id, attribute_combinations FROM products WHERE id IN ({placeholders})', batch
+        ):
+            try:
+                variants = json.loads(product['attribute_combinations'] or '[]')
+            except (TypeError, ValueError):
+                continue
+            if isinstance(variants, list):
+                for variant in variants:
+                    if isinstance(variant, dict):
+                        names[(product['id'], str(variant.get('id')))] = str(variant.get('name') or '')
+    for item, product_id, variant_id in pending:
+        item['variant_name'] = names.get((product_id, str(variant_id)), '')
+
+
 def read_orders(*, active_only=False, order_id=None):
     """读取订单数据（兼容 JSON 格式）"""
     fields = f'*, {ORDER_STORE_ID_SQL} AS resolved_store_id' if active_only else '*'
@@ -583,7 +627,9 @@ def read_orders(*, active_only=False, order_id=None):
         sql += active_store_sql(ORDER_STORE_ID_SQL)
     with get_db() as conn:
         rows = conn.execute(sql + ' ORDER BY id DESC', params).fetchall()
-        return {'orders': [serialize_order(row) for row in rows]}
+        orders = [serialize_order(row) for row in rows]
+        _fill_order_attribute_names(conn, orders)
+        return {'orders': orders}
 
 
 def save_order(conn, order):

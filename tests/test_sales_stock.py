@@ -108,6 +108,118 @@ class SalesStockTests(unittest.TestCase):
         self.assertEqual(saved.status_code, 200, saved.get_json())
         self.assertIs(saved.get_json()['data']['allowNegativeStock'], enabled)
 
+    def _attribute_product(self):
+        with db.get_db() as conn:
+            conn.execute('UPDATE products SET enable_attributes = 1, specification = ?, attribute_combinations = ? WHERE id = 1', (
+                '20支/盒', json.dumps([{'id': 1, 'name': '草莓味'}, {'id': 2, 'name': '苹果味'}]),
+            ))
+
+    def _attribute_mode(self, merged):
+        saved = self.client.put('/api/settings/parameters', json={'attributeStockMerged': merged})
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        self.assertIs(saved.get_json()['data']['attributeStockMerged'], merged)
+
+    def _attribute_receipt(self, variant, quantity=100):
+        created = self.client.post('/api/stock-inbounds', json={
+            'warehouseId': 1, 'storeId': 1, 'documentDate': '2026-12-15',
+            'type': 'finished-product', 'documentSource': 'production',
+            'items': [{'productId': 1, 'variantId': variant, 'specification': '20支/盒',
+                       'warehouseId': 1, 'receivedQty': quantity, 'batchNo': f'B-{variant}', 'unitPrice': 7}],
+        })
+        self.assertEqual(created.status_code, 201, created.get_json())
+        record = created.get_json()['stockIn']
+        posted = self.client.post(f"/api/stock-inbounds/{record['id']}/audit", json={'version': record['version']})
+        self.assertEqual(posted.status_code, 200, posted.get_json())
+        return posted.get_json()['stockIn']
+
+    def _attribute_order_response(self, variant, quantity):
+        payload = self._payload((1, 1, quantity))
+        payload['items'][0].update(variantId=variant, spec='20支/盒')
+        return self.client.post('/api/orders', json=payload)
+
+    def test_merged_attributes_share_stock_and_keep_specification_separate(self):
+        self._attribute_product()
+        self._set_allow_negative_stock(False)
+        receipt = self._attribute_receipt(1)
+        self.assertEqual(receipt['items'][0]['specification'], '20支/盒')
+        self.assertEqual(receipt['items'][0]['variantName'], '草莓味')
+        order = self._attribute_order_response(2, 60)
+        self.assertEqual(order.status_code, 200, order.get_json())
+        self.assertEqual(self._attribute_order_response(1, 41).status_code, 409)
+        unspecified = self._attribute_order_response(0, 10)
+        self.assertEqual(unspecified.status_code, 200, unspecified.get_json())
+        self._assert_balance((100, 70, 30))
+        endpoint = f"/api/orders/{order.get_json()['orderId']}"
+        shipped = self.client.put(endpoint, json={'status': 'shipped', 'stockRevision': 0})
+        self.assertEqual(shipped.status_code, 200, shipped.get_json())
+        self._assert_balance((40, 10, 30))
+        with db.get_db() as conn:
+            self.assertEqual({row[0] for row in conn.execute('SELECT variant_id FROM stock_movements')}, {0})
+        catalog = self.client.get('/api/products/inventory').get_json()
+        product = next(item for item in catalog if item['id'] == 1)
+        self.assertIs(product['attributeStockMerged'], True)
+        self.assertEqual([variant['availableQuantity'] for variant in product['attributeCombinations']], [30, 30])
+        restored = self.client.put(endpoint, json={'status': 'completed', 'stockRevision': 1})
+        self.assertEqual(restored.status_code, 200, restored.get_json())
+        self._assert_balance((100, 70, 30))
+
+    def test_separate_attributes_require_choice_and_never_borrow_other_attribute_stock(self):
+        self._attribute_product()
+        self._set_allow_negative_stock(False)
+        self._attribute_mode(False)
+        self._attribute_receipt(1, 10)
+        self._attribute_receipt(2, 5)
+        self.assertEqual(self._attribute_order_response(0, 1).status_code, 400)
+        self.assertEqual(self._attribute_order_response(2, 6).status_code, 409)
+        order = self._attribute_order_response(2, 3)
+        self.assertEqual(order.status_code, 200, order.get_json())
+        shipped = self.client.put(f"/api/orders/{order.get_json()['orderId']}", json={'status': 'shipped', 'stockRevision': 0})
+        self.assertEqual(shipped.status_code, 200, shipped.get_json())
+        balances = self.client.get('/api/stock-balances?type=finished-product').get_json()
+        self.assertEqual({item['variantId']: item['quantity'] for item in balances}, {1: 10, 2: 2})
+        draft = self.client.post('/api/stock-inbounds', json={
+            'warehouseId': 1, 'storeId': 1, 'documentDate': '2026-12-15',
+            'type': 'finished-product', 'documentSource': 'production',
+            'items': [{'productId': 1, 'variantId': 0, 'warehouseId': 1, 'receivedQty': 1, 'batchNo': 'NO-ATTRIBUTE'}],
+        })
+        self.assertEqual(draft.status_code, 201, draft.get_json())
+        record = draft.get_json()['stockIn']
+        rejected = self.client.post(f"/api/stock-inbounds/{record['id']}/audit", json={'version': record['version']})
+        self.assertIn(rejected.status_code, (400, 409), rejected.get_json())
+
+    def test_merge_existing_attribute_stock_and_reverse_to_original_buckets(self):
+        self._attribute_product()
+        self._set_allow_negative_stock(False)
+        self._attribute_mode(False)
+        self._attribute_receipt(1, 10)
+        self._attribute_receipt(2, 5)
+        self._attribute_mode(True)
+        self._assert_balance((15, 0, 15))
+        order = self._attribute_order_response(2, 12)
+        self.assertEqual(order.status_code, 200, order.get_json())
+        endpoint = f"/api/orders/{order.get_json()['orderId']}"
+        shipped = self.client.put(endpoint, json={'status': 'shipped', 'stockRevision': 0})
+        self.assertEqual(shipped.status_code, 200, shipped.get_json())
+        self._assert_balance((3, 0, 3))
+        restored = self.client.put(endpoint, json={'status': 'completed', 'stockRevision': 1})
+        self.assertEqual(restored.status_code, 200, restored.get_json())
+        with db.get_db() as conn:
+            balances = conn.execute('SELECT variant_id, SUM(quantity) FROM stock_balances GROUP BY variant_id').fetchall()
+            self.assertEqual(dict(balances), {1: 10, 2: 5})
+
+    def test_disabling_merge_does_not_guess_attribute_for_shared_stock(self):
+        self._attribute_product()
+        self._set_allow_negative_stock(False)
+        self._attribute_receipt(1, 100)
+        order = self._attribute_order_response(1, 3)
+        self.assertEqual(order.status_code, 200, order.get_json())
+        self._attribute_mode(False)
+        self.assertEqual(self._attribute_order_response(1, 1).status_code, 409)
+        rejected = self.client.put(f"/api/orders/{order.get_json()['orderId']}", json={'status': 'shipped', 'stockRevision': 0})
+        self.assertEqual(rejected.status_code, 409, rejected.get_json())
+        with db.get_db() as conn:
+            self.assertEqual(conn.execute('SELECT SUM(quantity) FROM stock_balances').fetchone()[0], 100)
+
     def test_negative_stock_parameter_defaults_to_on_and_requires_settings_permission(self):
         url = '/api/settings/parameters'
         response = self.client.get(url)
@@ -129,12 +241,12 @@ class SalesStockTests(unittest.TestCase):
         url = '/api/settings/parameters'
         self._set_allow_negative_stock(False)
         response = self.client.put(url, json={'allowNegativeRawMaterial': False})
-        self.assertEqual(response.get_json()['data'], {'allowNegativeStock': False, 'allowNegativeRawMaterial': False})
+        self.assertEqual(response.get_json()['data'], {'allowNegativeStock': False, 'allowNegativeRawMaterial': False, 'attributeStockMerged': True})
         self._set_allow_negative_stock(True)
-        self.assertEqual(self.client.get(url).get_json()['data'], {'allowNegativeStock': True, 'allowNegativeRawMaterial': False})
+        self.assertEqual(self.client.get(url).get_json()['data'], {'allowNegativeStock': True, 'allowNegativeRawMaterial': False, 'attributeStockMerged': True})
         rejected = self.client.put(url, json={'allowNegativeStock': False, 'allowNegativeRawMaterial': 'true'})
         self.assertEqual(rejected.status_code, 400)
-        self.assertEqual(self.client.get(url).get_json()['data'], {'allowNegativeStock': True, 'allowNegativeRawMaterial': False})
+        self.assertEqual(self.client.get(url).get_json()['data'], {'allowNegativeStock': True, 'allowNegativeRawMaterial': False, 'attributeStockMerged': True})
 
     def test_document_number_settings_merge_single_rule_updates(self):
         url = '/api/settings/document-numbers'

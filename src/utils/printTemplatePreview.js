@@ -1,3 +1,13 @@
+export const normalizePrintItemAttributes = (items) => (Array.isArray(items) ? items : []).map(item => {
+  const variantName = String(item?.variantName || item?.variant_name || item?.attribute || '').trim() || '无'
+  return {
+    ...item,
+    variantId: item?.variantId ?? item?.variant_id ?? 0,
+    variantName,
+    attribute: variantName
+  }
+})
+
 export const normalizePrintTemplateHtml = (html, design) => {
   if (typeof DOMParser === 'undefined') return html
 

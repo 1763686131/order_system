@@ -10,6 +10,7 @@ from flask import Blueprint, jsonify, request
 from utils.db import get_db
 from utils.document_numbers import configured_document_number
 from utils.sales_stock import ensure_stock_removable
+from utils.system_settings import attribute_stock_merged, stock_variant_id
 from utils.store_visibility import store_is_visible, store_visibility_sql
 from utils.auth import current_identity, require_admin_permission
 from utils.notifications import create_audit_notifications, complete_audit_notifications
@@ -86,6 +87,7 @@ def _serialize_item(row):
         'productType': item.get('product_type') or 'finished-product',
         'productId': item.get('product_id'),
         'variantId': int(item.get('variant_id') or 0),
+        'variantName': item.get('variant_name') or '',
         'productCode': item.get('product_code') or '',
         'goodsName': item.get('goods_name') or '',
         'specification': item.get('specification') or '',
@@ -158,6 +160,23 @@ def _serialize_return(conn, return_id, include_items=True):
             (return_id,),
         ).fetchall()
         result['items'] = [_serialize_item(row) for row in rows]
+        products = {}
+        for item in result['items']:
+            if not item['variantId'] or item['variantName']:
+                continue
+            key = (item['productType'], item['productId'])
+            if key not in products:
+                table = 'raw_material_products' if key[0] == 'raw-material' else 'products'
+                product = conn.execute(f'SELECT attribute_combinations FROM {table} WHERE id = ?',
+                                       (key[1],)).fetchone()
+                try:
+                    variants = json.loads(product['attribute_combinations'] or '[]') if product else []
+                except (TypeError, ValueError):
+                    variants = []
+                products[key] = variants if isinstance(variants, list) else []
+            item['variantName'] = next((str(variant.get('name') or '') for variant in products[key]
+                                        if isinstance(variant, dict)
+                                        and str(variant.get('id')) == str(item['variantId'])), '')
     return result
 
 
@@ -183,6 +202,7 @@ def _normalize_items(conn, data, product_type):
             if not exists:
                 raise ValueError(f'商品ID {product_id} 不存在')
         variant_id = _int(raw.get('variantId', raw.get('variant_id')), '商品规格') or 0
+        variant_name = ''
         if variant_id < 0:
             raise ValueError('商品规格无效')
         if product_id is not None:
@@ -196,7 +216,7 @@ def _normalize_items(conn, data, product_type):
                 variant for variant in variants
                 if isinstance(variant, dict) and variant.get('enabled', True) is not False
             ]
-            if exists['enable_attributes'] and active_variants and not variant_id:
+            if exists['enable_attributes'] and active_variants and not variant_id and not attribute_stock_merged(conn):
                 raise ValueError('请选择商品规格')
             if variant_id:
                 selected = next((
@@ -205,6 +225,7 @@ def _normalize_items(conn, data, product_type):
                 ), None)
                 if not exists['enable_attributes'] or selected is None:
                     raise ValueError('商品规格不存在，请重新选择')
+                variant_name = _text(selected.get('name'), 160)
         quantity = _number(raw.get('quantity'), '数量')
         packages = _number(raw.get('packages'), '件数')
         price = _money(raw.get('price'), '单价')
@@ -232,6 +253,7 @@ def _normalize_items(conn, data, product_type):
             'product_type': product_type,
             'product_id': product_id,
             'variant_id': variant_id,
+            'variant_name': variant_name,
             'conversion_rate': conversion_rate,
             'product_code': _text(raw.get('productCode', raw.get('code')), 80),
             'goods_name': name,
@@ -277,7 +299,7 @@ def _post_return_inventory(conn, return_id, return_number, store_id, item_id, it
                       updated_at = excluded.updated_at
         ''',
         (
-            item['product_type'], int(product_id), int(item.get('variant_id') or 0), warehouse_id, int(store_id),
+            item['product_type'], int(product_id), stock_variant_id(conn, item.get('variant_id')), warehouse_id, int(store_id),
             quantity, now,
         ),
     )
@@ -291,7 +313,7 @@ def _post_return_inventory(conn, return_id, return_number, store_id, item_id, it
         ''',
         (
             item['product_type'], int(return_id), return_number, int(item_id),
-            item['product_type'], int(product_id), int(item.get('variant_id') or 0), warehouse_id, int(store_id),
+            item['product_type'], int(product_id), stock_variant_id(conn, item.get('variant_id')), warehouse_id, int(store_id),
             quantity, float(item['price'] or 0), float(item['tax_rate'] or 0),
             float(item['amount'] or 0), now,
         ),
@@ -435,16 +457,16 @@ def _insert_return_items(conn, return_id, items, post_inventory=False,
         cursor = conn.execute(
             '''
             INSERT INTO return_order_items (
-                return_id, line_no, product_type, product_id, variant_id,
+                return_id, line_no, product_type, product_id, variant_id, variant_name,
                 product_code, goods_name, specification, unit,
                 warehouse_id, packages, quantity, conversion_rate, price, amount,
                 tax_rate, tax_included_price, tax_amount,
                 tax_included_amount, remark
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''',
             (
                 return_id, line_no, item['product_type'],
-                item['product_id'], int(item.get('variant_id') or 0), item['product_code'],
+                item['product_id'], int(item.get('variant_id') or 0), item.get('variant_name') or '', item['product_code'],
                 item['goods_name'], item['specification'], item['unit'],
                 item['warehouse_id'], float(item['packages']),
                 float(item['quantity']), float(item['conversion_rate']) if item.get('conversion_rate') is not None else None,

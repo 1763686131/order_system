@@ -1,6 +1,11 @@
 export const getSalesStock = (product, storeId, warehouseId, variantId = null) => {
   if (!storeId || !warehouseId) return 0
-  const hasSelectedVariant = variantId !== null && variantId !== undefined && variantId !== ''
+  const activeVariants = Array.isArray(product?.attributeCombinations)
+    ? product.attributeCombinations.filter(item => item && item.enabled !== false)
+    : []
+  const splitStockRequired = product?.attributeStockMerged === false && activeVariants.length > 0
+  const hasSelectedVariant = splitStockRequired && variantId !== null && variantId !== undefined && variantId !== ''
+  if (splitStockRequired && !hasSelectedVariant) return 0
   const variant = hasSelectedVariant
     ? product?.attributeCombinations?.find(item => String(item.id) === String(variantId))
     : null

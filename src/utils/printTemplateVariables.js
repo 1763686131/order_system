@@ -10,6 +10,7 @@ const personnel = [['creator', '制单人', '示例制单人']]
 const product = [
   ['index', '序号', 1], ['productId', '商品ID', 'product-001'],
   ['goodsName', '商品信息', '示例商品'], ['spec', '规格型号', '标准规格'],
+  ['variantId', '属性ID', 'variant-001'], ['variantName', '属性', '草莓味'], ['attribute', '属性（兼容别名）', '草莓味'],
   ['unit', '单位', '公斤'], ...warehouse, ['quantity', '数量', 100]
 ]
 const pricedProduct = [
@@ -38,6 +39,7 @@ const profiles = {
     ])),
     group('items', '商品明细（用于表格数据变量）', [
       ['index', '序号'], ['productId', '商品ID'], ['goodsName', '商品信息'], ['spec', '规格型号'],
+      ['variantId', '属性ID'], ['variantName', '属性'], ['attribute', '属性（兼容别名）'],
       ['unit', '单位（公斤/吨/件等）'], ['warehouseId', '仓库ID'], ['warehouseName', '所属仓库'],
       ['currentStock', '当前库存'], ['baseUnitId', '基础单位ID'], ['conversionRate', '单位换算比例'],
       ['unitConversions', '单位换算'], ['packages', '件数/包装数'], ['quantity', '数量（可表示公斤数）'],

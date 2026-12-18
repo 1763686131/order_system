@@ -37,7 +37,7 @@ def load_return_source(conn, inbound_item_id, supplier_id, store_id):
                    t.id payable_id, t.business_date payable_date, t.payable_delta_cents,
                    t.allocated_cents, t.locked_at payable_locked_at,
                    t.purchase_order_id, t.purchase_order_item_id,
-                   m.unit_price original_unit_price,
+                   m.unit_price original_unit_price, m.variant_id stock_variant_id,
                    w.name warehouse_name
             FROM stock_inbound_items i
             JOIN stock_inbounds d ON d.id = i.inbound_id
@@ -50,7 +50,6 @@ def load_return_source(conn, inbound_item_id, supplier_id, store_id):
                  AND m.source_document_no = d.document_no
                  AND m.source_type IN ('stock_inbound', 'legacy')
                  AND m.product_type = 'raw-material'
-                 AND m.variant_id = i.variant_id
             LEFT JOIN warehouses w ON w.id = COALESCE(i.warehouse_id, d.warehouse_id)
             WHERE i.id = ? AND d.store_id = ? AND i.product_type = 'raw-material'
               AND d.status IN ('reviewed', 'posted')
@@ -71,7 +70,7 @@ def load_return_source(conn, inbound_item_id, supplier_id, store_id):
     stock = conn.execute(
         """SELECT quantity FROM stock_balances WHERE product_type='raw-material'
            AND product_id=? AND variant_id=? AND warehouse_id=? AND store_id=? AND bin_code=? AND batch_no=?""",
-        (row["product_id"], row["variant_id"] or 0, row["warehouse_id"] or row["inbound_warehouse_id"],
+        (row["product_id"], row["stock_variant_id"] or 0, row["warehouse_id"] or row["inbound_warehouse_id"],
          store_id, row["bin_code"] or "", row["batch_no"] or ""),
     ).fetchone()
     original_qty = Decimal(str(row["received_qty"] or 0))
@@ -397,7 +396,7 @@ def audit_return(return_id):
                 """UPDATE stock_balances SET quantity=quantity-?,updated_at=?
                    WHERE product_type=? AND product_id=? AND variant_id=? AND warehouse_id=? AND store_id=?
                      AND bin_code=? AND batch_no=? AND quantity+0.0000001>=?""",
-                (float(qty), now(), product_type, source["product_id"], source["variant_id"] or 0, warehouse_id,
+                (float(qty), now(), product_type, source["product_id"], source["stock_variant_id"] or 0, warehouse_id,
                  row["store_id"], bin_code, batch_no, float(qty)),
             )
             if stock.rowcount != 1:
@@ -409,7 +408,7 @@ def audit_return(return_id):
                     unit_price,tax_rate,total_amount,created_at
                 ) VALUES ('out','purchase-return','purchase_return',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (return_id, row["document_no"], line["id"], product_type, source["product_id"],
-                 source["variant_id"] or 0, warehouse_id, row["store_id"], bin_code, batch_no, float(qty),
+                 source["stock_variant_id"] or 0, warehouse_id, row["store_id"], bin_code, batch_no, float(qty),
                  float(source["original_unit_price"] or 0), source["tax_rate"],
                  amount(line["original_cost_cents"]), now()),
             )

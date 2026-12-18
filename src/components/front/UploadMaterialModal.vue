@@ -35,6 +35,21 @@
                   <strong>{{ currentProduct?.unit || '-' }}</strong>
                 </div>
                 <div>
+                  <span>属性</span>
+                  <select
+                    v-if="rawVariants.length"
+                    v-model="variantId"
+                    aria-label="原材料属性"
+                    :required="variantRequired"
+                  >
+                    <option value="">{{ variantRequired ? '请选择属性' : '无' }}</option>
+                    <option v-for="variant in rawVariants" :key="variant.id" :value="String(variant.id)">
+                      {{ variant.name }}
+                    </option>
+                  </select>
+                  <strong v-else>无</strong>
+                </div>
+                <div>
                   <span>门店</span>
                   <strong>{{ currentStore?.name || '-' }}</strong>
                 </div>
@@ -45,7 +60,7 @@
               </div>
               <div v-if="settings.showCurrentStock" class="stock-line">
                 当前可用库存
-                <strong>{{ formatNumber(currentProduct?.currentStock) }} {{ currentProduct?.unit }}</strong>
+                <strong>{{ formatNumber(currentStock) }} {{ currentProduct?.unit }}</strong>
               </div>
             </section>
 
@@ -156,6 +171,8 @@ const successMessage = ref('')
 const usedValue = ref('')
 const producedValue = ref('')
 const remarkValue = ref('')
+const variantId = ref('')
+const stockBalances = ref([])
 const activeTarget = ref('used')
 const settings = ref({
   configured: false,
@@ -182,6 +199,21 @@ const currentWarehouse = computed(() => (
   settings.value.warehouses.find(item => String(item.id) === String(settings.value.defaultWarehouseId)) || null
 ))
 const remarkTags = computed(() => settings.value.remarkTags || [])
+const rawVariants = computed(() => {
+  if (!currentProduct.value?.enableAttributes || !Array.isArray(currentProduct.value.attributeCombinations)) return []
+  return currentProduct.value.attributeCombinations.filter(variant => variant && variant.enabled !== false)
+})
+const variantRequired = computed(() => currentProduct.value?.attributeStockMerged === false && rawVariants.value.length > 0)
+const selectedVariant = computed(() => rawVariants.value.find(variant => String(variant.id) === String(variantId.value)))
+const currentStock = computed(() => {
+  if (currentProduct.value?.attributeStockMerged !== false || !rawVariants.value.length) {
+    return currentProduct.value?.currentStock || 0
+  }
+  if (!variantId.value) return 0
+  return stockBalances.value
+    .filter(item => String(item.variantId || item.variant_id || 0) === String(variantId.value))
+    .reduce((sum, item) => sum + Number(item.quantity || 0), 0)
+})
 
 const formatNumber = value => Number(value || 0).toLocaleString('zh-CN', {
   maximumFractionDigits: 3
@@ -217,7 +249,18 @@ const fetchConfig = async () => {
     settings.value = response || settings.value
     if (!settings.value.configured) {
       configError.value = '管理员尚未配置默认门店、仓库和原材料，请先在后台“原材料出库”页面完成设置。'
+      return
     }
+    const defaultVariant = rawVariants.value[0]
+    variantId.value = defaultVariant ? String(defaultVariant.id) : ''
+    stockBalances.value = await request({
+      url: '/stock-balances', method: 'GET',
+      params: {
+        type: 'raw-material',
+        storeId: settings.value.defaultStoreId,
+        warehouseId: settings.value.defaultWarehouseId
+      }
+    }) || []
   } catch (error) {
     configError.value = error?.response?.data?.message || '原材料出库配置加载失败，请检查网络连接。'
   } finally {
@@ -229,6 +272,8 @@ const open = () => {
   usedValue.value = ''
   producedValue.value = ''
   remarkValue.value = ''
+  variantId.value = ''
+  stockBalances.value = []
   activeTarget.value = 'used'
   submitError.value = ''
   visible.value = true
@@ -254,6 +299,10 @@ const handleSubmit = async () => {
     setActiveTarget('used')
     return
   }
+  if (variantRequired.value && !variantId.value) {
+    submitError.value = '请选择原材料属性。'
+    return
+  }
   if (producedValue.value !== '' && (!Number.isFinite(produced) || produced < 0)) {
     submitError.value = '成品数量必须是有效的非负数字。'
     setActiveTarget('produced')
@@ -267,6 +316,8 @@ const handleSubmit = async () => {
       method: 'POST',
       data: {
         productId: settings.value.defaultProductId,
+        variantId: Number(variantId.value || 0),
+        variantName: selectedVariant.value?.name || '',
         quantity: used,
         producedQuantity: producedValue.value === '' ? null : produced,
         remark: remarkValue.value.trim()
@@ -276,6 +327,7 @@ const handleSubmit = async () => {
     successMessage.value = [
       documentNo ? `单号：${documentNo}` : '',
       `原材料：${currentProduct.value?.name || '-'}`,
+      `属性：${selectedVariant.value?.name || '无'}`,
       `出库数量：${formatNumber(used)} ${currentProduct.value?.unit || ''}`,
       producedValue.value === '' ? '成品数量：待后台审核补充' : `成品数量：${formatNumber(produced)} kg`,
       '当前状态：待审核（尚未扣减库存）'

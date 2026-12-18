@@ -9,6 +9,7 @@ from datetime import datetime
 from flask import Blueprint, jsonify, request
 
 from utils.db import get_db
+from utils.system_settings import attribute_stock_merged
 
 
 raw_material_products_bp = Blueprint(
@@ -34,7 +35,7 @@ def _decode_json(value, default):
         return default.copy()
 
 
-def _serialize_product(row):
+def _serialize_product(row, *, merged=None):
     product = dict(row)
     for database_field, (response_field, default) in JSON_FIELDS.items():
         product[response_field] = _decode_json(
@@ -46,6 +47,7 @@ def _serialize_product(row):
     product['enableMultiUnit'] = bool(product.pop('enable_multi_unit', 0))
     product['warehouseId'] = product.pop('warehouse_id', None)
     product['enableAttributes'] = bool(product.pop('enable_attributes', 0))
+    product['attributeStockMerged'] = attribute_stock_merged() if merged is None else merged
     product['enabled'] = bool(product.get('enabled', 1))
     product['createdAt'] = product.pop('created_at', None)
     product['updatedAt'] = product.pop('updated_at', None)
@@ -61,7 +63,7 @@ def _get_product(conn, product_id):
         'SELECT * FROM raw_material_products WHERE id = ?',
         (product_id,),
     ).fetchone()
-    return _serialize_product(row) if row else None
+    return _serialize_product(row, merged=attribute_stock_merged(conn)) if row else None
 
 
 def _payload_values(data):
@@ -90,7 +92,8 @@ def get_raw_material_products():
         rows = conn.execute(
             'SELECT * FROM raw_material_products ORDER BY id DESC'
         ).fetchall()
-        return jsonify([_serialize_product(row) for row in rows])
+        merged = attribute_stock_merged(conn)
+        return jsonify([_serialize_product(row, merged=merged) for row in rows])
 
 
 @raw_material_products_bp.route('', methods=['POST'])

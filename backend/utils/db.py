@@ -1781,6 +1781,8 @@ def _ensure_stock_inbound_schema(conn):
             cursor.execute('ALTER TABLE stock_inbound_items ADD COLUMN warehouse_id INTEGER')
         if 'variant_id' not in inbound_item_columns:
             cursor.execute('ALTER TABLE stock_inbound_items ADD COLUMN variant_id INTEGER NOT NULL DEFAULT 0')
+        if 'variant_name' not in inbound_item_columns:
+            cursor.execute("ALTER TABLE stock_inbound_items ADD COLUMN variant_name TEXT NOT NULL DEFAULT ''")
         if 'tax_included_price' not in inbound_item_columns:
             cursor.execute('ALTER TABLE stock_inbound_items ADD COLUMN tax_included_price REAL')
         cursor.execute(
@@ -2106,6 +2108,8 @@ def _ensure_purchase_order_schema(conn):
             cursor.execute('ALTER TABLE purchase_order_items ADD COLUMN supplier_id INTEGER')
         if 'variant_id' not in purchase_item_columns:
             cursor.execute('ALTER TABLE purchase_order_items ADD COLUMN variant_id INTEGER NOT NULL DEFAULT 0')
+        if 'variant_name' not in purchase_item_columns:
+            cursor.execute("ALTER TABLE purchase_order_items ADD COLUMN variant_name TEXT NOT NULL DEFAULT ''")
         if 'warehouse_id' not in purchase_item_columns:
             cursor.execute('ALTER TABLE purchase_order_items ADD COLUMN warehouse_id INTEGER')
         if 'category_id' not in purchase_item_columns:
@@ -2292,6 +2296,8 @@ def _ensure_material_outbound_schema(conn):
             for row in cursor.execute("PRAGMA table_info(material_outbound_items)")
         }
         outbound_item_columns_to_add = {
+            "variant_id": "INTEGER NOT NULL DEFAULT 0",
+            "variant_name": "TEXT NOT NULL DEFAULT ''",
             "stock_before": "REAL",
             "stock_after": "REAL",
             "finished_product_id": "INTEGER",
@@ -2504,6 +2510,7 @@ def _ensure_return_schema(conn):
                 product_type TEXT NOT NULL DEFAULT 'finished-product',
                 product_id INTEGER,
                 variant_id INTEGER NOT NULL DEFAULT 0,
+                variant_name TEXT NOT NULL DEFAULT '',
                 product_code TEXT NOT NULL DEFAULT '',
                 goods_name TEXT NOT NULL DEFAULT '',
                 specification TEXT NOT NULL DEFAULT '',
@@ -2528,6 +2535,8 @@ def _ensure_return_schema(conn):
         }
         if 'variant_id' not in return_item_columns:
             cursor.execute('ALTER TABLE return_order_items ADD COLUMN variant_id INTEGER NOT NULL DEFAULT 0')
+        if 'variant_name' not in return_item_columns:
+            cursor.execute("ALTER TABLE return_order_items ADD COLUMN variant_name TEXT NOT NULL DEFAULT ''")
         if 'conversion_rate' not in return_item_columns:
             cursor.execute('ALTER TABLE return_order_items ADD COLUMN conversion_rate REAL')
         cursor.execute(

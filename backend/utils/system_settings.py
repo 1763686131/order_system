@@ -10,6 +10,7 @@ from utils.runtime_paths import is_desktop, upload_directory
 REPORT_PATH_KEY = "reports.path"
 ALLOW_NEGATIVE_STOCK_KEY = "inventory.allow_negative_stock"
 ALLOW_NEGATIVE_RAW_MATERIAL_KEY = "inventory.allow_negative_raw_material"
+ATTRIBUTE_STOCK_MERGED_KEY = "attribute_stock_merged"
 _UPLOAD_ROOT = upload_directory()
 DEFAULT_DOCUMENT_PATH = os.path.join(_UPLOAD_ROOT, "documents") if is_desktop() else "/var/data/documents"
 DEFAULT_RECEIPT_PATH = os.path.join(_UPLOAD_ROOT, "receipts") if is_desktop() else "/var/data/receipts"
@@ -53,6 +54,17 @@ def allow_negative_stock(conn=None):
 
 def allow_negative_raw_material(conn=None):
     return get_setting(ALLOW_NEGATIVE_RAW_MATERIAL_KEY, "1", conn=conn) == "1"
+
+
+def attribute_stock_merged(conn=None):
+    """Attribute choices share product inventory unless explicitly separated."""
+    return get_setting(ATTRIBUTE_STOCK_MERGED_KEY, "1", conn=conn) == "1"
+
+
+def stock_variant_id(conn, variant_id):
+    """Resolve the stock bucket without changing the document's attribute choice."""
+    variant_id = int(variant_id or 0)
+    return 0 if not variant_id or attribute_stock_merged(conn) else variant_id
 
 
 def set_setting(key, value, *, conn=None):

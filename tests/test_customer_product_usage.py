@@ -127,6 +127,28 @@ class CustomerProductUsageTests(unittest.TestCase):
         self.assertEqual(response.get_json()["productUsage"], {"40": 1, "60": 1})
         self.assertEqual(self.history(13).get_json()["productUsage"], {})
 
+    def test_attribute_usage_counts_distinct_pairs_per_order_with_customer_scope(self):
+        self.add_order(12, 1, 10, "Buyer A", [
+            {"product_id": 20, "variant_id": 101},
+            {"productId": "20", "variantId": "101"},
+            {"productId": 20, "variantId": 102},
+            {"productId": 30, "variantId": 101},
+            {"productId": 20},
+            {"productId": 20, "variantId": -1},
+            {"productId": 20, "variantId": "invalid"},
+            {"productId": 20, "variantId": 2**64},
+            {"productId": -1, "variantId": 101},
+        ])
+        self.add_order(13, 1, 10, "Buyer A", [{"product_id": 20, "variant_id": 101}])
+        self.add_order(14, 1, 10, "Buyer A", [{"product_id": 20, "variant_id": 102}], audit_state=2)
+        self.add_order(15, 2, 10, "Buyer A", [{"product_id": 20, "variant_id": 102}])
+        self.add_order(16, 1, 13, "Buyer C", [{"product_id": 20, "variant_id": 102}])
+        response = self.history(10)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["variantUsage"], {
+            "20": {"101": 2, "102": 1}, "30": {"101": 1},
+        })
+
     def test_customer_and_active_store_scope_are_enforced(self):
         self.assertEqual(self.history(12, store_id=2).status_code, 403)
         self.user["storeIds"].append(2)

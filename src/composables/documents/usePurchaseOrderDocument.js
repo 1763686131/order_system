@@ -12,6 +12,7 @@ import { indexPurchaseProducts, indexPurchaseStock, purchaseVariants, searchPurc
 import { operationKey } from '@/utils/supplierFinance'
 import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
 import { filterActiveStores } from '@/utils/storeHelper'
+import { productVariantRequired } from '@/utils/productAttributes'
 
 function dateAfter(dateText, days = 7) {
   const date = new Date(`${dateText}T00:00:00`)
@@ -65,7 +66,7 @@ export function usePurchaseOrderDocument(props) {
   let redirectTimer
   const blankItem = () => ({
     key: ++rowKey, orderItemId: null, inboundItemId: null, productId: '', productCode: '', goodsName: '',
-    variantId: '', variantRequired: false, specification: '', unit: '', productType: '', categoryId: '', categoryName: '',
+    variantId: '', variantName: '', variantRequired: false, specification: '', unit: '', productType: '', categoryId: '', categoryName: '',
     warehouseId: '', warehouseName: '', quantity: '', actualQuantity: '', supplierId: '', supplierName: '',
     price: '', precisePrice: '', priceBasis: 'exclusive', taxRate: 13, taxAmount: 0, taxIncludedAmount: '', taxIncludedPrice: '', batchNo: '', binCode: '',
     amount: '', remark: ''
@@ -318,7 +319,7 @@ export function usePurchaseOrderDocument(props) {
     supplierPage.value = Math.min(Math.max(1, page), supplierTotalPages.value)
   }
   const clearProductSelection = item => Object.assign(item, {
-    productId: '', productCode: '', goodsName: '', variantId: '', variantRequired: false, specification: '', unit: '', productType: '', price: '', precisePrice: '', priceBasis: 'exclusive', amount: '', taxIncludedPrice: ''
+    productId: '', productCode: '', goodsName: '', variantId: '', variantName: '', variantRequired: false, specification: '', unit: '', productType: '', price: '', precisePrice: '', priceBasis: 'exclusive', amount: '', taxIncludedPrice: ''
   })
   const auditMode = computed(() => props.action === 'audit' && form.value.status === 'pending')
   const lockRequestedItems = computed(() => auditMode.value || warehouseInboundMode.value ||
@@ -562,7 +563,8 @@ export function usePurchaseOrderDocument(props) {
         ...blankItem(), orderItemId: item.orderItemId || item.id, inboundItemId: item.inboundItemId || null,
         productId: item.productId ? String(item.productId) : '', productCode: item.productCode || '',
         variantId: item.variantId ? String(item.variantId) : '',
-        variantRequired: variantsForItem(item).length > 0,
+        variantName: item.variantName || variantsForItem(item).find(variant => String(variant.id) === String(item.variantId))?.name || '',
+        variantRequired: productVariantRequired(productIndex.value.selected(item)),
         goodsName: item.productName || '', specification: item.specification || '', unit: item.unit || '',
         productType: item.productType === 'finished-product' ? 'finished-product' : '',
         categoryId: item.categoryId ? String(item.categoryId) : '', categoryName: item.categoryName || '',
@@ -598,7 +600,7 @@ export function usePurchaseOrderDocument(props) {
     // Older drafts stored transient dropdown state on each line.
     form.value.items = form.value.items.map(({ showDropdown, filteredProducts, ...item }) => ({
       productType: '', categoryId: '', categoryName: '', warehouseId: '', warehouseName: '', ...item,
-      variantRequired: variantsForItem(item).length > 0,
+      variantRequired: productVariantRequired(productIndex.value.selected(item)),
       precisePrice: item.precisePrice ?? '',
       taxRate: item.taxRate ?? 13
     }))
@@ -652,6 +654,7 @@ export function usePurchaseOrderDocument(props) {
           receivedQty: Number(item.quantity),
           productId: Number(item.productId),
           variantId: item.variantId ? Number(item.variantId) : 0,
+          variantName: item.variantName || '',
           productType: item.productType || 'raw-material',
           warehouseId: item.warehouseId ? Number(item.warehouseId) : null,
           batchNo: item.batchNo || '',

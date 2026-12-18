@@ -6,6 +6,37 @@ import {
   getPrintTemplateTestData,
   getPrintTemplateVariables
 } from './printTemplateVariables.js'
+import { normalizePrintItemAttributes } from './printTemplatePreview.js'
+
+test('product detail variables expose attributes without replacing product specifications', () => {
+  for (const type of ['sale', 'purchase', 'return', 'transfer', 'inventory']) {
+    const fields = getPrintTemplateVariables(type).find(group => group.id === 'items').children
+    const specIndex = fields.findIndex(field => field.id === 'spec')
+    const attributeIndex = fields.findIndex(field => field.id === 'variantName')
+    assert.ok(specIndex >= 0 && attributeIndex > specIndex, type)
+    assert.equal(fields[attributeIndex].label, '属性', type)
+    const item = getPrintTemplateSampleData(type).items[0]
+    assert.equal(item.spec, '标准规格', type)
+    assert.equal(item.variantName, '草莓味', type)
+    assert.equal(item.attribute, item.variantName, type)
+  }
+})
+
+test('printed attributes preserve names from saved items and show no attribute explicitly', () => {
+  const input = [
+    { spec: '100支/箱', variant_id: 3, variant_name: '草莓味' },
+    { variantId: 4, variantName: '葡萄味' },
+    { attribute: '柠檬味' },
+    { spec: '20支/盒' }
+  ]
+  const output = normalizePrintItemAttributes(input)
+  assert.equal(output[0].spec, '100支/箱')
+  assert.equal(output[0].variantId, 3)
+  assert.deepEqual(output.map(item => item.variantName), ['草莓味', '葡萄味', '柠檬味', '无'])
+  assert.deepEqual(output.map(item => item.attribute), output.map(item => item.variantName))
+  assert.equal(input[0].variantName, undefined)
+  assert.deepEqual(normalizePrintItemAttributes(null), [])
+})
 
 test('each document type supplies sample values for every available field', () => {
   for (const { value: type } of printBusinessTypes) {

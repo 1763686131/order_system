@@ -263,6 +263,7 @@ const tableHeaderFieldMap = {
   商品名称: 'goodsName',
   商品信息: 'goodsName',
   规格型号: 'spec',
+  属性: 'variantName',
   单位: 'unit',
   数量: 'quantity',
   件数: 'packages',

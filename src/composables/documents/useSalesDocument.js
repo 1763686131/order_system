@@ -11,6 +11,7 @@ import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
 import { filterActiveStores } from '@/utils/storeHelper'
 import { currentBusinessDate as getCurrentOrderDate, documentNumberProblem, previewSalesOrderNumber } from '@/utils/documentNumbers'
 import { createSalesSubmitKey, getSalesStock, salesProductMatchesLocation } from '@/utils/salesStock'
+import { productVariants as availableProductVariants, productVariantRequired } from '@/utils/productAttributes'
 
 export function useSalesDocument(props) {
   const router = useRouter()
@@ -1221,15 +1222,12 @@ export function useSalesDocument(props) {
     filterProducts(index)
   }
   
-  const productVariants = product => {
-    if (!product?.enableAttributes || !Array.isArray(product.attributeCombinations)) return []
-    return product.attributeCombinations.filter(variant => variant && variant.enabled !== false)
-  }
+  const productVariants = availableProductVariants
 
   const setItemVariant = (item, product, variant) => {
     item.variantId = variant?.id ?? ''
     item.variantName = variant?.name || ''
-    item.spec = variant?.name || product?.specification || ''
+    item.spec = product?.specification || ''
     item.unitConversions = Array.isArray(variant?.unitConversions) && variant.unitConversions.length
       ? variant.unitConversions
       : (product?.unitConversions || [])
@@ -1246,7 +1244,7 @@ export function useSalesDocument(props) {
     if (!item) return
     const product = products.value.find(candidate => String(candidate.id) === String(item.productId))
     const variant = productVariants(product).find(candidate => String(candidate.id) === String(variantId))
-    if (!variant) return
+    if (!variant && variantId) return
     item.historyPriceRequestKey = ''
     item.historyPriceLoading = false
     setItemVariant(item, product, variant)
@@ -1265,7 +1263,7 @@ export function useSalesDocument(props) {
   }
 
   // 选择商品
-  const selectProduct = (index, product) => {
+  const selectProduct = (index, product, variantUsage = {}) => {
     const item = formData.value.items[index]
     item.productId = product.id
     item.goodsName = product.name
@@ -1298,14 +1296,9 @@ export function useSalesDocument(props) {
       item.conversionRate = null
     }
 
-    const variants = productVariants(product)
-    if (variants.length === 1) {
+    const variants = productVariants(product, variantUsage)
+    if (variants.length) {
       setItemVariant(item, product, variants[0])
-    } else if (variants.length > 1) {
-      item.variantId = ''
-      item.variantName = ''
-      item.conversionRate = null
-      item.unitConversions = []
     }
     item.taxIncludedPrice = showTaxColumns.value
       ? parseFloat((Number(item.price || 0) * (1 + Number(item.taxRate ?? DEFAULT_TAX_RATE) / 100)).toFixed(2))
@@ -1331,7 +1324,7 @@ export function useSalesDocument(props) {
     const item = formData.value.items[index]
     if (!item) return
     const product = products.value.find(candidate => String(candidate.id) === String(productId))
-    if (productVariants(product).length && !item.variantId) return
+    if (productVariantRequired(product) && !item.variantId) return
     const variantId = Number(item.variantId) || 0
     const initialPrice = item.price
     const requestKey = `${customerId}:${productId}:${variantId}`
@@ -1695,13 +1688,12 @@ export function useSalesDocument(props) {
     const missingVariantIndex = formData.value.items.findIndex(item => {
       if (!item.productId) return false
       const product = products.value.find(candidate => String(candidate.id) === String(item.productId))
-      const variants = productVariants(product)
       const savedVariantStillExists = Array.isArray(product?.attributeCombinations) &&
         product.attributeCombinations.some(variant => String(variant.id) === String(item.variantId))
-      return variants.length > 0 && !savedVariantStillExists
+      return item.variantId ? !savedVariantStillExists : productVariantRequired(product)
     })
     if (missingVariantIndex !== -1) {
-      showValidationHint(`item-spec-${missingVariantIndex}`, '请选择商品规格。')
+      showValidationHint(`item-spec-${missingVariantIndex}`, '请选择商品属性。')
       return false
     }
   

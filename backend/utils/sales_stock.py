@@ -6,10 +6,11 @@ predating this ledger have no tracking row and are never backfilled implicitly.
 
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
+import json
 
 from utils.access_scope import can_access_scope
 from utils.document_numbers import business_now
-from utils.system_settings import allow_negative_stock
+from utils.system_settings import allow_negative_stock, attribute_stock_merged
 
 
 SHIPMENT_SOURCE = 'sales_shipment'
@@ -120,7 +121,7 @@ def order_reservations(conn, order_id):
         SELECT product_id, variant_id, store_id, warehouse_id, quantity
         FROM sales_stock_reservations WHERE order_id = ?
     ''', (order_id,))
-    return {_location(row): Decimal(str(row['quantity'])) for row in rows}
+    return _group_locations(rows, merged=attribute_stock_merged(conn))
 
 
 def _location(row):
@@ -137,30 +138,63 @@ def check_location_scope(user, locations):
             raise SalesStockError('无权操作单据明细所在的门店或仓库', 403)
 
 
-def grouped_items(goods, store_id):
+def grouped_items(goods, store_id, *, conn=None):
     quantities = defaultdict(Decimal)
+    merged = attribute_stock_merged(conn) if conn is not None else False
     for item in goods:
         location = (
-            item['product_id'], int(item.get('variant_id') or 0), store_id,
+            item['product_id'], 0 if merged else int(item.get('variant_id') or 0), store_id,
             item['warehouse_id'],
         )
         quantities[location] += Decimal(str(item['quantity']))
     return dict(quantities)
 
 
+def _group_locations(rows, *, merged):
+    quantities = defaultdict(Decimal)
+    for row in rows:
+        product_id, variant_id, store_id, warehouse_id = _location(row)
+        quantities[(product_id, 0 if merged else variant_id, store_id, warehouse_id)] += Decimal(str(row['quantity']))
+    return dict(quantities)
+
+
+def rebuild_reservation_buckets(conn):
+    """A mode change relocates commitments, never historical stock or movements."""
+    order_ids = [row[0] for row in conn.execute('SELECT DISTINCT order_id FROM sales_stock_reservations')]
+    for order_id in order_ids:
+        row = conn.execute('SELECT order_goods, store_id FROM orders WHERE id = ?', (order_id,)).fetchone()
+        if row is None:
+            continue
+        try:
+            goods = json.loads(row['order_goods'] or '[]')
+            if not isinstance(goods, list) or not goods:
+                continue
+            normalized = [{
+                'product_id': positive_id(item.get('product_id', item.get('productId')), '商品'),
+                'variant_id': int(item.get('variant_id', item.get('variantId')) or 0),
+                'warehouse_id': positive_id(item.get('warehouse_id', item.get('warehouseId')), '商品仓库'),
+                'quantity': order_quantity(item.get('quantity')),
+            } for item in goods if isinstance(item, dict)]
+            store_id = positive_id(row['store_id'], '门店')
+        except (ValueError, TypeError, SalesStockError):
+            continue
+        _write_reservations(conn, order_id, grouped_items(normalized, store_id, conn=conn))
+
+
 def _available(conn, location, exclude_order=0):
     product_id, variant_id, store_id, warehouse_id = location
+    merged = int(attribute_stock_merged(conn))
     row = conn.execute('''
         SELECT (
             SELECT COALESCE(SUM(quantity), 0) FROM stock_balances
-            WHERE product_type = 'finished-product' AND product_id = ? AND variant_id = ?
+            WHERE product_type = 'finished-product' AND product_id = ? AND (? OR variant_id = ?)
               AND store_id = ? AND warehouse_id = ?
         ), (
             SELECT COALESCE(SUM(quantity), 0) FROM sales_stock_reservations
-            WHERE product_id = ? AND variant_id = ? AND store_id = ? AND warehouse_id = ? AND order_id <> ?
+            WHERE product_id = ? AND (? OR variant_id = ?) AND store_id = ? AND warehouse_id = ? AND order_id <> ?
         )
-    ''', (product_id, variant_id, store_id, warehouse_id,
-          product_id, variant_id, store_id, warehouse_id, exclude_order)).fetchone()
+    ''', (product_id, merged, variant_id, store_id, warehouse_id,
+          product_id, merged, variant_id, store_id, warehouse_id, exclude_order)).fetchone()
     return Decimal(str(row[0])) - Decimal(str(row[1])), Decimal(str(row[1]))
 
 
@@ -216,7 +250,41 @@ def _write_reservations(conn, order_id, quantities):
     ''', ((order_id, *location, float(quantity)) for location, quantity in quantities.items()))
 
 
+def validate_variant(conn, product_id, variant_id, *, allow_disabled=False):
+    """Validate the document choice separately from its shared stock bucket."""
+    product = conn.execute(
+        'SELECT enable_attributes, attribute_combinations FROM products WHERE id = ?',
+        (product_id,),
+    ).fetchone()
+    if product is None:
+        raise SalesStockError(f'商品 ID {product_id} 不存在', 400)
+    try:
+        variants = json.loads(product['attribute_combinations'] or '[]')
+    except (TypeError, ValueError):
+        variants = []
+    variants = [variant for variant in variants if isinstance(variant, dict)] if isinstance(variants, list) else []
+    active = [variant for variant in variants if variant.get('enabled', True) is not False]
+    if not product['enable_attributes']:
+        if variant_id:
+            raise SalesStockError('该商品没有可用属性，请重新选择商品', 400)
+        return
+    if not variant_id:
+        if active and not attribute_stock_merged(conn):
+            raise SalesStockError('属性库存合并已关闭，请选择商品属性', 400)
+        return
+    selected = next((variant for variant in variants if str(variant.get('id')) == str(variant_id)), None)
+    if selected is None or (selected.get('enabled', True) is False and not allow_disabled):
+        raise SalesStockError('商品属性已停用或不存在，请重新选择属性', 400)
+
+
 def reserve_order(conn, order_id, quantities, user):
+    merged = attribute_stock_merged(conn)
+    if merged:
+        quantities = _group_locations(
+            ({'product_id': location[0], 'variant_id': location[1], 'store_id': location[2],
+              'warehouse_id': location[3], 'quantity': quantity} for location, quantity in quantities.items()),
+            merged=True,
+        )
     before = order_reservations(conn, order_id)
     check_location_scope(user, before.keys() | quantities.keys())
     negative_allowed = allow_negative_stock(conn)
@@ -232,43 +300,7 @@ def reserve_order(conn, order_id, quantities, user):
                 (warehouse['status'] != 'active' or warehouse['store_status'] != 'active'))
         ):
             raise SalesStockError('商品仓库必须属于单据门店，新增预占须使用启用的门店和仓库', 400)
-        product = conn.execute(
-            'SELECT enable_attributes, attribute_combinations FROM products WHERE id = ?',
-            (product_id,),
-        ).fetchone()
-        if product is None:
-            raise SalesStockError(f'商品 ID {product_id} 不存在', 400)
-        if product['enable_attributes']:
-            import json
-            try:
-                variants = json.loads(product['attribute_combinations'] or '[]')
-            except (TypeError, ValueError):
-                variants = []
-            if not isinstance(variants, list):
-                variants = []
-            active_variants = [
-                variant for variant in variants
-                if isinstance(variant, dict) and variant.get('enabled', True) is not False
-            ]
-            selected = None
-            for variant in variants:
-                if not isinstance(variant, dict):
-                    continue
-                try:
-                    candidate_id = int(variant.get('id') or 0)
-                except (TypeError, ValueError):
-                    continue
-                if candidate_id == variant_id:
-                    selected = variant
-                    break
-            if active_variants and not variant_id:
-                raise SalesStockError('请选择商品规格', 400)
-            if variant_id and selected is None:
-                raise SalesStockError('商品规格已停用或不存在，请重新选择规格', 400)
-            if variant_id and selected.get('enabled', True) is False and quantity > before.get(location, Decimal(0)):
-                raise SalesStockError('商品规格已停用或不存在，请重新选择规格', 400)
-        elif variant_id:
-            raise SalesStockError('该商品没有可用规格，请重新选择商品', 400)
+        validate_variant(conn, product_id, variant_id, allow_disabled=quantity <= before.get(location, Decimal(0)))
         if not negative_allowed and quantity > before.get(location, 0):
             _check_stock(conn, location, quantity, order_id)
     conn.execute('INSERT OR IGNORE INTO sales_order_stock (order_id) VALUES (?)', (order_id,))
@@ -293,11 +325,8 @@ def shipment_movements(conn, order_id, cycle):
     ''', (order_id, cycle, SHIPMENT_SOURCE)).fetchall()
 
 
-def shipped_quantities(movements):
-    quantities = defaultdict(Decimal)
-    for row in movements:
-        quantities[_location(row)] += Decimal(str(row['quantity']))
-    return dict(quantities)
+def shipped_quantities(movements, *, conn=None):
+    return _group_locations(movements, merged=attribute_stock_merged(conn) if conn is not None else False)
 
 
 def match_quantities(left, right):
@@ -340,6 +369,19 @@ def ship_order(conn, order, state, user):
     order_id = order['id']
     if state['shipped']:
         return
+    goods = order.get('order_goods') if isinstance(order, dict) else None
+    if goods:
+        normalized = []
+        for item in goods:
+            product_id = positive_id(item.get('product_id', item.get('productId')), '商品')
+            variant_id = int(item.get('variant_id', item.get('variantId')) or 0)
+            validate_variant(conn, product_id, variant_id, allow_disabled=True)
+            normalized.append({
+                'product_id': product_id, 'variant_id': variant_id,
+                'warehouse_id': positive_id(item.get('warehouse_id', item.get('warehouseId')), '商品仓库'),
+                'quantity': order_quantity(item.get('quantity')),
+            })
+        reserve_order(conn, order_id, grouped_items(normalized, order['store_id'], conn=conn), user)
     quantities = order_reservations(conn, order_id)
     if not quantities:
         raise SalesStockError('销售单缺少预占记录，请核对后重新保存单据')
@@ -351,10 +393,11 @@ def ship_order(conn, order, state, user):
         _check_posting_warehouse(conn, location)
         if not negative_allowed:
             _check_stock(conn, location, quantity, order_id)
+        product_id, variant_id, store_id, warehouse_id = location
         balances = conn.execute('''
             SELECT * FROM stock_balances WHERE product_type = 'finished-product' AND product_id = ?
-                AND variant_id = ? AND store_id = ? AND warehouse_id = ? AND quantity > 0 ORDER BY id
-        ''', location).fetchall()
+                AND (? OR variant_id = ?) AND store_id = ? AND warehouse_id = ? AND quantity > 0 ORDER BY id
+        ''', (product_id, int(attribute_stock_merged(conn)), variant_id, store_id, warehouse_id)).fetchall()
         remaining = quantity
         for row in balances:
             if remaining <= 0:
@@ -397,7 +440,7 @@ def reverse_shipment(conn, order, state, user):
     movements = shipment_movements(conn, order_id, cycle)
     if not movements:
         raise SalesStockError('销售单缺少出库流水，请先核对库存记录')
-    quantities = shipped_quantities(movements)
+    quantities = shipped_quantities(movements, conn=conn)
     check_location_scope(user, quantities)
     for location in quantities:
         _check_posting_warehouse(conn, location)

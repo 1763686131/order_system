@@ -23,7 +23,7 @@ from utils.auth import (
 from utils.db import get_db
 from utils.document_numbers import configured_document_number
 from utils.sales_stock import ensure_stock_removable
-from utils.system_settings import allow_negative_raw_material
+from utils.system_settings import allow_negative_raw_material, attribute_stock_merged, stock_variant_id
 from utils.store_visibility import store_is_visible, store_visibility_sql
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.permission_catalog import (
@@ -148,7 +148,7 @@ def _finished_product_row(conn, product_id):
     ).fetchone()
 
 
-def _finished_variant_details(product, variant_value, fallback_variant_id=0, line_label="成品入库"):
+def _finished_variant_details(product, variant_value, fallback_variant_id=0, line_label="成品入库", *, merged=False):
     try:
         variant_id = int(variant_value or 0)
     except (TypeError, ValueError):
@@ -173,7 +173,7 @@ def _finished_variant_details(product, variant_value, fallback_variant_id=0, lin
         item for item in combinations
         if isinstance(item, dict) and item.get("enabled") is not False
     ]
-    if enabled and not variant_id:
+    if enabled and not variant_id and not merged:
         raise ValueError(f"{line_label}请选择商品属性")
     if not variant_id:
         return 0, ""
@@ -186,6 +186,27 @@ def _finished_variant_details(product, variant_value, fallback_variant_id=0, lin
     if selected.get("enabled") is False and fallback_id != variant_id:
         raise ValueError(f"{line_label}商品属性已停用")
     return variant_id, str(selected.get("name") or "").strip()
+
+
+def _material_variant_details(conn, product, value, fallback_variant_id=0, line_label="原材料出库"):
+    product = dict(product)
+    product.setdefault("enable_attributes", 0)
+    product.setdefault("attribute_combinations", "[]")
+    return _finished_variant_details(
+        product, value, fallback_variant_id, line_label,
+        merged=attribute_stock_merged(conn),
+    )
+
+
+def _available_material_quantity(conn, product_id, variant_id, warehouse_id, store_id):
+    return float(conn.execute(
+        """
+        SELECT COALESCE(SUM(quantity), 0) FROM stock_balances
+        WHERE product_type = 'raw-material' AND product_id = ?
+          AND (? OR variant_id = ?) AND warehouse_id = ? AND store_id = ?
+        """,
+        (product_id, int(attribute_stock_merged(conn)), int(variant_id or 0), warehouse_id, store_id),
+    ).fetchone()[0] or 0)
 
 
 def _warehouse_row(conn, warehouse_id):
@@ -269,6 +290,7 @@ def _resolve_finished_audit_values(conn, document, data):
         product,
         _present_value(data, ("finishedVariantId", "finished_variant_id"), document_values.get("finished_variant_id", 0)),
         document_values.get("finished_variant_id", 0),
+        merged=attribute_stock_merged(conn),
     )
 
     product_warehouse_id = product["warehouse_id"]
@@ -374,6 +396,7 @@ def _resolve_finished_item_values(
         source_value(("finishedVariantId", "finished_variant_id"), "finished_variant_id"),
         fallback_values.get("finished_variant_id", 0),
         line_label,
+        merged=attribute_stock_merged(conn),
     )
 
     product_warehouse_id = product["warehouse_id"]
@@ -461,7 +484,8 @@ def _location_rows(conn):
 
 
 def _product_options(conn, store_id=None, warehouse_id=None):
-    params = []
+    merged = attribute_stock_merged(conn)
+    params = [int(merged)]
     stock_join = ""
     if store_id is not None and warehouse_id is not None:
         stock_join = """
@@ -469,7 +493,7 @@ def _product_options(conn, store_id=None, warehouse_id=None):
                 SELECT product_id, SUM(quantity) AS current_stock
                 FROM stock_balances
                 WHERE product_type = 'raw-material'
-                  AND variant_id = 0 AND store_id = ? AND warehouse_id = ?
+                  AND (? OR variant_id = 0) AND store_id = ? AND warehouse_id = ?
                 GROUP BY product_id
             ) AS balance ON balance.product_id = product.id
         """
@@ -479,7 +503,7 @@ def _product_options(conn, store_id=None, warehouse_id=None):
             LEFT JOIN (
                 SELECT product_id, SUM(quantity) AS current_stock
                 FROM stock_balances
-                WHERE product_type = 'raw-material' AND variant_id = 0
+                WHERE product_type = 'raw-material' AND (? OR variant_id = 0)
                 GROUP BY product_id
             ) AS balance ON balance.product_id = product.id
         """
@@ -488,6 +512,7 @@ def _product_options(conn, store_id=None, warehouse_id=None):
         f"""
         SELECT product.id, product.code, product.name, product.specification,
                product.warehouse_id, product.store_ids,
+               product.enable_attributes, product.attribute_combinations,
                unit.name AS unit_name,
                COALESCE(balance.current_stock, 0) AS current_stock
         FROM raw_material_products AS product
@@ -506,6 +531,13 @@ def _product_options(conn, store_id=None, warehouse_id=None):
         item["storeIds"] = _decode_ids(item.pop("store_ids", "[]"))
         item["unit"] = item.pop("unit_name", "") or ""
         item["currentStock"] = float(item.pop("current_stock", 0) or 0)
+        item["enableAttributes"] = bool(item.pop("enable_attributes", 0))
+        item["attributeStockMerged"] = merged
+        try:
+            combinations = json.loads(item.pop("attribute_combinations", "[]") or "[]")
+        except (TypeError, ValueError):
+            combinations = []
+        item["attributeCombinations"] = combinations if isinstance(combinations, list) else []
         products.append(item)
     return products
 
@@ -571,6 +603,8 @@ def _serialize_item(row):
     item["outboundId"] = item.pop("outbound_id", None)
     item["lineNo"] = item.pop("line_no", 1)
     item["productId"] = item.pop("product_id", None)
+    item["variantId"] = item.pop("variant_id", 0) or 0
+    item["variantName"] = item.pop("variant_name", "") or ""
     item["productCode"] = item.pop("product_code", "") or ""
     item["productName"] = item.pop("product_name", "") or ""
     item["stockBefore"] = item.pop("stock_before", None)
@@ -695,6 +729,15 @@ def _resolve_draft_values(
         raise ValueError("默认仓库不属于所选门店")
     if not product:
         raise ValueError("默认原材料不存在或已停用")
+    first_payload = data.get("items")
+    first_payload = first_payload[0] if isinstance(first_payload, list) and first_payload else data
+    first_payload = first_payload if isinstance(first_payload, dict) else {}
+    variant_value = _present_value(
+        first_payload, ("variantId", "variant_id"), existing.get("variant_id", 0),
+    )
+    variant_id, variant_name = _material_variant_details(
+        conn, product, variant_value, existing.get("variant_id", 0),
+    )
 
     quantity = _positive_number(
         data.get("quantity", data.get("used", existing.get("quantity"))),
@@ -709,15 +752,7 @@ def _resolve_draft_values(
         if produced_value in (None, "")
         else _positive_number(produced_value, "成品数量", allow_zero=True)
     )
-    available = conn.execute(
-        """
-        SELECT COALESCE(SUM(quantity), 0) AS quantity
-        FROM stock_balances
-        WHERE product_type = 'raw-material'
-          AND product_id = ? AND variant_id = 0 AND warehouse_id = ? AND store_id = ?
-        """,
-        (product_id, warehouse_id, store_id),
-    ).fetchone()["quantity"]
+    available = _available_material_quantity(conn, product_id, variant_id, warehouse_id, store_id)
     if (
         not bool(settings["allow_insufficient_draft"])
         and not allow_negative_raw_material(conn)
@@ -731,6 +766,8 @@ def _resolve_draft_values(
         "warehouse_id": warehouse_id,
         "warehouse_name": warehouse["name"] or "",
         "product_id": product_id,
+        "variant_id": variant_id,
+        "variant_name": variant_name,
         "product_code": product["code"] or "",
         "product_name": product["name"] or "",
         "specification": product["specification"] or "",
@@ -777,6 +814,12 @@ def _resolve_draft_items(
         if not product:
             raise ValueError(f"第 {index + 1} 行原材料不存在或已停用")
 
+        fallback_variant = values.get("variant_id", 0) if index == 0 else 0
+        variant_id, variant_name = _material_variant_details(
+            conn, product, _present_value(payload, ("variantId", "variant_id"), fallback_variant),
+            fallback_variant, f"第 {index + 1} 行原材料出库",
+        )
+
         quantity_value = _present_value(
             payload,
             ("quantity", "used"),
@@ -790,13 +833,15 @@ def _resolve_draft_items(
             _present_value(payload, ("remark",), values["remark"]),
             200,
         )
-        stock_key = (product_id, values["warehouse_id"], values["store_id"])
+        stock_key = (product_id, stock_variant_id(conn, variant_id), values["warehouse_id"], values["store_id"])
         requested_by_stock[stock_key] = (
             requested_by_stock.get(stock_key, 0) + quantity
         )
         items.append(
             {
                 "product_id": product_id,
+                "variant_id": variant_id,
+                "variant_name": variant_name,
                 "product_code": product["code"] or "",
                 "product_name": product["name"] or "",
                 "specification": product["specification"] or "",
@@ -807,16 +852,8 @@ def _resolve_draft_items(
         )
 
     if not bool(settings["allow_insufficient_draft"]) and not allow_negative_raw_material(conn):
-        for (product_id, warehouse_id, store_id), requested in requested_by_stock.items():
-            available = conn.execute(
-                """
-                SELECT COALESCE(SUM(quantity), 0) AS quantity
-                FROM stock_balances
-                WHERE product_type = 'raw-material'
-                  AND product_id = ? AND variant_id = 0 AND warehouse_id = ? AND store_id = ?
-                """,
-                (product_id, warehouse_id, store_id),
-            ).fetchone()["quantity"]
+        for (product_id, variant_id, warehouse_id, store_id), requested in requested_by_stock.items():
+            available = _available_material_quantity(conn, product_id, variant_id, warehouse_id, store_id)
             if float(available or 0) + _QUANTITY_EPSILON < requested:
                 raise ValueError(
                     f"原材料库存不足，可用库存为 {float(available or 0):g}"
@@ -880,6 +917,10 @@ def _resolve_admin_items(conn, data, values, settings):
         product = _product_row(conn, product_id)
         if not product:
             raise ValueError(f"第 {index + 1} 行原材料不存在或已停用")
+        variant_id, variant_name = _material_variant_details(
+            conn, product, _present_value(payload, ("variantId", "variant_id"), 0),
+            line_label=f"第 {index + 1} 行原材料出库",
+        )
 
         quantity = _positive_number(
             _present_value(payload, ("quantity", "used")),
@@ -889,13 +930,15 @@ def _resolve_admin_items(conn, data, values, settings):
             _present_value(payload, ("remark",), values["remark"]),
             200,
         )
-        stock_key = (product_id, values["warehouse_id"], values["store_id"])
+        stock_key = (product_id, stock_variant_id(conn, variant_id), values["warehouse_id"], values["store_id"])
         requested_by_stock[stock_key] = (
             requested_by_stock.get(stock_key, 0) + quantity
         )
         items.append(
             {
                 "product_id": product_id,
+                "variant_id": variant_id,
+                "variant_name": variant_name,
                 "product_code": product["code"] or "",
                 "product_name": product["name"] or "",
                 "specification": product["specification"] or "",
@@ -906,16 +949,8 @@ def _resolve_admin_items(conn, data, values, settings):
         )
 
     if not bool(settings["allow_insufficient_draft"]) and not allow_negative_raw_material(conn):
-        for (product_id, warehouse_id, store_id), requested in requested_by_stock.items():
-            available = conn.execute(
-                """
-                SELECT COALESCE(SUM(quantity), 0) AS quantity
-                FROM stock_balances
-                WHERE product_type = 'raw-material'
-                  AND product_id = ? AND variant_id = 0 AND warehouse_id = ? AND store_id = ?
-                """,
-                (product_id, warehouse_id, store_id),
-            ).fetchone()["quantity"]
+        for (product_id, variant_id, warehouse_id, store_id), requested in requested_by_stock.items():
+            available = _available_material_quantity(conn, product_id, variant_id, warehouse_id, store_id)
             if float(available or 0) + _QUANTITY_EPSILON < requested:
                 raise ValueError(
                     f"原材料库存不足，可用库存为 {float(available or 0):g}"
@@ -977,8 +1012,8 @@ def _insert_draft(conn, values):
         """
         INSERT INTO material_outbound_items (
             outbound_id, line_no, product_id, product_code, product_name,
-            specification, unit, quantity, remark
-        ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)
+            specification, unit, quantity, remark, variant_id, variant_name
+        ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             outbound_id,
@@ -989,6 +1024,8 @@ def _insert_draft(conn, values):
             values["unit"],
             values["quantity"],
             values["remark"],
+            values.get("variant_id", 0),
+            values.get("variant_name", ""),
         ),
     )
     _save_remark_tag(conn, values["remark"])
@@ -1061,12 +1098,12 @@ def _insert_admin_draft(
             """
             INSERT INTO material_outbound_items (
                 outbound_id, line_no, product_id, product_code,
-                product_name, specification, unit, quantity, remark,
+                product_name, specification, unit, quantity, remark, variant_id, variant_name,
                 finished_product_id, finished_variant_id, finished_variant_name, finished_product_code,
                 finished_product_name, finished_product_specification,
                 finished_product_unit, finished_warehouse_id,
                 finished_warehouse_name, finished_quantity, finished_remark
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 outbound_id,
@@ -1078,6 +1115,8 @@ def _insert_admin_draft(
                 item["unit"],
                 item["quantity"],
                 item["remark"],
+                item.get("variant_id", 0),
+                item.get("variant_name", ""),
                 finished["product_id"],
                 finished["variant_id"],
                 finished["variant_name"],
@@ -1098,6 +1137,9 @@ def _insert_admin_draft(
 
 def _post_inventory(conn, document, item):
     quantity_needed = float(item["quantity"] or 0)
+    merged = attribute_stock_merged(conn)
+    selected_variant_id = int(item["variant_id"] or 0)
+    variant_filter = stock_variant_id(conn, selected_variant_id)
     balances = conn.execute(
         """
         SELECT balance.*,
@@ -1114,7 +1156,7 @@ def _post_inventory(conn, document, item):
          AND movement.batch_no = balance.batch_no
         WHERE balance.product_type = 'raw-material'
           AND balance.product_id = ?
-          AND balance.variant_id = 0
+          AND (? = 1 OR balance.variant_id = ?)
           AND balance.warehouse_id = ?
           AND balance.store_id = ?
           AND balance.quantity > 0
@@ -1123,6 +1165,8 @@ def _post_inventory(conn, document, item):
         """,
         (
             item["product_id"],
+            int(merged),
+            selected_variant_id,
             document["warehouse_id"],
             document["store_id"],
         ),
@@ -1131,9 +1175,12 @@ def _post_inventory(conn, document, item):
         """
         SELECT COALESCE(SUM(quantity), 0) FROM stock_balances
         WHERE product_type = 'raw-material' AND product_id = ?
-          AND variant_id = 0 AND warehouse_id = ? AND store_id = ?
+          AND (? = 1 OR variant_id = ?) AND warehouse_id = ? AND store_id = ?
         """,
-        (item["product_id"], document["warehouse_id"], document["store_id"]),
+        (
+            item["product_id"], int(merged), selected_variant_id,
+            document["warehouse_id"], document["store_id"],
+        ),
     ).fetchone()[0])
     negative_allowed = allow_negative_raw_material(conn)
     if (
@@ -1170,7 +1217,7 @@ def _post_inventory(conn, document, item):
                 quantity, unit_price, tax_rate, total_amount, created_at
             ) VALUES (
                 'out', 'raw-material', 'material_outbound', ?, ?, ?, 'raw-material',
-                ?, 0, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?
+                ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?
             )
             """,
             (
@@ -1178,6 +1225,7 @@ def _post_inventory(conn, document, item):
                 document["document_no"],
                 item["id"],
                 item["product_id"],
+                balance["variant_id"] or 0,
                 document["warehouse_id"],
                 document["store_id"],
                 balance["bin_code"] or "",
@@ -1195,15 +1243,15 @@ def _post_inventory(conn, document, item):
         conn.execute(
             """
             INSERT INTO stock_balances (
-                product_type, product_id, warehouse_id, store_id,
+                product_type, product_id, variant_id, warehouse_id, store_id,
                 bin_code, batch_no, quantity, updated_at
-            ) VALUES ('raw-material', ?, ?, ?, '', '', ?, ?)
+            ) VALUES ('raw-material', ?, ?, ?, ?, '', '', ?, ?)
             ON CONFLICT(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
             DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity,
                           updated_at = excluded.updated_at
             """,
             (
-                item["product_id"], document["warehouse_id"], document["store_id"],
+                item["product_id"], variant_filter, document["warehouse_id"], document["store_id"],
                 -shortfall, now,
             ),
         )
@@ -1216,12 +1264,12 @@ def _post_inventory(conn, document, item):
                 quantity, unit_price, tax_rate, total_amount, created_at
             ) VALUES (
                 'out', 'raw-material', 'material_outbound', ?, ?, ?, 'raw-material',
-                ?, 0, ?, ?, '', '', ?, NULL, NULL, NULL, ?
+                ?, ?, ?, ?, '', '', ?, NULL, NULL, NULL, ?
             )
             """,
             (
                 document["id"], document["document_no"], item["id"],
-                item["product_id"], document["warehouse_id"], document["store_id"],
+                item["product_id"], variant_filter, document["warehouse_id"], document["store_id"],
                 shortfall, now,
             ),
         )
@@ -1302,6 +1350,7 @@ def _reverse_inventory(conn, document):
 
 def _post_finished_inventory(conn, inbound, item, quantity, store_id, warehouse_id):
     now = _now()
+    variant_id = stock_variant_id(conn, item["variant_id"])
     conn.execute(
         """
         INSERT INTO stock_balances (
@@ -1312,7 +1361,7 @@ def _post_finished_inventory(conn, inbound, item, quantity, store_id, warehouse_
         DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity,
                       updated_at = excluded.updated_at
         """,
-        (item["product_id"], item["variant_id"] or 0, warehouse_id, store_id, quantity, now),
+        (item["product_id"], variant_id, warehouse_id, store_id, quantity, now),
     )
     conn.execute(
         """
@@ -1331,7 +1380,7 @@ def _post_finished_inventory(conn, inbound, item, quantity, store_id, warehouse_
             inbound["document_no"],
             item["id"],
             item["product_id"],
-            item["variant_id"] or 0,
+            variant_id,
             warehouse_id,
             store_id,
             quantity,
@@ -1414,12 +1463,14 @@ def _create_finished_inbound(conn, document, values_list):
                 values["warehouse_id"],
                 values["product_code"],
                 values["product_name"],
-                values["variant_name"] or values["product_specification"],
+                values["product_specification"],
                 values["product_unit"],
                 values["quantity"],
                 values["remark"],
             ),
         )
+        conn.execute('UPDATE stock_inbound_items SET variant_name = ? WHERE id = ?',
+                     (values['variant_name'], item_cursor.lastrowid))
         item = conn.execute(
             "SELECT * FROM stock_inbound_items WHERE id = ?",
             (item_cursor.lastrowid,),
@@ -2010,14 +2061,14 @@ def update_material_outbound(outbound_id):
                         """
                         INSERT INTO material_outbound_items (
                             outbound_id, line_no, product_id, product_code,
-                            product_name, specification, unit, quantity, remark,
+                            product_name, specification, unit, quantity, remark, variant_id, variant_name,
                             finished_product_id, finished_variant_id, finished_variant_name,
                             finished_product_code,
                             finished_product_name, finished_product_specification,
                             finished_product_unit, finished_warehouse_id,
                             finished_warehouse_name, finished_quantity,
                             finished_remark
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             outbound_id,
@@ -2029,6 +2080,8 @@ def update_material_outbound(outbound_id):
                             item["unit"],
                             item["quantity"],
                             item["remark"],
+                            item.get("variant_id", 0),
+                            item.get("variant_name", ""),
                             finished_items[line_no - 1]["product_id"],
                             finished_items[line_no - 1]["variant_id"],
                             finished_items[line_no - 1]["variant_name"],

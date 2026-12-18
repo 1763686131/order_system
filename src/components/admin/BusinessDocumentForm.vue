@@ -153,7 +153,7 @@
               <col :style="{ width: isPurchaseApplication ? '160px' : isPurchaseOrder ? '128px' : '170px' }" />
               <col v-if="isPurchaseApplication" style="width: 120px" />
               <col v-if="isPurchaseOrder" :style="{ width: isPurchaseApplication ? '90px' : '68px' }" />
-              <col :style="{ width: isPurchaseApplication ? '150px' : isPurchaseOrder ? '88px' : '105px' }" /><col :style="{ width: isPurchaseApplication ? '70px' : isPurchaseOrder ? '44px' : '55px' }" />
+              <col :style="{ width: isPurchaseApplication ? '150px' : isPurchaseOrder ? '88px' : '105px' }" /><col style="width: 140px" /><col :style="{ width: isPurchaseApplication ? '70px' : isPurchaseOrder ? '44px' : '55px' }" />
               <template v-if="!isPurchaseOrder"><col style="width: 130px" /><col style="width: 95px" /><col v-if="showInboundExpectedQty" style="width: 90px" /></template>
               <col :style="{ width: isPurchaseApplication ? '80px' : isPurchaseOrder ? '72px' : '88px' }" /><col v-if="isPurchaseOrder && !isPurchaseApplication" style="width: 94px" /><col v-if="isPurchaseOrder && !isPurchaseApplication" style="width: 100px" /><col v-if="showLineAmounts" :style="{ width: isPurchaseOrder ? '98px' : '100px' }" />
               <template v-if="showTaxColumns && isPurchaseOrder"><col style="width: 98px" /><col style="width: 60px" /><col style="width: 106px" /></template>
@@ -164,7 +164,7 @@
               <col v-if="isPurchaseOrder || hidePurchaseAmounts" /><col v-else style="width: 110px" />
             </colgroup>
             <thead><tr>
-              <th>序号</th><th>操作</th><th v-if="isPurchaseOrder">所属仓库</th><th v-if="isPurchaseOrder">分类</th><th>{{ isPurchaseOrder ? '商品信息' : isMaterial ? '物料信息' : '商品信息' }}<b v-if="isPurchaseOrder"> *</b></th><th v-if="isPurchaseApplication">当前库存</th><th v-if="isPurchaseOrder">编码</th><th>规格型号</th><th>单位</th>
+              <th>序号</th><th>操作</th><th v-if="isPurchaseOrder">所属仓库</th><th v-if="isPurchaseOrder">分类</th><th>{{ isPurchaseOrder ? '商品信息' : isMaterial ? '物料信息' : '商品信息' }}<b v-if="isPurchaseOrder"> *</b></th><th v-if="isPurchaseApplication">当前库存</th><th v-if="isPurchaseOrder">编码</th><th>规格型号</th><th>属性</th><th>单位</th>
               <template v-if="!isPurchaseOrder"><th>所属仓库</th><th>{{ isSale ? '可用库存' : '当前库存' }}</th><th v-if="showInboundExpectedQty">{{ isPurchase ? (ui.readOnly ? '应收数量' : '剩余待收') : '件数' }}</th></template>
               <th :class="{ right: isPurchaseOrder && !isPurchaseApplication }">{{ isWarehouseInboundAudit ? '仓库实收数量' : isPurchaseOrder ? '申请数量' : isPurchase ? '实收数量' : '数量' }}<b v-if="isPurchaseOrder"> *</b></th>
               <th v-if="isPurchaseOrder && !isPurchaseApplication" class="right">实际采购数量<b v-if="ui.auditMode"> *</b></th>
@@ -224,21 +224,22 @@
                 </td>
                 <td v-if="isPurchaseApplication" class="purchase-stock-cell">{{ applicationStockLabel(item) }}</td>
                 <td v-if="isPurchaseOrder" class="muted" :title="item.productCode">{{ item.productCode }}</td>
+                <td><input v-model="item[ui.config.specField]" type="text" aria-label="规格型号" readonly /></td>
                 <td>
                   <select
-                    v-if="supportsVariantSelection && variantsForItem(item).length"
+                    v-if="item.productId && supportsVariantSelection && variantsForItem(item).length"
                     :value="item.variantId || ''"
-                    :disabled="fieldsDisabled || ui.lockRequestedItems || (isPurchase && Boolean(ui.purchaseOrderId))"
+                    :disabled="fieldsDisabled || ui.lockRequestedItems"
                     :ref="element => setFieldRef(`item-spec-${index}`, element)"
                     class="purchase-cell-select"
-                    :aria-label="`第${index + 1}行商品规格`"
+                    :aria-label="`第${index + 1}行商品属性`"
                     @change="selectItemVariant(item, index, $event); dismissHint(`item-spec-${index}`)"
                   >
-                    <option value="">请选择规格</option>
-                    <option v-if="item.variantId && !variantsForItem(item).some(variant => String(variant.id) === String(item.variantId))" :value="item.variantId">{{ item.variantName || item[ui.config.specField] }}（历史规格）</option>
+                    <option value="">{{ variantRequired(item) ? '请选择属性' : '无' }}</option>
+                    <option v-if="item.variantId && !variantsForItem(item).some(variant => String(variant.id) === String(item.variantId))" :value="item.variantId">{{ item.variantName || item[ui.config.specField] }}（历史属性）</option>
                     <option v-for="variant in variantsForItem(item)" :key="variant.id" :value="String(variant.id)">{{ variant.name }}</option>
                   </select>
-                  <input v-else v-model="item[ui.config.specField]" type="text" readonly />
+                  <input v-else :value="item.productId ? (item.variantName || '无') : ''" aria-label="商品属性" type="text" readonly />
                 </td>
                 <td><input v-model="item.unit" type="text" readonly /></td>
                 <template v-if="!isPurchaseOrder">
@@ -278,7 +279,7 @@
                 <td><input v-if="!isPurchaseOrder || item.productId" v-model="item.remark" :readonly="isWarehouseInboundAudit" aria-label="行备注" type="text" :maxlength="isPurchaseOrder ? 500 : undefined" /><span v-else class="blank-cell"></span></td>
               </DocumentItemRow>
               <tr class="total-row">
-                <td :colspan="isPurchaseOrder ? (isPurchaseApplication ? 9 : 8) : 7" :class="{ center: !isPurchaseApplication }">合计</td>
+                <td :colspan="isPurchaseOrder ? (isPurchaseApplication ? 10 : 9) : 8" :class="{ center: !isPurchaseApplication }">合计</td>
                 <td v-if="!isPurchaseOrder && showInboundExpectedQty" class="right"><input v-if="isSale" v-model.number="ui.totalPackages" aria-label="总件数" type="number" min="0" @input="ui.onTotalPackagesManualInput" /><span v-else>{{ money(ui.totalPackages) }}</span></td>
                 <td :class="{ right: !isPurchaseApplication }">{{ isPurchaseOrder && !hasPurchaseOrderItems ? '' : money(ui.totalQuantity) }}</td>
                 <td v-if="isPurchaseOrder && !isPurchaseApplication" class="right">{{ hasPurchaseOrderItems ? money(ui.totalActualQuantity) : '' }}</td>
@@ -452,9 +453,9 @@
         </div>
       </div>
       <div v-if="(isSalesDocument || isPurchaseOrder) && ui.activeProductRow && !ui.readOnly" :ref="ui.setProductDropdownRef" class="document-dropdown product-dropdown" :style="ui.productDropdownStyle" @pointerdown.stop @mousedown.prevent>
-        <div class="product-option dropdown-heading"><span>编号</span><span>名称</span><span>规格</span><span>单位</span><span>{{ isSale ? '可用' : '库存' }}</span><span>备注</span></div>
+        <div class="product-option dropdown-heading"><span>编号</span><span>名称</span><span>规格型号</span><span>属性</span><span>单位</span><span>{{ isSale ? '可用' : '库存' }}</span><span>备注</span></div>
         <div class="product-dropdown-results">
-          <button v-for="product in productDropdownOptions" :key="`${product.productType || ''}:${product.id}`" type="button" class="product-option" @click="ui.selectProduct(ui.focusedRow, product)"><span>{{ product.code || '-' }}</span><span>{{ product.name }}</span><span>{{ product.specification || '-' }}</span><span>{{ ui.getUnitName(product.unitId) || product.unit || '-' }}</span><span>{{ money(ui.getProductStock(product, ui.activeProductRow)) }}</span><span :title="product.notes || product.remark">{{ product.notes || product.remark || '-' }}</span></button>
+          <button v-for="product in productDropdownOptions" :key="`${product.productType || ''}:${product.id}`" type="button" class="product-option" @click="selectProductWithAttributes(ui.focusedRow, product)"><span>{{ product.code || '-' }}</span><span>{{ product.name }}</span><span>{{ product.specification || '-' }}</span><span :title="productAttributesLabel(product)">{{ productAttributesLabel(product) }}</span><span>{{ ui.getUnitName(product.unitId) || product.unit || '-' }}</span><span>{{ money(ui.getProductStock(product, ui.activeProductRow)) }}</span><span :title="product.notes || product.remark">{{ product.notes || product.remark || '-' }}</span></button>
           <div v-if="!productDropdownOptions.length" class="dropdown-empty">暂无匹配商品</div>
         </div>
         <button type="button" class="dropdown-create-option" @click="openProductManagement(ui.activeProductRow)">+新增商品</button>
@@ -511,6 +512,7 @@ import { DOCUMENT_ACTIONS, DOCUMENT_TYPES, money } from '@/composables/documents
 import { useBusinessDocument } from '@/composables/documents/useBusinessDocument'
 import { useSalesOrderHistory } from '@/composables/documents/useSalesOrderHistory'
 import { recordPartySelection } from '@/utils/documentPartyUsage'
+import { productVariants, productVariantRequired, productAttributesLabel } from '@/utils/productAttributes'
 
 const props = defineProps({
   documentType: { type: String, required: true, validator: value => Boolean(DOCUMENT_TYPES[value]) },
@@ -586,8 +588,27 @@ const variantsForItem = item => {
   if (ui.variantsForItem) return ui.variantsForItem(item)
   const candidates = typeof ui.productsForItem === 'function' ? ui.productsForItem(item) : ui.products
   const product = candidates.find(candidate => String(candidate.id) === String(item.productId))
-  if (!product?.enableAttributes || !Array.isArray(product.attributeCombinations)) return []
-  return product.attributeCombinations.filter(variant => variant && variant.enabled !== false)
+  return productVariants(product, isSale.value ? history.variantUsage : {})
+}
+const variantRequired = item => {
+  if (!isSale.value) return Boolean(item.variantRequired)
+  const product = ui.selectedProduct?.(item) || ui.products?.find(candidate => String(candidate.id) === String(item.productId))
+  return productVariantRequired(product)
+}
+const productSelections = new WeakMap()
+const selectProductWithAttributes = async (index, product) => {
+  const row = ui.form.items[index]
+  if (!row || fieldsDisabled.value) return
+  const selection = {}
+  productSelections.set(row, selection)
+  const rowContext = [row.productId, row.goodsName, row.warehouseId, row.categoryId]
+  const customerId = ui.form.customerId
+  const storeId = ui.form.storeId
+  if (isSale.value) await history.load()
+  if (productSelections.get(row) !== selection || ui.form.items[index] !== row || fieldsDisabled.value
+    || ui.form.customerId !== customerId || ui.form.storeId !== storeId
+    || [row.productId, row.goodsName, row.warehouseId, row.categoryId].some((value, key) => value !== rowContext[key])) return
+  ui.selectProduct(index, product, isSale.value ? history.variantUsage : {})
 }
 const selectItemVariant = (item, index, event) => {
   const variantId = event.target.value
@@ -939,7 +960,7 @@ fieldset:disabled .save-button, fieldset:disabled .btn-icon, fieldset:disabled .
 .product-dropdown { display: flex; flex-direction: column; overflow: hidden; }
 .product-dropdown-results { min-height: 0; overflow-y: auto; }
 .product-dropdown > .dropdown-heading, .product-dropdown > .dropdown-create-option { flex: none; }
-.product-option { display: grid; grid-template-columns: 70px 1.6fr 1fr 50px 60px 1fr; align-items: center; width: 100%; min-height: 38px; padding: 7px 10px; border: 0; border-bottom: 1px solid #eef1f3; background: #fff; text-align: left; gap: 8px; cursor: pointer; font: inherit; }
+.product-option { display: grid; grid-template-columns: 65px 1.5fr 1fr 1.2fr 45px 55px 1fr; align-items: center; width: 100%; min-height: 38px; padding: 7px 10px; border: 0; border-bottom: 1px solid #eef1f3; background: #fff; text-align: left; gap: 8px; cursor: pointer; font: inherit; }
 .product-option > span, .customer-option > span, .customer-option > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .product-option:hover, .customer-option:hover { background: #eaf7f2; }
 .dropdown-heading { background: #f6f9fa; color: #6c7a85; font-weight: 600; cursor: default; }
@@ -1085,7 +1106,7 @@ fieldset:disabled .save-button, fieldset:disabled .btn-icon, fieldset:disabled .
   .toolbar-actions { width: 100%; justify-content: flex-end; }
   .finance-row > span { flex-basis: 100%; }
   .save-button { width: 100%; }
-  .product-option { grid-template-columns: 50px 1.5fr 1fr 40px 45px; gap: 5px; padding: 6px; }
+  .product-option { grid-template-columns: 45px 1.5fr 1fr 1fr 35px 40px; gap: 5px; padding: 6px; }
   .product-option > span:last-child { display: none; }
 }
 </style>

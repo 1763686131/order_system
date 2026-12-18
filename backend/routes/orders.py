@@ -31,7 +31,7 @@ from utils.receipt_images import remove_receipt_image, replace_receipt_image
 from utils.sales_stock import (
     LEGACY_REVIEW_MESSAGE, SalesStockError, check_location_scope, grouped_items, match_quantities,
     order_quantity, order_reservations, positive_id, reserve_order, reverse_shipment, ship_order,
-    shipment_movements, shipped_quantities, stock_revision, stock_state,
+    shipment_movements, shipped_quantities, stock_revision, stock_state, validate_variant,
 )
 from utils.store_visibility import ORDER_STORE_ID_SQL, active_stores_only, store_is_visible, store_visibility_sql
 from datetime import datetime
@@ -147,19 +147,20 @@ def get_next_order_number():
         return jsonify({"number": next_document_number(conn, "ZG", day), "date": day})
 
 
-def _order_product_ids(order_goods):
-    """Return distinct product IDs from saved sales order lines."""
+def _saved_goods(order_goods):
     try:
         items = json.loads(order_goods or '[]')
     except (TypeError, ValueError):
-        return set()
+        return []
     if not isinstance(items, list):
-        return set()
+        return []
+    return [item for item in items if isinstance(item, dict)]
 
+
+def _order_product_ids(order_goods):
+    """Return distinct product IDs from saved sales order lines."""
     product_ids = set()
-    for item in items:
-        if not isinstance(item, dict):
-            continue
+    for item in _saved_goods(order_goods):
         try:
             product_id = int(str(item.get('product_id') or item.get('productId') or ''))
         except ValueError:
@@ -167,6 +168,20 @@ def _order_product_ids(order_goods):
         if 0 < product_id < 2**63:
             product_ids.add(product_id)
     return product_ids
+
+
+def _order_variant_ids(order_goods):
+    """Count an attribute once per document, just like product usage."""
+    pairs = set()
+    for item in _saved_goods(order_goods):
+        try:
+            product_id = int(str(item.get('product_id') or item.get('productId') or ''))
+            variant_id = int(str(item.get('variant_id') or item.get('variantId') or ''))
+        except (TypeError, ValueError):
+            continue
+        if 0 < product_id < 2**63 and 0 < variant_id < 2**63:
+            pairs.add((product_id, variant_id))
+    return pairs
 
 
 @orders_bp.route('/customer-history', methods=['GET'])
@@ -184,6 +199,7 @@ def get_customer_order_history():
     services = {}
     packaging = {}
     product_usage = Counter()
+    variant_usage = Counter()
 
     def clean(value):
         return str(value or '').strip()
@@ -219,6 +235,7 @@ def get_customer_order_history():
         ''', {'customer_id': customer_id, 'store_id': store_id, 'legacy_name': legacy_name})
         for row in rows:
             product_usage.update(_order_product_ids(row['order_goods']))
+            variant_usage.update(_order_variant_ids(row['order_goods']))
             name = clean(row['contact_person']) or clean(row['receiver_name'])
             if name:
                 phone = clean(row['contact_phone']) or clean(row['receiver_phone'])
@@ -239,11 +256,15 @@ def get_customer_order_history():
             if value := clean(row['goods_packaging']):
                 packaging.setdefault(value, None)
 
+    variants_by_product = {}
+    for (product_id, variant_id), count in variant_usage.items():
+        variants_by_product.setdefault(str(product_id), {})[str(variant_id)] = count
     return jsonify({
         'contacts': list(contacts.values()),
         'logisticsServices': list(services),
         'packagingOptions': list(packaging),
         'productUsage': dict(product_usage),
+        'variantUsage': variants_by_product,
     })
 
 
@@ -474,6 +495,7 @@ def _sales_goods(req_data):
         goods.append({
             'product_id': positive_id(item.get('productId'), '商品'),
             'variant_id': variant_id,
+            'variant_name': str(item.get('variantName', item.get('variant_name')) or '').strip(),
             'conversion_rate': conversion_rate,
             'goods_name': item.get('goodsName', ''),
             'spec': item.get('spec', ''),
@@ -489,6 +511,53 @@ def _sales_goods(req_data):
             'remark': item.get('remark', ''),
         })
     return goods
+
+
+def _sales_variant_names(conn, goods, previous_goods=None):
+    """Save the selected attribute separately from the specification."""
+    previous_quantities = Counter()
+    previous_names = {}
+    for item in previous_goods or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            location = (
+                positive_id(item.get('product_id', item.get('productId')), '商品'),
+                int(item.get('variant_id', item.get('variantId')) or 0),
+                positive_id(item.get('warehouse_id', item.get('warehouseId')), '商品仓库'),
+            )
+            previous_quantities[location] += Decimal(str(order_quantity(item.get('quantity'))))
+        except (TypeError, ValueError):
+            continue
+        name = str(item.get('variant_name', item.get('variantName')) or '').strip()
+        if name:
+            previous_names[location[:2]] = name
+    quantities = Counter()
+    for item in goods:
+        location = item['product_id'], item['variant_id'], item['warehouse_id']
+        quantities[location] += Decimal(str(item['quantity']))
+    for item in goods:
+        location = item['product_id'], item['variant_id'], item['warehouse_id']
+        validate_variant(conn, item['product_id'], item['variant_id'],
+                         allow_disabled=quantities[location] <= previous_quantities[location])
+        item['variant_name'] = ''
+        if not item['variant_id']:
+            continue
+        if location[:2] in previous_names:
+            item['variant_name'] = previous_names[location[:2]]
+            continue
+        row = conn.execute('SELECT attribute_combinations FROM products WHERE id = ?',
+                           (item['product_id'],)).fetchone()
+        try:
+            variants = json.loads(row['attribute_combinations'] or '[]') if row else []
+        except (TypeError, ValueError):
+            variants = []
+        if not isinstance(variants, list):
+            continue
+        variant = next((value for value in variants if isinstance(value, dict)
+                        and str(value.get('id')) == str(item['variant_id'])), None)
+        if variant:
+            item['variant_name'] = str(variant.get('name') or '').strip()
 
 
 def _header_warehouse(conn, req_data, store_id, user):
@@ -650,7 +719,8 @@ def create_new_format_order(req_data):
             existing_order = _replay_create(conn, create_request)
             if existing_order:
                 return _created_order_response(existing_order)
-        quantities = grouped_items(order_goods, store_id)
+        _sales_variant_names(conn, order_goods)
+        quantities = grouped_items(order_goods, store_id, conn=conn)
         user = get_current_user()
         check_location_scope(user, quantities)
         customer_name, customer_receivable, settlement_account = _order_contact_and_account(
@@ -1265,15 +1335,16 @@ def _order_for_write(conn, order_id, *, check_warehouses=True):
     return order
 
 
-def _check_legacy_quantities(order, quantities):
+def _check_legacy_quantities(order, quantities, *, conn=None):
     try:
         previous = grouped_items([
             {'product_id': positive_id(item.get('product_id', item.get('productId')), '商品'),
+             'variant_id': int(item.get('variant_id', item.get('variantId')) or 0),
              'warehouse_id': positive_id(item.get('warehouse_id', item.get('warehouseId')), '商品仓库'),
              'quantity': order_quantity(item.get('quantity'))}
             for item in order['order_goods']
-        ], order_store_id(order))
-    except (AttributeError, TypeError, SalesStockError):
+        ], order_store_id(order), conn=conn)
+    except (AttributeError, TypeError, ValueError):
         previous = {}
     if not match_quantities(previous, quantities):
         message = ('该历史销售单已发货且缺少出库流水，请先核对实际出库记录'
@@ -1293,17 +1364,19 @@ def update_full_order(order_id, req_data):
         store_id = positive_id(req_data.get('storeId'), '门店')
         user = get_current_user()
         order_goods = _sales_goods(req_data)
-        quantities = grouped_items(order_goods, store_id)
+        _sales_variant_names(conn, order_goods,
+                             old_order['order_goods'] if store_id == order_store_id(old_order) else None)
+        quantities = grouped_items(order_goods, store_id, conn=conn)
         check_location_scope(user, quantities)
         state = stock_state(conn, order_id)
         if state is not None and state['shipped']:
-            shipped = shipped_quantities(shipment_movements(conn, order_id, state['shipment_cycle']))
+            shipped = shipped_quantities(shipment_movements(conn, order_id, state['shipment_cycle']), conn=conn)
             if not match_quantities(shipped, quantities):
                 raise SalesStockError('该单已发货，请撤销发货后再修改商品、数量或仓库')
         elif state is None and old_order['status'] == 'shipped':
-            _check_legacy_quantities(old_order, quantities)
+            _check_legacy_quantities(old_order, quantities, conn=conn)
         elif state is None and _has_order_goods(old_order) and req_data.get('confirmLegacyStock') is not True:
-            _check_legacy_quantities(old_order, quantities)
+            _check_legacy_quantities(old_order, quantities, conn=conn)
         else:
             reserve_order(conn, order_id, quantities, user)
 

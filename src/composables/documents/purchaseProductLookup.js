@@ -1,20 +1,22 @@
 // Raw materials and finished products use independent ID sequences.
+import { attributeStockMerged, productVariants, productVariantRequired } from '../../utils/productAttributes.js'
+
 const productKey = (type, id) => `${type}:${id}`
 
 export function purchaseVariants(product) {
-  if (!product?.enableAttributes || !Array.isArray(product.attributeCombinations)) return []
-  return product.attributeCombinations.filter(variant => variant && variant.enabled !== false)
+  return productVariants(product)
 }
 
 // Variant IDs are local to the product. A new selection must not inherit the old ID.
 export function selectPurchaseVariant(item, product, variantId) {
   const variants = purchaseVariants(product)
-  const variant = variantId === undefined && variants.length === 1
+  const variant = variantId === undefined && variants.length
     ? variants[0]
     : variants.find(candidate => String(candidate.id) === String(variantId))
   item.variantId = variant ? String(variant.id) : ''
-  item.variantRequired = variants.length > 0
-  item.specification = variant?.name || product?.specification || ''
+  item.variantName = variant?.name || ''
+  item.variantRequired = productVariantRequired(product)
+  item.specification = product?.specification || ''
 }
 
 export function indexPurchaseProducts(products) {
@@ -60,7 +62,7 @@ export function indexPurchaseStock(balances, storeId) {
     add(`${variantKey}:${balance.warehouseId}`, quantity)
   }
   return (product, item = {}) => {
-    const variantId = item.productId && (String(product?.id) !== String(item.productId)
+    const variantId = attributeStockMerged(product) || item.productId && (String(product?.id) !== String(item.productId)
       || (item.productType || 'raw-material') !== product?.productType) ? 0 : Number(item.variantId)
     if (!balances.length) {
       const source = variantId

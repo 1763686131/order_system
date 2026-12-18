@@ -270,7 +270,7 @@ import { usePrintAvailability } from '@/composables/usePrintAvailability'
 import { usePrintImageShare } from '@/composables/usePrintImageShare'
 import { printImageFileName } from '@/utils/printImageShare'
 import { printBusinessTypes } from '@/utils/printTemplateDefaults'
-import { normalizePrintTemplateHtml } from '@/utils/printTemplatePreview'
+import { normalizePrintItemAttributes, normalizePrintTemplateHtml } from '@/utils/printTemplatePreview'
 import PrintClientSettingsDialog from '@/components/print/PrintClientSettingsDialog.vue'
 import PrintImageShareDialog from '@/components/print/PrintImageShareDialog.vue'
 
@@ -757,7 +757,8 @@ const clonePreviewDesign = (
   const runtimeVariables = variables && typeof variables === 'object'
     ? JSON.parse(JSON.stringify(variables))
     : {}
-  const items = Array.isArray(runtimeVariables.items) ? runtimeVariables.items : []
+  const items = normalizePrintItemAttributes(runtimeVariables.items)
+  if (Array.isArray(runtimeVariables.items)) runtimeVariables.items = items
 
   if (!Array.isArray(cloned.pages)) {
     cloned.testData = {
@@ -775,6 +776,9 @@ const clonePreviewDesign = (
     'productId',
     'goodsName',
     'spec',
+    'variantId',
+    'variantName',
+    'attribute',
     'unit',
     'warehouseName',
     'packages',
@@ -860,6 +864,7 @@ const clonePreviewDesign = (
           '商品名称': 'goodsName',
           '商品信息': 'goodsName',
           '规格型号': 'spec',
+          '属性': 'variantName',
           '单位': 'unit',
           '数量': 'quantity',
           '件数': 'packages',
