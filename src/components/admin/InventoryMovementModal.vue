@@ -82,7 +82,7 @@
           >
             <table
               class="movement-table"
-              :class="{ 'has-warehouse': showWarehouse }"
+              :class="{ 'has-warehouse': showWarehouse, 'has-attribute': isFinishedProduct }"
               v-table-layout="{ storageKey: 'inventory-movement-detail-v2', resizeMode: 'fit', minWidth: 64 }"
             >
               <colgroup>
@@ -93,6 +93,7 @@
                 <col class="movement-col-balance" />
                 <col v-if="showWarehouse" class="movement-col-warehouse" />
                 <col />
+                <col v-if="isFinishedProduct" class="movement-col-attribute" />
                 <col class="movement-col-produced" />
               </colgroup>
               <thead>
@@ -121,6 +122,7 @@
                   <th scope="col" class="movement-number" data-column-key="balanceAfter" data-min-width="110" title="按单据日期、同日单据创建顺序累计">变动后结存</th>
                   <th v-if="showWarehouse" scope="col" data-column-key="warehouse" data-column-hideable="false" data-min-width="86">仓库</th>
                   <th scope="col" data-column-key="purpose" data-min-width="94">用途</th>
+                  <th v-if="isFinishedProduct" scope="col" data-column-key="attribute" data-min-width="80">属性</th>
                   <th scope="col" class="movement-number" data-column-key="producedQuantity" data-min-width="104">成品数量</th>
                 </tr>
               </thead>
@@ -150,7 +152,6 @@
                           <Copy v-else :size="13" aria-hidden="true" />
                         </button>
                       </div>
-                      <small v-if="movement.variantName" class="movement-variant">{{ movement.variantName }}</small>
                     </td>
                     <td class="movement-date" :title="movement.documentDate || undefined">{{ movement.date || '—' }}</td>
                     <td><span :class="['movement-type', movement.tone]">{{ movement.typeLabel }}</span></td>
@@ -165,6 +166,7 @@
                     </td>
                     <td v-if="showWarehouse" class="movement-warehouse">{{ movement.warehouseName || '—' }}</td>
                     <td class="movement-purpose" :class="{ 'movement-muted': !movement.purpose }">{{ movement.purpose || '—' }}</td>
+                    <td v-if="isFinishedProduct" class="movement-attribute" :title="movement.variantName || undefined">{{ movement.variantName || '—' }}</td>
                     <td class="movement-number">
                       <template v-if="movement.produced !== null">
                         <span>{{ formatNumber(movement.produced) }}</span><small>公斤</small>
@@ -173,7 +175,7 @@
                     </td>
                   </tr>
                   <tr v-if="expandedKey === movement.key" class="movement-detail-row">
-                    <td :colspan="showWarehouse ? 8 : 7">
+                    <td :colspan="(showWarehouse ? 8 : 7) + (isFinishedProduct ? 1 : 0)">
                       <div class="movement-line-detail">
                         <div class="movement-balance-change">
                           <span>结存变动</span>
@@ -184,7 +186,7 @@
                           <strong>{{ formatNumber(movement.balanceAfter) }}<small v-if="movement.balanceAfter !== null && materialUnit">{{ materialUnit }}</small></strong>
                         </div>
                         <div><span>所属仓库</span> {{ movement.warehouseName || '—' }}</div>
-                        <div v-if="movement.variantName"><span>商品规格</span> {{ movement.variantName }}</div>
+                        <div v-if="movement.variantName"><span>属性</span> {{ movement.variantName }}</div>
                         <div><span>单据日期</span> {{ movement.documentDate || '—' }}</div>
                         <div><span>记账时间</span> {{ movement.createdAt || '—' }}</div>
                         <div><span>用途</span> {{ movement.purpose || '—' }}</div>
@@ -202,6 +204,7 @@
                   <td class="movement-number movement-muted">—</td>
                   <td v-if="showWarehouse"></td>
                   <td></td>
+                  <td v-if="isFinishedProduct"></td>
                   <td class="movement-number"><strong>{{ formatNumber(filteredTotals.produced) }}</strong><small>公斤</small></td>
                 </tr>
               </tfoot>
@@ -242,6 +245,7 @@ import { copyToClipboard } from '@/utils/tools'
 
 const props = defineProps({
   item: { type: Object, default: null },
+  isFinishedProduct: { type: Boolean, default: false },
   records: { type: Array, default: () => [] },
   query: { type: Object, default: () => ({ page: 1, pageSize: 20, movementType: 'all', keyword: '', sortDirection: 'desc' }) },
   pagination: { type: Object, default: () => ({ total: 0, totalPages: 1 }) },
@@ -402,10 +406,10 @@ async function copyDocument(movement) {
 function exportCsv() {
   if (!filteredRecords.value.length) return
   const unit = materialUnit.value ? `（${materialUnit.value}）` : ''
-  const header = ['单据编号', '日期', '类型', '商品规格', `变动数量${unit}`, `变动后结存${unit}`, '仓库', '用途', '成品数量（公斤）']
+  const header = ['单据编号', '日期', '类型', `变动数量${unit}`, `变动后结存${unit}`, '仓库', '用途', props.isFinishedProduct ? '属性' : '商品规格', '成品数量（公斤）']
   const rows = filteredRecords.value.map(row => [
-    row.documentNo, row.date, row.typeLabel, row.variantName || '', row.delta, row.balanceAfter,
-    row.warehouseName, row.purpose, row.produced
+    row.documentNo, row.date, row.typeLabel, row.delta, row.balanceAfter,
+    row.warehouseName, row.purpose, row.variantName || '', row.produced
   ])
   const csv = [header, ...rows].map(row => row.map(value => {
     const safeValue = typeof value === 'string' && /^[\s]*[=+@-]/.test(value) ? `'${value}` : value
@@ -681,6 +685,8 @@ function exportCsv() {
 }
 
 .movement-table.has-warehouse { min-width: 870px; }
+.movement-table.has-attribute { min-width: 850px; }
+.movement-table.has-warehouse.has-attribute { min-width: 940px; }
 .movement-col-document { width: 21%; }
 .movement-col-date { width: 11.5%; }
 .movement-col-type { width: 8%; }
@@ -694,6 +700,21 @@ function exportCsv() {
 .has-warehouse .movement-col-quantity,
 .has-warehouse .movement-col-balance,
 .has-warehouse .movement-col-produced { width: 13%; }
+.movement-col-attribute { width: 12%; }
+.has-attribute .movement-col-document { width: 18%; }
+.has-attribute .movement-col-date { width: 10%; }
+.has-attribute .movement-col-type { width: 7%; }
+.has-attribute .movement-col-quantity,
+.has-attribute .movement-col-balance { width: 13%; }
+.has-attribute .movement-col-attribute { width: 12%; }
+.has-attribute .movement-col-produced { width: 10%; }
+.has-warehouse.has-attribute .movement-col-document { width: 16%; }
+.has-warehouse.has-attribute .movement-col-date { width: 9%; }
+.has-warehouse.has-attribute .movement-col-type { width: 6%; }
+.has-warehouse.has-attribute .movement-col-quantity,
+.has-warehouse.has-attribute .movement-col-balance,
+.has-warehouse.has-attribute .movement-col-produced { width: 12%; }
+.has-warehouse.has-attribute .movement-col-attribute { width: 11%; }
 
 .movement-table th,
 .movement-table td { padding: 0 14px; vertical-align: middle; }
@@ -749,7 +770,6 @@ function exportCsv() {
 }
 
 .movement-document-number:hover { text-decoration: underline; text-underline-offset: 3px; }
-.movement-variant { display: block; margin-top: 2px; color: var(--secondary); font-size: 11px; line-height: 15px; }
 .movement-copy { width: 24px; height: 24px; opacity: 0; }
 .movement-row:hover .movement-copy, .movement-row:focus-within .movement-copy { opacity: 1; }
 .movement-date { color: var(--secondary); font: 12px var(--number-font); white-space: nowrap; }
@@ -766,6 +786,7 @@ td.movement-number { font: 500 12px var(--number-font); }
 .movement-warehouse { color: var(--secondary); }
 .movement-warehouse,
 .movement-purpose { padding-block: 8px !important; overflow-wrap: anywhere; }
+.movement-attribute { overflow: hidden; color: var(--secondary); text-overflow: ellipsis; white-space: nowrap; }
 
 .movement-detail-row td { padding: 0 14px 12px; background: #f8fafb; border-bottom: 1px solid var(--border); }
 .movement-line-detail {

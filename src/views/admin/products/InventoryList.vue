@@ -301,6 +301,7 @@
     />
     <InventoryMovementModal
       :item="movementDetailItem"
+      :is-finished-product="!isRawMaterial"
       :records="movementRecords"
       :query="movementQuery"
       :pagination="movementPagination"

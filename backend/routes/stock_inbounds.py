@@ -2065,6 +2065,64 @@ def list_stock_movements():
                         for combo in combinations
                         if isinstance(combo, dict) and _stored_variant_id(combo.get('id'))
                     }
+        shipment_attribute_names = {}
+        shipment_attribute_names_by_warehouse = {}
+        shipment_order_ids = {
+            row['source_document_id'] for row in rows
+            if product_type == 'finished-product'
+            and row['source_type'] in ('sales_shipment', 'sales_shipment_reversal')
+            and row['source_document_id'] is not None
+        }
+        if shipment_order_ids:
+            placeholders = ','.join('?' for _ in shipment_order_ids)
+            order_rows = conn.execute(
+                f'SELECT id, order_goods FROM orders WHERE id IN ({placeholders})',
+                sorted(shipment_order_ids),
+            ).fetchall()
+            for order_row in order_rows:
+                try:
+                    goods = json.loads(order_row['order_goods'] or '[]')
+                except (TypeError, ValueError):
+                    goods = []
+                if not isinstance(goods, list):
+                    continue
+                order_id = order_row['id']
+                for good in goods:
+                    if not isinstance(good, dict):
+                        continue
+                    try:
+                        good_product_id = int(good.get('product_id', good.get('productId')) or 0)
+                        good_warehouse_id = int(good.get('warehouse_id', good.get('warehouseId')) or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    variant_id = _stored_variant_id(good.get('variant_id', good.get('variantId')))
+                    if good_product_id != product_id or not variant_id:
+                        continue
+                    variant_name = str(good.get('variant_name', good.get('variantName')) or '').strip()
+                    if not variant_name:
+                        variant_name = str(variant_names.get(variant_id) or '').strip()
+                    if not variant_name:
+                        continue
+                    shipment_attribute_names.setdefault(order_id, {})[variant_id] = variant_name
+                    if good_warehouse_id:
+                        shipment_attribute_names_by_warehouse.setdefault(
+                            (order_id, good_warehouse_id), {}
+                        )[variant_id] = variant_name
+
+        def movement_variant_name(row):
+            variant_id = _stored_variant_id(row['variant_id'])
+            variant_name = str(variant_names.get(variant_id) or '').strip()
+            if row['source_type'] not in ('sales_shipment', 'sales_shipment_reversal'):
+                return variant_name
+            order_id = row['source_document_id']
+            order_variants = shipment_attribute_names_by_warehouse.get(
+                (order_id, row['warehouse_id']), shipment_attribute_names.get(order_id, {})
+            )
+            if variant_id:
+                return order_variants.get(variant_id, variant_name)
+            merged_names = dict.fromkeys(order_variants.values())
+            return '、'.join(merged_names) or variant_name
+
         records = [
             {
                 'movementType': row['movement_type'],
@@ -2077,7 +2135,7 @@ def list_stock_movements():
                 'productId': row['product_id'],
                 'variantId': row['variant_id'] or 0,
                 'attributeStockMerged': merged,
-                'variantName': variant_names.get(row['variant_id'] or 0, ''),
+                'variantName': movement_variant_name(row),
                 'warehouseId': row['warehouse_id'],
                 'storeId': row['store_id'],
                 'quantity': float(row['quantity'] or 0),
