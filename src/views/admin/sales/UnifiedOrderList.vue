@@ -2960,18 +2960,18 @@ const {
   previewId: goodsPreviewId,
   openPreview,
   closePreview: closeGoodsPreview
-} = useTableHoverPreview({ width: 920, hasTotals: true })
+} = useTableHoverPreview({ width: 600, hasTotals: true })
 
 const goodsPreviewColumns = [
   { key: 'name', label: '商品名称', width: '14%' },
-  { key: 'spec', label: '规格型号', width: '11%' },
+  { key: 'spec', label: '规格型号', width: '10%' },
   { key: 'variant', label: '属性', width: '10%' },
   { key: 'quantity', label: '数量', numeric: true, width: '11%' },
   { key: 'packages', label: '件数', numeric: true, width: '6%' },
-  { key: 'price', label: '单价', numeric: true, width: '10%' },
-  { key: 'amount', label: '未税金额', numeric: true, width: '12%' },
+  { key: 'price', label: '单价', numeric: true, width: '9%' },
+  { key: 'amount', label: '未税金额', numeric: true, width: '13%' },
   { key: 'tax', label: '税率 / 税额', numeric: true, width: '14%' },
-  { key: 'total', label: '含税金额', numeric: true, width: '12%' }
+  { key: 'total', label: '含税金额', numeric: true, width: '13%' }
 ]
 
 const hasGoodsPreviewValue = value => value != null && value !== ''

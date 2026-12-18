@@ -61,18 +61,18 @@ defineProps({
   color: #334155;
   background: #fff;
   border: 1px solid #dbe4ed;
-  border-radius: 8px;
+  border-radius: 6px;
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
   font-size: 12px;
-  line-height: 17px;
+  line-height: 16px;
 }
 
 .goods-hover-heading {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
-  padding: 7px 10px;
+  gap: 8px;
+  padding: 5px 8px;
   line-height: 16px;
 }
 
@@ -80,7 +80,7 @@ defineProps({
   min-width: 0;
   overflow: hidden;
   color: #1e293b;
-  font-size: 13px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -100,10 +100,14 @@ defineProps({
 
 .goods-hover-table :is(th, td) {
   overflow: hidden;
-  padding: 8px 10px;
+  padding: 4px 5px;
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.goods-hover-table :is(th, td) + :is(th, td) {
+  border-left: 1px solid #dbe4ed;
 }
 
 .goods-hover-table .numeric {
@@ -112,7 +116,7 @@ defineProps({
 }
 
 .goods-hover-table thead th {
-  padding-block: 6px;
+  padding-block: 4px;
   color: #475569;
   background: #f1f5f9;
   border-bottom: 1px solid #dbe4ed;
@@ -135,7 +139,7 @@ defineProps({
 }
 
 .goods-hover-table tfoot td {
-  padding-block: 6px;
+  padding-block: 4px;
   color: #1e293b;
   background: #f1f5f9;
   border-top: 1px solid #dbe4ed;
@@ -144,11 +148,10 @@ defineProps({
 
 .goods-hover-note {
   margin: 0;
-  padding: 4px 10px;
+  padding: 3px 8px;
   color: #64748b;
   border-top: 1px solid #edf1f5;
   font-size: 11px;
   line-height: 16px;
 }
-
 </style>

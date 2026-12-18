@@ -2,10 +2,10 @@ import { onBeforeUnmount, shallowRef, useId } from 'vue'
 
 // Allow room for the header, column headings, and the remaining-rows notice.
 // These heights match GoodsHoverTable's compact rows.
-const ROW_HEIGHT = 34
+const ROW_HEIGHT = 25
 const MAX_ROWS = 6
-const CHROME_HEIGHT = 86
-const TOTAL_ROW_HEIGHT = 30
+const CHROME_HEIGHT = 76
+const TOTAL_ROW_HEIGHT = 25
 
 export function useTableHoverPreview({ width, hasTotals = false }) {
   const preview = shallowRef(null)

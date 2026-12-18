@@ -740,7 +740,7 @@ const getAttributeRows = item => {
   })
 }
 const { preview: attributePreview, previewId: attributePreviewId, openPreview, closePreview: closeAttributePreview } =
-  useTableHoverPreview({ width: 560 })
+  useTableHoverPreview({ width: 400 })
 const attributePreviewColumns = [
   { key: 'name', label: '商品属性', width: '34%' },
   { key: 'retailPrice', label: '零售价格', width: '22%', numeric: true },
