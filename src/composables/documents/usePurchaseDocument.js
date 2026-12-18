@@ -166,6 +166,10 @@ export function usePurchaseDocument(props) {
     }
     item.productType = product.productType
     selectPurchaseVariant(item, product)
+    if (attributeStockMerged(product)) {
+      item.variantId = ''
+      item.variantName = ''
+    }
     item.productCode = product.code || ''
     item.goodsName = product.name || ''
     item.unit = units.value.find(unit => String(unit.id) === String(product.unitId))?.name || product.unit || ''
@@ -277,7 +281,14 @@ export function usePurchaseDocument(props) {
       }))
     }
     form.value.items.filter(item => item.productId).forEach(item => {
-      if (!item.variantId) selectPurchaseVariant(item, selectedProduct(item))
+      if (!item.variantId) {
+        const product = selectedProduct(item)
+        selectPurchaseVariant(item, product)
+        if (attributeStockMerged(product)) {
+          item.variantId = ''
+          item.variantName = ''
+        }
+      }
       item.warehouseId = item.warehouseId || form.value.warehouseId
       onItemWarehouseChange(item)
       calculateRow(item)

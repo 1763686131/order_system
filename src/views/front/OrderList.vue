@@ -23,7 +23,7 @@
               <div class="product-main-row">
                 <div class="product-info-box">
                   <span v-if="item.goodsName" class="goods-name">{{ item.goodsName }}</span>
-                  <span v-if="item.spec" class="goods-spec">{{ item.spec }}</span>
+                  <span v-if="item.displaySpec" class="goods-spec">{{ item.displaySpec }}</span>
                 </div>
                 <div class="product-quantity-box">
                   <span v-if="item.quantity !== ''" class="goods-quantity">{{ item.quantity }}</span>
@@ -239,6 +239,12 @@ const getGoodsRowLineCount = (item) => {
   return hasBookmarkRow ? 2 : 1
 }
 
+const getGoodsDisplaySpec = item => {
+  const variant = String(item?.variant_name || item?.variantName || item?.attribute || '').trim()
+  if (variant && variant !== '无' && variant !== '-') return variant
+  return String(item?.spec || item?.model || '').trim()
+}
+
 const processedOrders = computed(() => {
   const result = []
   const isMobile = window.innerWidth <= 768
@@ -254,6 +260,7 @@ const processedOrders = computed(() => {
     const goodsRows = order.order_goods.map(item => ({
       goodsName: item.goods_name || '',
       spec: item.spec || '',
+      displaySpec: getGoodsDisplaySpec(item),
       quantity: item.quantity ?? '',
       unit: item.unit || '',
       packages: item.packages ?? 0,
@@ -270,8 +277,8 @@ const processedOrders = computed(() => {
       }
 
       // 规格型号 - 数字和字母加粗红色
-      if (item.spec) {
-        const specWithStyle = item.spec.replace(/([a-zA-Z0-9.]+)/g, '<span class="text-red-bold">$1</span>')
+      if (item.displaySpec) {
+        const specWithStyle = item.displaySpec.replace(/([a-zA-Z0-9.]+)/g, '<span class="text-red-bold">$1</span>')
         parts.push(`<span class="goods-spec">${specWithStyle}</span>`)
       }
 

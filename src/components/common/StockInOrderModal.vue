@@ -119,6 +119,7 @@
                     <th class="index-col">行号</th>
                     <th class="material-col">物料编码 / 名称</th>
                     <th>规格型号</th>
+                    <th v-if="showAttributeColumn">属性</th>
                     <th class="unit-col">单位</th>
                     <th class="number-col">应收数量</th>
                     <th class="number-col required-head">实收数量</th>
@@ -144,6 +145,27 @@
                       <small v-if="row.code">{{ row.code }}</small>
                     </td>
                     <td><input v-model="row.specification" type="text" readonly class="readonly" /></td>
+                    <td v-if="showAttributeColumn">
+                      <select
+                        v-if="variantsForRow(row).length"
+                        v-model="row.variantId"
+                        class="table-input"
+                        :class="{ invalid: rowErrors[index]?.includes('属性') }"
+                        :disabled="saving"
+                        :required="variantRequired(row)"
+                        aria-label="商品属性"
+                        @change="selectVariant(row, index)"
+                      >
+                        <option value="">{{ variantRequired(row) ? '请选择属性' : '无' }}</option>
+                        <option
+                          v-for="variant in variantsForRow(row)"
+                          :key="variant.id"
+                          :value="String(variant.id)"
+                        >{{ variant.name }}{{ variant.enabled === false ? '（已停用）' : '' }}</option>
+                      </select>
+                      <span v-else-if="row.productId" class="table-cell-value">无</span>
+                      <small v-if="rowErrors[index]?.includes('属性')" class="field-error">{{ rowErrors[index] }}</small>
+                    </td>
                     <td><input v-model="row.unit" type="text" readonly class="readonly unit-input" /></td>
                     <td><input :value="formatQuantity(row.expectedQty)" type="text" readonly class="readonly number-input" /></td>
                     <td>
@@ -176,12 +198,12 @@
                     <td class="action-col"><button type="button" class="row-delete" title="删除" @click="removeRow(index)">删除</button></td>
                   </tr>
                   <tr v-if="form.items.length === 0">
-                    <td colspan="13" class="empty-detail">暂无物料，点击“添加物料行”开始录入</td>
+                    <td :colspan="showAttributeColumn ? 14 : 13" class="empty-detail">暂无物料，点击“添加物料行”开始录入</td>
                   </tr>
                 </tbody>
                 <tfoot>
                   <tr>
-                    <td colspan="5" class="summary-label">合计</td>
+                    <td :colspan="showAttributeColumn ? 6 : 5" class="summary-label">合计</td>
                     <td class="number-cell">—</td>
                     <td class="number-cell">{{ formatQuantity(summary.totalQuantity) }}</td>
                     <td colspan="3"></td>
@@ -311,6 +333,8 @@ const blankRow = () => ({
   code: '',
   name: '',
   specification: '',
+  variantId: '',
+  variantName: '',
   unit: '',
   expectedQty: null,
   receivedQty: null,
@@ -357,6 +381,7 @@ const typeLabel = computed(() => isRawMaterial.value ? '原材料采购入库' :
 const isEdit = computed(() => activeMode.value === 'edit' || Boolean(activeInitialData.value?.id))
 const visibleState = computed(() => props.visible !== undefined ? props.visible : (props.modelValue || internalVisible.value))
 const productSource = computed(() => isRawMaterial.value ? rawProducts.value : products.value)
+const showAttributeColumn = computed(() => productSource.value.some(item => item.attributeStockMerged === false))
 const activeStores = computed(() => filterActiveStores(stores.value))
 const selectedStore = computed(() => stores.value.find(item => String(item.id) === String(form.storeId)))
 const selectedStoreName = computed(() => selectedStore.value?.name || '')
@@ -449,6 +474,8 @@ const normalizeRow = (value = {}) => ({
   code: value.code || value.productCode || value.product_code || '',
   name: value.name || value.productName || value.product_name || '',
   specification: value.specification || value.spec || '',
+  variantId: value.variantId ?? value.variant_id ?? '',
+  variantName: value.variantName || value.variant_name || '',
   unit: value.unit || value.unitName || '',
   expectedQty: value.expectedQty ?? value.expected_qty ?? value.receivableQty ?? null,
   receivedQty: value.receivedQty ?? value.received_qty ?? value.quantity ?? null,
@@ -546,14 +573,45 @@ const handleWarehouseChange = () => { if (errors.warehouseId) errors.warehouseId
 
 const handleProductChange = (row, resetValues = true) => {
   const product = availableProducts.value.find(item => String(item.id) === String(row.productId))
-  if (!product) return
+  if (!product) {
+    row.variantId = ''
+    row.variantName = ''
+    return
+  }
   row.code = product.code || ''
   row.name = product.name || ''
   row.specification = product.specification || product.spec || ''
   row.unit = product.unitName || units.value.find(unit => String(unit.id) === String(product.unitId))?.name || product.unit || ''
   row.currentStock = product.stock || 0
+  const variants = (Array.isArray(product.attributeCombinations) ? product.attributeCombinations : [])
+    .filter(variant => variant && variant.enabled !== false)
+  if (product.attributeStockMerged !== false) {
+    row.variantId = ''
+    row.variantName = ''
+  } else if (resetValues || !variants.some(variant => String(variant.id) === String(row.variantId))) {
+    const selected = resetValues ? variants[0] : null
+    row.variantId = selected ? String(selected.id) : ''
+    row.variantName = selected?.name || ''
+  } else {
+    row.variantName = variants.find(variant => String(variant.id) === String(row.variantId))?.name || row.variantName
+  }
   if (resetValues && (row.unitPrice === null || row.unitPrice === '')) row.unitPrice = product.costPrice ?? product.price ?? null
   if (resetValues && !row.expectedQty && product.expectedQty) row.expectedQty = product.expectedQty
+}
+
+const variantsForRow = row => {
+  const product = productSource.value.find(item => String(item.id) === String(row?.productId))
+  if (!product?.enableAttributes || product.attributeStockMerged !== false) return []
+  const variants = Array.isArray(product.attributeCombinations) ? product.attributeCombinations : []
+  return variants.filter(variant => variant && (
+    variant.enabled !== false || String(variant.id) === String(row.variantId)
+  ))
+}
+const variantRequired = row => productSource.value.find(item => String(item.id) === String(row?.productId))
+  ?.attributeStockMerged === false && variantsForRow(row).some(variant => variant.enabled !== false)
+const selectVariant = (row, index) => {
+  row.variantName = variantsForRow(row).find(variant => String(variant.id) === String(row.variantId))?.name || ''
+  if (rowErrors.value[index]?.includes('属性')) rowErrors.value[index] = ''
 }
 
 const addRow = () => form.items.push(blankRow())
@@ -592,6 +650,7 @@ const validate = (submit = false) => {
     rowErrors.value = form.items.map(row => {
       if (!row.productId) return '请选择物料'
       if (toNumber(row.receivedQty) <= 0) return '实收数量必须大于 0'
+      if (variantRequired(row) && !row.variantId) return '请选择商品属性'
       if (!String(row.batchNo || '').trim()) return '批次号不能为空'
       return ''
     })
@@ -619,6 +678,8 @@ const payload = status => ({
     code: row.code,
     name: row.name,
     specification: row.specification,
+    variantId: showAttributeColumn.value ? (row.variantId || null) : null,
+    variantName: showAttributeColumn.value ? row.variantName : '',
     unit: row.unit,
     expectedQty: row.expectedQty === '' ? null : row.expectedQty,
     receivedQty: row.receivedQty === '' ? null : row.receivedQty,

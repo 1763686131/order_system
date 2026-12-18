@@ -133,16 +133,17 @@
               <colgroup>
                 <col style="width: 4%" />
                 <col style="width: 3%" />
-                <col style="width: 12%" />
+                <col :style="{ width: showAttributeColumn ? '12%' : '15%' }" />
                 <col style="width: 4.5%" />
                 <col style="width: 6.5%" />
-                <col style="width: 5%" />
+                <col v-if="showAttributeColumn" style="width: 5%" />
                 <col style="width: 8%" />
                 <col style="width: 7%" />
                 <col style="width: 7%" />
                 <col style="width: 2.5%" />
-                <col style="width: 10.5%" />
-                <col style="width: 8%" />
+                <col :style="{ width: showAttributeColumn ? '10.5%' : '15.5%' }" />
+                <col style="width: 5%" />
+                <col v-if="showAttributeColumn" style="width: 3%" />
                 <col style="width: 8%" />
                 <col style="width: 7%" />
                 <col style="width: 7%" />
@@ -154,7 +155,7 @@
                   <th>原材料</th>
                   <th>编码</th>
                   <th>规格 / 单位</th>
-                  <th>属性</th>
+                  <th v-if="showAttributeColumn">属性</th>
                   <th>出库仓库</th>
                   <th>仓库原材料数量</th>
                   <th>出库数量</th>
@@ -174,6 +175,7 @@
                   </th>
                   <th>成品商品</th>
                   <th>规格型号</th>
+                  <th v-if="showAttributeColumn">属性</th>
                   <th>入库仓库</th>
                   <th>入库数量</th>
                   <th>备注信息</th>
@@ -245,7 +247,7 @@
                       <small class="cell-subtext">{{ row.unit || '-' }}</small>
                     </template>
                   </td>
-                  <td>
+                  <td v-if="showAttributeColumn">
                     <select
                       v-if="rawVariantsFor(row.productId, row.variantId).length"
                       v-model="row.variantId"
@@ -373,6 +375,8 @@
                     <div v-if="hasMaterial(row) && row.finishedProductId" class="combined-spec finished-spec">
                       {{ row.finishedSpecification || '-' }}
                     </div>
+                  </td>
+                  <td v-if="showAttributeColumn">
                     <template v-if="hasMaterial(row) && finishedVariantsFor(row.finishedProductId, row.finishedVariantId).length">
                       <select
                         v-model="row.finishedVariantId"
@@ -395,6 +399,7 @@
                         {{ rowErrors[index].finishedVariantId }}
                       </small>
                     </template>
+                    <span v-else-if="hasMaterial(row) && row.finishedProductId" class="table-cell-value">无</span>
                   </td>
                   <td>
                     <template v-if="hasMaterial(row)">
@@ -451,7 +456,8 @@
                   </td>
                 </tr>
                 <tr class="total-row">
-                  <td colspan="6" class="center">合计</td>
+                  <td :colspan="showAttributeColumn ? 6 : 5" class="center">合计</td>
+                  <td></td>
                   <td class="right">
                     <span v-if="hasActiveProducts">-</span>
                   </td>
@@ -461,6 +467,7 @@
                   <td class="module-divider-cell"></td>
                   <td></td>
                   <td></td>
+                  <td v-if="showAttributeColumn"></td>
                   <td></td>
                   <td class="right">
                     <span v-if="hasActiveProducts">{{ formatNumber(totalFinishedQuantity) }}</span>
@@ -579,6 +586,10 @@ const errors = reactive({
 const rowErrors = ref([])
 
 const currentUserName = computed(() => userStore.name || userStore.username || '当前操作员')
+const showAttributeColumn = computed(() => (
+  [...rawProducts.value, ...finishedProducts.value]
+    .some(product => product?.attributeStockMerged === false)
+))
 const isCreateMode = computed(() => props.mode === 'create')
 const sourceLabel = computed(() => {
   if (isCreateMode.value) return '新增订单来源'
@@ -812,7 +823,11 @@ const finishedVariantsFor = (productId, selectedVariantId = '') => {
 
 const needsFinishedVariant = row => {
   const product = finishedProducts.value.find(item => String(item.id) === String(row.finishedProductId))
-  return Boolean(product?.enableAttributes && (product.attributeCombinations || []).some(variant => variant.enabled !== false))
+  return Boolean(
+    product?.attributeStockMerged === false
+    && product.enableAttributes
+    && (product.attributeCombinations || []).some(variant => variant.enabled !== false)
+  )
 }
 
 const rawVariantsFor = (productId, selectedVariantId = '') => {
@@ -958,10 +973,15 @@ const selectRawProduct = (product, index) => {
   row.productCode = product.code || ''
   row.specification = product.specification || ''
   row.unit = productUnit(product)
-  const variants = rawVariantsFor(product.id)
-  const selected = variants.find(variant => variant.enabled !== false) || variants[0]
-  row.variantId = selected ? String(selected.id) : ''
-  row.variantName = selected?.name || ''
+  if (product.attributeStockMerged === false) {
+    const variants = rawVariantsFor(product.id)
+    const selected = variants.find(variant => variant.enabled !== false) || variants[0]
+    row.variantId = selected ? String(selected.id) : ''
+    row.variantName = selected?.name || ''
+  } else {
+    row.variantId = ''
+    row.variantName = ''
+  }
   refreshRowStock(row)
   if (index === 0) rawProductQuery.value = row.productQuery
   activePicker.value = ''

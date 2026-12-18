@@ -146,14 +146,14 @@
             </tbody>
           </table>
           <table v-else v-table-layout="tableResizeOptions" class="products-table" :class="{ 'inbound-entry-table': hidePurchaseAmounts, 'purchase-order-tax-table': isPurchaseOrder && showTaxColumns }">
-            <colgroup v-memo="[isPurchaseOrder, isPurchaseApplication, isPurchase, isSale, showInboundExpectedQty, hidePurchaseAmounts, showLineAmounts, showTaxColumns]">
+            <colgroup v-memo="[isPurchaseOrder, isPurchaseApplication, isPurchase, isSale, showInboundExpectedQty, showAttributeColumn, hidePurchaseAmounts, showLineAmounts, showTaxColumns]">
               <col style="width: 40px" /><col :style="{ width: isPurchaseOrder || hidePurchaseAmounts ? '72px' : '54px' }" />
               <col v-if="isPurchaseOrder" :style="{ width: isPurchaseApplication ? '145px' : '106px' }" />
               <col v-if="isPurchaseOrder" :style="{ width: isPurchaseApplication ? '108px' : '72px' }" />
               <col :style="{ width: isPurchaseApplication ? '160px' : isPurchaseOrder ? '128px' : '170px' }" />
               <col v-if="isPurchaseApplication" style="width: 120px" />
               <col v-if="isPurchaseOrder" :style="{ width: isPurchaseApplication ? '90px' : '68px' }" />
-              <col :style="{ width: isPurchaseApplication ? '150px' : isPurchaseOrder ? '88px' : '105px' }" /><col style="width: 140px" /><col :style="{ width: isPurchaseApplication ? '70px' : isPurchaseOrder ? '44px' : '55px' }" />
+              <col :style="{ width: isPurchaseApplication ? '150px' : isPurchaseOrder ? '88px' : '105px' }" /><col v-if="showAttributeColumn" style="width: 140px" /><col :style="{ width: isPurchaseApplication ? '70px' : isPurchaseOrder ? '44px' : '55px' }" />
               <template v-if="!isPurchaseOrder"><col style="width: 130px" /><col style="width: 95px" /><col v-if="showInboundExpectedQty" style="width: 90px" /></template>
               <col :style="{ width: isPurchaseApplication ? '80px' : isPurchaseOrder ? '72px' : '88px' }" /><col v-if="isPurchaseOrder && !isPurchaseApplication" style="width: 94px" /><col v-if="isPurchaseOrder && !isPurchaseApplication" style="width: 100px" /><col v-if="showLineAmounts" :style="{ width: isPurchaseOrder ? '98px' : '100px' }" />
               <template v-if="showTaxColumns && isPurchaseOrder"><col style="width: 98px" /><col style="width: 60px" /><col style="width: 106px" /></template>
@@ -164,7 +164,7 @@
               <col v-if="isPurchaseOrder || hidePurchaseAmounts" /><col v-else style="width: 110px" />
             </colgroup>
             <thead><tr>
-              <th>序号</th><th>操作</th><th v-if="isPurchaseOrder">所属仓库</th><th v-if="isPurchaseOrder">分类</th><th>{{ isPurchaseOrder ? '商品信息' : isMaterial ? '物料信息' : '商品信息' }}<b v-if="isPurchaseOrder"> *</b></th><th v-if="isPurchaseApplication">当前库存</th><th v-if="isPurchaseOrder">编码</th><th>规格型号</th><th>属性</th><th>单位</th>
+              <th>序号</th><th>操作</th><th v-if="isPurchaseOrder">所属仓库</th><th v-if="isPurchaseOrder">分类</th><th>{{ isPurchaseOrder ? '商品信息' : isMaterial ? '物料信息' : '商品信息' }}<b v-if="isPurchaseOrder"> *</b></th><th v-if="isPurchaseApplication">当前库存</th><th v-if="isPurchaseOrder">编码</th><th>规格型号</th><th v-if="showAttributeColumn">属性</th><th>单位</th>
               <template v-if="!isPurchaseOrder"><th>所属仓库</th><th>{{ isSale ? '可用库存' : '当前库存' }}</th><th v-if="showInboundExpectedQty">{{ isPurchase ? (ui.readOnly ? '应收数量' : '剩余待收') : '件数' }}</th></template>
               <th :class="{ right: isPurchaseOrder && !isPurchaseApplication }">{{ isWarehouseInboundAudit ? '仓库实收数量' : isPurchaseOrder ? '申请数量' : isPurchase ? '实收数量' : '数量' }}<b v-if="isPurchaseOrder"> *</b></th>
               <th v-if="isPurchaseOrder && !isPurchaseApplication" class="right">实际采购数量<b v-if="ui.auditMode"> *</b></th>
@@ -225,7 +225,7 @@
                 <td v-if="isPurchaseApplication" class="purchase-stock-cell">{{ applicationStockLabel(item) }}</td>
                 <td v-if="isPurchaseOrder" class="muted" :title="item.productCode">{{ item.productCode }}</td>
                 <td><input v-model="item[ui.config.specField]" type="text" aria-label="规格型号" readonly /></td>
-                <td>
+                <td v-if="showAttributeColumn">
                   <select
                     v-if="item.productId && supportsVariantSelection && variantsForItem(item).length"
                     :value="item.variantId || ''"
@@ -279,7 +279,7 @@
                 <td><input v-if="!isPurchaseOrder || item.productId" v-model="item.remark" :readonly="isWarehouseInboundAudit" aria-label="行备注" type="text" :maxlength="isPurchaseOrder ? 500 : undefined" /><span v-else class="blank-cell"></span></td>
               </DocumentItemRow>
               <tr class="total-row">
-                <td :colspan="isPurchaseOrder ? (isPurchaseApplication ? 10 : 9) : 8" :class="{ center: !isPurchaseApplication }">合计</td>
+                <td :colspan="isPurchaseOrder ? (isPurchaseApplication ? (showAttributeColumn ? 10 : 9) : (showAttributeColumn ? 9 : 8)) : isPurchase && !showAttributeColumn ? 7 : 8" :class="{ center: !isPurchaseApplication }">合计</td>
                 <td v-if="!isPurchaseOrder && showInboundExpectedQty" class="right"><input v-if="isSale" v-model.number="ui.totalPackages" aria-label="总件数" type="number" min="0" @input="ui.onTotalPackagesManualInput" /><span v-else>{{ money(ui.totalPackages) }}</span></td>
                 <td :class="{ right: !isPurchaseApplication }">{{ isPurchaseOrder && !hasPurchaseOrderItems ? '' : money(ui.totalQuantity) }}</td>
                 <td v-if="isPurchaseOrder && !isPurchaseApplication" class="right">{{ hasPurchaseOrderItems ? money(ui.totalActualQuantity) : '' }}</td>
@@ -541,6 +541,12 @@ const isTutorialCreate = computed(() => props.action === 'create' && !props.appl
 const isWarehouseInboundAudit = computed(() => isPurchaseOrder.value && ui.warehouseInboundMode)
 const isPurchaseReturn = computed(() => props.documentType === 'purchase-return')
 const showInboundExpectedQty = computed(() => !isPurchase.value || Boolean(ui.purchaseOrderId))
+const attributeStockMerged = computed(() => {
+  const productWithSetting = ui.products.find(product => typeof product.attributeStockMerged === 'boolean')
+  return productWithSetting?.attributeStockMerged !== false
+})
+const isStockInboundEntry = computed(() => isPurchase.value || isWarehouseInboundAudit.value)
+const showAttributeColumn = computed(() => !isStockInboundEntry.value || !attributeStockMerged.value)
 const hidePurchaseAmounts = computed(() => isPurchase.value && !ui.readOnly)
 const showLineAmounts = computed(() => !isPurchaseApplication.value && !hidePurchaseAmounts.value)
 const showTaxColumns = computed(() => showLineAmounts.value && (isPurchaseOrder.value ? ui.form.invoiceRequired : ui.taxEnabled))
