@@ -1,34 +1,42 @@
 <template>
   <div v-if="visible" class="modal-overlay" @click="handleOverlayClick">
-    <div class="modal-container" @click.stop>
+    <div class="modal-container" role="dialog" aria-modal="true" aria-labelledby="product-form-title" @click.stop>
       <!-- 弹窗头部 -->
       <div class="modal-header">
-        <h3 class="modal-title">{{ isEdit ? `编辑${entityLabel}` : `新增${entityLabel}` }}</h3>
-        <button class="btn-close" @click="handleClose">×</button>
+        <div class="modal-heading">
+          <h3 id="product-form-title" class="modal-title">{{ isEdit ? `编辑${entityLabel}` : `新增${entityLabel}` }}</h3>
+          <span v-if="formData.code" class="product-code">{{ formData.code }}</span>
+        </div>
+        <button type="button" class="btn-close" :aria-label="`关闭${entityLabel}弹窗`" @click="handleClose"><X :size="18" /></button>
       </div>
 
       <!-- Tab 选项卡 -->
-      <div class="modal-tabs">
-        <div
+      <div class="modal-tabs" role="tablist" :aria-label="`${entityLabel}信息`">
+        <button
           v-for="(tab, index) in tabs"
           :key="index"
+          :id="`product-tab-${index}`"
+          type="button"
+          role="tab"
+          :aria-selected="currentTab === index"
+          :aria-controls="`product-panel-${index}`"
           :class="['tab-item', { active: currentTab === index }]"
           @click="currentTab = index"
         >
           {{ tab }}
-        </div>
+        </button>
       </div>
 
       <!-- 弹窗内容 -->
       <div class="modal-body">
         <!-- Tab 0: 基本信息 -->
-        <div v-show="currentTab === 0" class="tab-content">
-          <!-- 第一行：门店 + 状态 -->
-          <div class="form-row">
-            <div class="form-group half" :data-tutorial-target="!isEdit ? 'product-stores' : undefined">
-              <label class="required">门店:</label>
-              <div class="checkbox-group">
-                <label v-for="store in stores" :key="store.id" class="checkbox-item">
+        <div v-show="currentTab === 0" id="product-panel-0" class="tab-content" role="tabpanel" aria-labelledby="product-tab-0">
+          <section class="form-card basic-info-card" aria-label="基本信息">
+          <div class="store-status-row">
+            <div class="store-field" :data-tutorial-target="!isEdit ? 'product-stores' : undefined">
+              <span id="product-stores-label" class="field-label required">门店</span>
+              <div class="checkbox-group" role="group" aria-labelledby="product-stores-label">
+                <label v-for="store in stores" :key="store.id" :class="['checkbox-item', { selected: formData.storeIds.includes(store.id) }]">
                   <input
                     type="checkbox"
                     :value="store.id"
@@ -38,17 +46,43 @@
                 </label>
               </div>
             </div>
-            <div class="form-group half">
-              <label>状态:</label>
-              <ToggleSwitch v-model="formData.enabled" />
+            <div :class="['status-field', { enabled: formData.enabled }]">
+              <span class="field-label">状态</span>
+              <button
+                type="button"
+                class="product-status-switch"
+                role="switch"
+                :aria-checked="formData.enabled"
+                :aria-label="`${entityLabel}状态`"
+                @click="formData.enabled = !formData.enabled"
+              ><span></span></button>
+              <span class="status-badge">{{ formData.enabled ? '启用中' : '已停用' }}</span>
             </div>
           </div>
 
-          <!-- 第二行：仓库 + 分类 -->
+          <div class="basic-fields">
+          <div class="form-row" :data-tutorial-target="!isEdit ? 'product-name' : undefined">
+            <div class="form-group half">
+              <label for="product-name" class="required">{{ entityLabel }}名称</label>
+              <input
+                id="product-name"
+                v-model="formData.name"
+                type="text"
+                :placeholder="`请输入${entityLabel}名称`"
+                class="form-input"
+              />
+            </div>
+            <div class="form-group half">
+              <label for="product-code">编号</label>
+              <input id="product-code" v-model="formData.code" type="text" placeholder="请输入编号" class="form-input" />
+            </div>
+          </div>
+
           <div class="form-row" :data-tutorial-target="!isEdit ? 'product-warehouse' : undefined">
             <div class="form-group half">
-              <label class="required">仓库:</label>
+              <label for="product-warehouse" class="required">仓库</label>
               <select
+                id="product-warehouse"
                 v-model="formData.warehouse"
                 class="form-select"
                 :disabled="!formData.storeIds || formData.storeIds.length === 0"
@@ -63,8 +97,9 @@
               </select>
             </div>
             <div class="form-group half">
-              <label class="required">分类:</label>
+              <label for="product-category" class="required">分类</label>
               <select
+                id="product-category"
                 v-model="formData.category"
                 class="form-select"
                 :disabled="!formData.warehouse"
@@ -80,33 +115,11 @@
             </div>
           </div>
 
-          <!-- 第三行：商品名称 + 编号 -->
-          <div class="form-row" :data-tutorial-target="!isEdit ? 'product-name' : undefined">
-            <div class="form-group half">
-              <label class="required">{{ entityLabel }}名称:</label>
-              <input
-                v-model="formData.name"
-                type="text"
-                :placeholder="`请输入${entityLabel}名称`"
-                class="form-input"
-              />
-            </div>
-            <div class="form-group half">
-              <label>编号:</label>
-              <input
-                v-model="formData.code"
-                type="text"
-                placeholder="请输入编号"
-                class="form-input"
-              />
-            </div>
-          </div>
-
-          <!-- 第四行：规格型号 + 备注 -->
           <div class="form-row">
             <div class="form-group half">
-              <label>规格型号:</label>
+              <label for="product-specification">规格型号</label>
               <input
+                id="product-specification"
                 v-model="formData.specification"
                 type="text"
                 placeholder="请输入规格型号"
@@ -114,8 +127,9 @@
               />
             </div>
             <div class="form-group half">
-              <label>备注:</label>
+              <label for="product-notes">备注</label>
               <input
+                id="product-notes"
                 v-model="formData.notes"
                 type="text"
                 placeholder="请输入备注"
@@ -123,109 +137,81 @@
               />
             </div>
           </div>
+          </div>
+          </section>
 
-          <!-- 第五行：单位 -->
-          <div class="form-row">
-            <div class="form-group full" :data-tutorial-target="!isEdit ? 'product-unit' : undefined">
-              <label class="required">单位:</label>
-              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                <label
+          <section class="form-card units-card" aria-label="单位设置">
+            <div class="base-unit-section" :data-tutorial-target="!isEdit ? 'product-unit' : undefined">
+              <div class="card-section-heading">
+                <h4 id="product-unit-label" class="card-section-title required">基本单位</h4>
+                <span v-if="formData.unitId" class="base-unit-badge">当前基准：{{ getUnitName(formData.unitId) }}</span>
+              </div>
+              <div class="unit-options" role="group" aria-labelledby="product-unit-label">
+                <button
                   v-for="unit in units"
                   :key="unit.id"
+                  type="button"
+                  :aria-pressed="formData.unitId === unit.id"
                   :class="['unit-tag', { active: formData.unitId === unit.id }]"
                   @click="formData.unitId = unit.id"
                 >
                   {{ unit.name }}
-                </label>
-                <button type="button" class="btn-add-unit" @click="handleAddUnit">+ 新增</button>
+                </button>
+                <button type="button" class="btn-add-unit" @click="handleAddUnit"><Plus :size="14" /> 新增</button>
               </div>
             </div>
-          </div>
 
-          <!-- 第六行：添加多单位 -->
-          <div class="form-row">
-            <div class="form-group full">
-              <label>添加多单位:</label>
-              <div style="display: flex; flex-direction: column; gap: 16px;">
-                <!-- 已添加的多单位列表 -->
-                <div
-                  v-for="(conversion, index) in formData.unitConversions"
-                  :key="index"
-                  style="display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid #e5e7eb; border-radius: 8px; background: #f9fafb;"
-                >
-                  <!-- 第一行：单位换算 -->
-                  <div style="display: flex; align-items: center; gap: 10px;">
-                    <select v-model="conversion.fromUnitId" class="form-select" style="width: 150px;">
-                      <option value="">请选择单位</option>
-                      <option v-for="unit in units" :key="unit.id" :value="unit.id">{{ unit.name }}</option>
-                    </select>
-                    <span>=</span>
-                    <input
-                      v-model="conversion.value"
-                      type="number"
-                      step="0.01"
-                      placeholder="数量"
-                      class="form-input"
-                      style="width: 120px;"
-                    />
-                    <span>{{ getUnitName(formData.unitId) }}</span>
-                    <button type="button" class="btn-delete-conversion" @click="removeUnitConversion(index)" title="删除">×</button>
-                  </div>
-
-                  <!-- 分裂区域 -->
-                  <div v-if="conversion.fromUnitId" style="margin-left: 20px; display: flex; flex-direction: column; gap: 8px;">
-                    <div style="font-size: 13px; color: #6b7280; font-weight: 500;">
-                      分裂（1{{ getUnitName(conversion.fromUnitId) }} 可分裂成）:
-                    </div>
-
-                    <!-- 分裂项列表 -->
-                    <div
-                      v-for="(split, idx) in conversion.splits"
-                      :key="idx"
-                      style="display: flex; align-items: center; gap: 10px;"
-                    >
-                      <input
-                        v-model="split.quantity"
-                        type="number"
-                        step="1"
-                        placeholder="数量"
-                        class="form-input"
-                        style="width: 100px;"
-                      />
-                      <select v-model="split.unitId" class="form-select" style="width: 120px;">
-                        <option value="">请选择单位</option>
-                        <option v-for="unit in units" :key="unit.id" :value="unit.id">{{ unit.name }}</option>
-                      </select>
-                      <button type="button" class="btn-delete-split" @click="removeSplit(index, idx)">×</button>
-                    </div>
-
-                    <!-- 添加分裂项按钮 -->
-                    <button type="button" class="btn-add-split" @click="addSplit(index)">+ 添加分裂项</button>
-                  </div>
-                </div>
-
-                <!-- 添加多单位按钮 -->
+            <div class="conversion-section">
+              <div class="card-section-heading">
+                <h4 class="card-section-title">多单位换算</h4>
                 <button
                   type="button"
                   class="btn-add-conversion"
                   @click="addUnitConversion"
                   :disabled="!formData.unitId"
+                ><Plus :size="14" /> 继续添加单位</button>
+              </div>
+              <div class="conversion-list">
+                <div
+                  v-for="(conversion, index) in formData.unitConversions"
+                  :key="index"
+                  class="conversion-card"
                 >
-                  + 继续添加单位
-                </button>
+                  <div class="conversion-row">
+                    <span class="conversion-one">1</span>
+                    <select v-model="conversion.fromUnitId" class="form-select conversion-unit" :aria-label="`第${index + 1}组换算单位`">
+                      <option value="">请选择单位</option>
+                      <option v-for="unit in units" :key="unit.id" :value="unit.id">{{ unit.name }}</option>
+                    </select>
+                    <span class="conversion-equals">=</span>
+                    <input
+                      v-model="conversion.value"
+                      type="number"
+                      step="0.01"
+                      placeholder="数量"
+                      :aria-label="`第${index + 1}组换算数量`"
+                      class="form-input conversion-value"
+                    />
+                    <span class="conversion-base-unit">{{ getUnitName(formData.unitId) }}</span>
+                    <span v-if="conversion.fromUnitId && conversion.value" class="conversion-summary">1{{ getUnitName(conversion.fromUnitId) }} = {{ conversion.value }}{{ getUnitName(formData.unitId) }}</span>
+                    <button type="button" class="btn-delete-conversion" @click="removeUnitConversion(index)" :aria-label="`删除第${index + 1}组单位换算`" title="删除单位换算"><Trash2 :size="15" /></button>
+                  </div>
+                </div>
+
+                <p v-if="formData.unitConversions.length === 0" class="conversion-empty">{{ formData.unitId ? '添加换算单位，设置不同单位之间的数量关系' : '请先选择基本单位，再添加换算单位' }}</p>
               </div>
             </div>
-          </div>
+          </section>
 
           <!-- 属性展开区域 -->
-          <div class="form-row">
+          <div class="form-row form-card attributes-card">
             <div class="form-group full">
               <div class="attributes-section">
                 <!-- 展开/收起按钮 -->
-                <div class="attributes-toggle" @click="toggleAttributes">
-                  <span style="color: #3b82f6; font-size: 14px;">属性</span>
-                  <span style="color: #3b82f6; font-size: 12px; margin-left: 6px;">{{ attributesExpanded ? '▲' : '▼' }}</span>
-                </div>
+                <button type="button" class="attributes-toggle" :aria-expanded="attributesExpanded" @click="toggleAttributes">
+                  <span>属性设置</span>
+                  <ChevronDown :size="16" :class="{ expanded: attributesExpanded }" />
+                </button>
 
                 <!-- 属性内容区（可展开） -->
                 <div v-if="attributesExpanded" class="attributes-content">
@@ -405,17 +391,17 @@
         </div>
 
         <!-- Tab 1: 属性 -->
-        <div v-show="currentTab === 1" class="tab-content">
+        <div v-show="currentTab === 1" id="product-panel-1" class="tab-content form-card" role="tabpanel" aria-labelledby="product-tab-1">
           <p class="empty-tip">属性设置</p>
         </div>
 
         <!-- Tab 2: 价格&条码 -->
-        <div v-show="currentTab === 2" class="tab-content">
+        <div v-show="currentTab === 2" id="product-panel-2" class="tab-content form-card" role="tabpanel" aria-labelledby="product-tab-2">
           <p class="empty-tip">价格和条码设置</p>
         </div>
 
         <!-- Tab 3: 库存设置 -->
-        <div v-show="currentTab === 3" class="tab-content">
+        <div v-show="currentTab === 3" id="product-panel-3" class="tab-content form-card" role="tabpanel" aria-labelledby="product-tab-3">
           <div class="warehouse-section">
             <div class="section-header">
               <div>
@@ -494,9 +480,12 @@
 
       <!-- 弹窗底部 -->
       <div class="modal-footer">
+        <span :class="['form-completion', { complete: requiredFieldsComplete }]" role="status">{{ requiredFieldsComplete ? '已填写全部必填项' : '请完善必填信息' }}</span>
+        <div class="footer-actions">
         <button class="btn-cancel" @click="handleClose">取消</button>
-        <button class="btn-save" :data-tutorial-target="!isEdit ? 'product-save' : undefined" @click="handleSave">保存</button>
         <button class="btn-save-continue" @click="handleSaveAndContinue">保存并继续新增</button>
+        <button class="btn-save" :data-tutorial-target="!isEdit ? 'product-save' : undefined" @click="handleSave">保存</button>
+        </div>
       </div>
     </div>
   </div>
@@ -514,9 +503,9 @@
 <script setup>
 import { ref, reactive, onMounted, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { X, Plus, Trash2, ChevronDown } from '@lucide/vue'
 import request from '@/api/request'
 import CustomModal from '@/components/CustomModal.vue'
-import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
 import { getMeasurementUnits } from '@/utils/unitHelper'
 
 const props = defineProps({
@@ -574,6 +563,10 @@ const formData = reactive({
 })
 
 const emit = defineEmits(['save', 'refresh'])
+
+const requiredFieldsComplete = computed(() => Boolean(
+  formData.storeIds.length && formData.warehouse && formData.category && formData.name.trim() && formData.unitId
+))
 
 // 根据选择的门店筛选仓库
 const filteredWarehouses = computed(() => {
@@ -805,31 +798,13 @@ const addUnitConversion = () => {
   }
   formData.unitConversions.push({
     fromUnitId: null,
-    value: '',
-    splits: [] // 分裂项: [{ quantity: 10, unitId: 5 }]
+    value: ''
   })
 }
 
 // 删除单位换算
 const removeUnitConversion = (index) => {
   formData.unitConversions.splice(index, 1)
-}
-
-// 添加分裂项
-const addSplit = (conversionIndex) => {
-  const conversion = formData.unitConversions[conversionIndex]
-  if (!conversion.splits) {
-    conversion.splits = []
-  }
-  conversion.splits.push({
-    quantity: '',
-    unitId: null
-  })
-}
-
-// 删除分裂项
-const removeSplit = (conversionIndex, splitIndex) => {
-  formData.unitConversions[conversionIndex].splits.splice(splitIndex, 1)
 }
 
 // 切换属性展开状态
@@ -1380,7 +1355,7 @@ defineExpose({
   left: 0;
   width: 100vw;
   height: 100vh;
-  background: rgba(0, 0, 0, 0.5);
+  background: rgba(25, 37, 56, 0.38);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1388,14 +1363,41 @@ defineExpose({
 }
 
 .modal-container {
-  width: 90%;
-  max-width: 960px;
-  max-height: 90vh;
-  background: white;
-  border-radius: 8px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+  --product-accent: #2aab8f;
+  --product-accent-dark: #147c69;
+  --product-mint: #e5f7f1;
+  --product-border: #e1e8f3;
+  --product-muted: #7183a2;
+  width: min(808px, calc(100vw - 40px));
+  height: min(820px, calc(100dvh - 48px));
+  max-height: calc(100dvh - 48px);
+  background: #f4f6f9;
+  border-radius: 20px;
+  box-shadow: 0 24px 80px rgba(23, 38, 58, 0.24);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  color: #24324a;
+  font-size: 14px;
+  text-align: left;
+}
+
+.modal-container,
+.modal-container :deep(*) {
+  box-sizing: border-box;
+}
+
+.modal-container button,
+.modal-container input,
+.modal-container select {
+  font-family: inherit;
+}
+
+.modal-container button:focus-visible,
+.modal-container input:focus-visible,
+.modal-container select:focus-visible {
+  outline: 2px solid var(--product-accent);
+  outline-offset: 3px;
 }
 
 /* 头部 */
@@ -1403,20 +1405,39 @@ defineExpose({
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 20px 24px;
-  border-bottom: 1px solid #e5e7eb;
+  padding: 16px;
+  flex-shrink: 0;
+}
+
+.modal-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
 }
 
 .modal-title {
   font-size: 18px;
-  font-weight: 600;
-  color: #1f2937;
+  font-weight: 650;
+  color: #172033;
   margin: 0;
 }
 
+.product-code {
+  max-width: 200px;
+  padding: 3px 11px;
+  border: 1px solid #b9e8db;
+  border-radius: 999px;
+  background: var(--product-mint);
+  color: #177a66;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .btn-close {
-  font-size: 28px;
-  color: #9ca3af;
+  color: var(--product-muted);
   background: none;
   border: none;
   cursor: pointer;
@@ -1426,8 +1447,8 @@ defineExpose({
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 4px;
-  transition: all 0.3s;
+  border-radius: 50%;
+  transition: background 0.2s, color 0.2s;
 }
 
 .btn-close:hover {
@@ -1438,60 +1459,185 @@ defineExpose({
 /* Tab 选项卡 */
 .modal-tabs {
   display: flex;
-  border-bottom: 1px solid #e5e7eb;
-  background: #f9fafb;
+  flex-shrink: 0;
+  gap: 4px;
+  margin: 0 16px 16px;
+  padding: 4px;
+  border: 1px solid #e6ebf3;
+  border-radius: 24px;
+  background: #edf2f7;
 }
 
 .tab-item {
   flex: 1;
-  padding: 12px 16px;
+  min-width: 0;
+  padding: 7px 12px;
   text-align: center;
   font-size: 14px;
-  color: #6b7280;
+  line-height: 18px;
+  color: var(--product-muted);
   cursor: pointer;
-  border-bottom: 2px solid transparent;
-  transition: all 0.3s;
+  border: none;
+  border-radius: 18px;
+  background: transparent;
+  white-space: nowrap;
+  transition: background 0.2s, color 0.2s, box-shadow 0.2s;
 }
 
 .tab-item:hover {
-  color: #10b981;
-  background: #f3f4f6;
+  color: var(--product-accent-dark);
+  background: rgba(255, 255, 255, 0.6);
 }
 
 .tab-item.active {
-  color: #10b981;
-  border-bottom-color: #10b981;
-  font-weight: 600;
+  color: #202c43;
+  font-weight: 500;
   background: white;
+  box-shadow: 0 2px 5px rgba(43, 63, 92, 0.08);
 }
 
 /* 内容区 */
 .modal-body {
   flex: 1;
-  padding: 24px;
+  min-height: 0;
+  padding: 20px 16px;
+  border-top: 1px solid #e5ebf3;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #d2dbe7 transparent;
+  overscroll-behavior: contain;
 }
 
 .tab-content {
   display: flex;
   flex-direction: column;
+  gap: 18px;
+}
+
+.form-card {
+  padding: 20px;
+  border: 1px solid rgba(36, 52, 77, 0.06);
+  border-radius: 18px;
+  background: white;
+  box-shadow: 0 2px 6px rgba(28, 45, 71, 0.035);
+}
+
+.store-status-row,
+.store-field,
+.status-field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.store-status-row {
+  justify-content: space-between;
+  padding-bottom: 16px;
+  border-bottom: 1px dashed var(--product-border);
+}
+
+.store-field {
+  min-width: 0;
+}
+
+.field-label {
+  flex-shrink: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--product-muted);
+}
+
+.status-field {
+  flex-shrink: 0;
+  gap: 10px;
+}
+
+.product-status-switch {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 24px;
+  background: #cbd5e1;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.enabled .product-status-switch {
+  background: var(--product-accent);
+}
+
+.product-status-switch span {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: white;
+  transition: transform 0.2s;
+}
+
+.enabled .product-status-switch span {
+  transform: translateX(20px);
+}
+
+.status-badge,
+.base-unit-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.status-badge {
+  background: #edf1f6;
+  color: var(--product-muted);
+}
+
+.status-badge::before,
+.base-unit-badge::before,
+.form-completion::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.status-field.enabled .status-badge {
+  background: #d5f0e6;
+  color: #199a7e;
+}
+
+.basic-fields {
+  display: flex;
+  flex-direction: column;
   gap: 16px;
+  padding-top: 16px;
 }
 
 .form-row {
   display: flex;
-  gap: 16px;
+  gap: 20px;
 }
 
 .form-group {
   display: flex;
+  flex-direction: column;
   align-items: flex-start;
-  gap: 12px;
+  gap: 6px;
   min-width: 0;
 }
 
 .form-group.half {
-  flex: 1;
+  flex: 1 1 0;
 }
 
 .form-group.full {
@@ -1499,48 +1645,61 @@ defineExpose({
   width: 100%;
 }
 
-.form-group label {
-  font-size: 14px;
-  color: #374151;
-  white-space: nowrap;
-  min-width: 80px;
-  text-align: right;
-  padding-top: 8px;
+.form-group > label {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--product-muted);
+  text-align: left;
 }
 
-.form-group label.required::before {
+.required::before {
   content: '*';
-  color: #ef4444;
-  margin-right: 4px;
+  color: #fa6c85;
+  margin-right: 2px;
 }
 
 .form-input,
 .form-select,
 .form-textarea {
-  flex: 1;
-  padding: 8px 12px;
-  border: 1px solid #d1d5db;
-  border-radius: 4px;
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 8px 14px;
+  border: 1px solid var(--product-border);
+  border-radius: 11px;
+  background: #f6f8fb;
+  color: #24324a;
   font-size: 14px;
   outline: none;
-  transition: all 0.3s;
+  transition: border-color 0.2s, box-shadow 0.2s;
   font-family: inherit;
 }
 
 .form-input:focus,
 .form-select:focus,
 .form-textarea:focus {
-  border-color: #10b981;
-  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.1);
+  border-color: var(--product-accent);
+  box-shadow: 0 0 0 3px rgba(42, 171, 143, 0.09);
 }
 
 .form-input::placeholder,
 .form-textarea::placeholder {
-  color: #9ca3af;
+  color: #9aa8bb;
 }
 
 .form-select {
+  appearance: none;
+  padding-right: 34px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238596af' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E");
+  background-position: right 12px center;
+  background-repeat: no-repeat;
   cursor: pointer;
+}
+
+.form-select:disabled {
+  color: #9aa8bb;
+  cursor: not-allowed;
+  opacity: 0.7;
 }
 
 .form-textarea {
@@ -1552,25 +1711,57 @@ defineExpose({
 .checkbox-group {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
-  padding: 8px 0;
+  gap: 8px;
 }
 
 .checkbox-item {
   display: flex;
+  position: relative;
   align-items: center;
   gap: 6px;
+  padding: 7px 12px;
+  min-height: 32px;
+  border: 1px solid var(--product-border);
+  border-radius: 999px;
+  background: #f7f9fc;
   cursor: pointer;
-  font-size: 14px;
-  color: #374151;
+  font-size: 13px;
+  color: #50617f;
   user-select: none;
+  transition: background 0.2s, border-color 0.2s;
 }
 
 .checkbox-item input[type="checkbox"] {
   width: 16px;
   height: 16px;
   cursor: pointer;
-  accent-color: #10b981;
+  appearance: none;
+  margin: 0;
+  border: 1px solid #c8d5e6;
+  border-radius: 50%;
+  background: white;
+  display: grid;
+  place-content: center;
+}
+
+.checkbox-item input:checked {
+  background: var(--product-accent);
+  border-color: var(--product-accent);
+}
+
+.checkbox-item input:checked::after {
+  content: '';
+  width: 7px;
+  height: 4px;
+  border-left: 1.5px solid white;
+  border-bottom: 1.5px solid white;
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+.checkbox-item.selected {
+  border-color: #62ccb1;
+  background: #d9f2e9;
+  color: #147c69;
 }
 
 .checkbox-label {
@@ -1578,7 +1769,7 @@ defineExpose({
 }
 
 .checkbox-item:hover .checkbox-label {
-  color: #10b981;
+  color: var(--product-accent-dark);
 }
 
 .input-with-link {
@@ -1870,79 +2061,140 @@ defineExpose({
 /* 底部 */
 .modal-footer {
   display: flex;
-  justify-content: flex-end;
-  gap: 12px;
-  padding: 16px 24px;
-  border-top: 1px solid #e5e7eb;
-  background: #f9fafb;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  gap: 16px;
+  padding: 16px;
+  border-top: 1px solid #e5ebf3;
+  background: #f4f6f9;
+}
+
+.form-completion {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--product-muted);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.form-completion.complete::before {
+  background: var(--product-accent);
+}
+
+.footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .btn-cancel,
 .btn-save,
 .btn-save-continue {
+  min-height: 36px;
   padding: 8px 20px;
-  border: none;
-  border-radius: 4px;
+  border: 1px solid transparent;
+  border-radius: 999px;
   font-size: 14px;
   cursor: pointer;
-  transition: all 0.3s;
+  white-space: nowrap;
+  transition: background 0.2s, border-color 0.2s;
 }
 
 .btn-cancel {
   background: white;
-  color: #6b7280;
-  border: 1px solid #d1d5db;
+  color: #52627f;
+  border-color: var(--product-border);
 }
 
 .btn-cancel:hover {
   background: #f3f4f6;
-  border-color: #9ca3af;
+  border-color: #c6d2e3;
 }
 
 .btn-save {
-  background: #10b981;
+  min-width: 74px;
+  background: var(--product-accent);
   color: white;
+  box-shadow: 0 3px 8px rgba(42, 171, 143, 0.2);
 }
 
 .btn-save:hover {
-  background: #059669;
+  background: #239a80;
 }
 
 .btn-save-continue {
-  background: #3b82f6;
-  color: white;
+  border-color: #b8e9db;
+  background: var(--product-mint);
+  color: #229d82;
 }
 
 .btn-save-continue:hover {
-  background: #2563eb;
+  background: #d6f2e8;
+  border-color: #80d5bd;
 }
 
 /* 单位标签样式 */
+.card-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.card-section-title {
+  margin: 0;
+  color: #24324a;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.base-unit-badge {
+  border: 1px solid #d0efe4;
+  background: var(--product-mint);
+  color: var(--product-accent-dark);
+}
+
+.base-unit-badge::before {
+  background: var(--product-accent);
+}
+
+.unit-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .unit-tag {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 8px 16px;
-  border: 1px solid #d1d5db;
-  border-radius: 6px;
-  font-size: 14px;
-  color: #374151;
-  background: white;
+  min-height: 32px;
+  padding: 6px 14px;
+  border: 1px solid var(--product-border);
+  border-radius: 999px;
+  font-size: 13px;
+  line-height: 18px;
+  color: #50617f;
+  background: #f6f8fc;
   cursor: pointer;
-  transition: all 0.3s;
+  transition: border-color 0.2s, background 0.2s, color 0.2s;
   user-select: none;
 }
 
 .unit-tag:hover {
-  border-color: #10b981;
-  color: #10b981;
-  background: #f0fdf4;
+  border-color: #77cfb9;
+  color: var(--product-accent-dark);
+  background: #effaf6;
 }
 
 .unit-tag.active {
-  border-color: #10b981;
-  background: #10b981;
-  color: white;
+  border-color: #4ec6a7;
+  background: #d7f0e6;
+  color: #13785f;
   font-weight: 600;
 }
 
@@ -1950,39 +2202,144 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 8px 16px;
-  border: 1px dashed #9ca3af;
-  border-radius: 6px;
+  gap: 4px;
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 1px dashed #c6d4e6;
+  border-radius: 999px;
   background: white;
-  color: #6b7280;
-  font-size: 14px;
+  color: var(--product-muted);
+  font-size: 13px;
   cursor: pointer;
   transition: all 0.3s;
 }
 
 .btn-add-unit:hover {
-  border-color: #10b981;
-  color: #10b981;
-  background: #f0fdf4;
+  border-color: var(--product-accent);
+  color: var(--product-accent-dark);
+  background: #effaf6;
 }
 
 /* 多单位换算样式 */
-.btn-add-conversion {
-  padding: 8px 16px;
-  border: 1px dashed #9ca3af;
-  border-radius: 6px;
+.conversion-section {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid #edf1f6;
+}
+
+.conversion-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.conversion-card {
+  padding: 16px;
+  border: 1px solid #e4ecf7;
+  border-radius: 16px;
+  background: #f7f9fc;
+}
+
+.conversion-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.conversion-one,
+.conversion-equals,
+.conversion-base-unit,
+.conversion-summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.conversion-one {
+  width: 30px;
+  height: 32px;
+  border: 1px solid #e5ecf5;
+  border-radius: 50%;
   background: white;
-  color: #6b7280;
-  font-size: 14px;
+  color: #52627f;
+}
+
+.conversion-unit {
+  width: 82px;
+  height: 32px;
+  padding: 5px 28px 5px 10px;
+  background-color: white;
+}
+
+.conversion-equals {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #e9eef6;
+  color: var(--product-muted);
+}
+
+.conversion-value {
+  width: 80px;
+  height: 32px;
+  padding: 5px 8px;
+  background: white;
+  text-align: center;
+}
+
+.conversion-base-unit {
+  min-height: 32px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--product-mint);
+  color: var(--product-accent-dark);
+  font-size: 13px;
+}
+
+.conversion-summary {
+  margin-left: auto;
+  padding: 5px 10px;
+  border: 1px solid #e5ecf5;
+  border-radius: 999px;
+  background: white;
+  color: var(--product-muted);
+  font-size: 12px;
+}
+
+.conversion-empty {
+  margin: 0;
+  padding: 16px;
+  border: 1px dashed var(--product-border);
+  border-radius: 12px;
+  color: #8b9ab0;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+}
+
+.btn-add-conversion {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 1px solid #b5e9da;
+  border-radius: 999px;
+  background: var(--product-mint);
+  color: #249e84;
+  font-size: 13px;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.3s;
-  align-self: flex-start;
 }
 
 .btn-add-conversion:hover:not(:disabled) {
-  border-color: #10b981;
-  color: #10b981;
-  background: #f0fdf4;
+  border-color: #80d5bd;
+  color: var(--product-accent-dark);
+  background: #d6f2e8;
 }
 
 .btn-add-conversion:disabled {
@@ -1993,11 +2350,12 @@ defineExpose({
 .btn-delete-conversion {
   width: 28px;
   height: 28px;
-  border: 1px solid #ef4444;
-  border-radius: 4px;
-  background: white;
-  color: #ef4444;
-  font-size: 20px;
+  margin-left: auto;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #92a4bf;
   cursor: pointer;
   transition: all 0.3s;
   display: flex;
@@ -2005,142 +2363,15 @@ defineExpose({
   justify-content: center;
   padding: 0;
   line-height: 1;
+}
+
+.conversion-summary + .btn-delete-conversion {
+  margin-left: 0;
 }
 
 .btn-delete-conversion:hover {
-  background: #ef4444;
-  color: white;
-}
-
-/* 分裂按钮样式 */
-.btn-split {
-  padding: 6px 14px;
-  border: 1px solid #3b82f6;
-  border-radius: 4px;
-  background: white;
-  color: #3b82f6;
-  font-size: 13px;
-  cursor: pointer;
-  transition: all 0.3s;
-}
-
-.btn-split:hover {
-  background: #3b82f6;
-  color: white;
-}
-
-/* 分裂弹窗样式 */
-.split-modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 10000;
-}
-
-.split-modal {
-  background: white;
-  border-radius: 8px;
-  width: 480px;
-  max-height: 80vh;
-  display: flex;
-  flex-direction: column;
-  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
-}
-
-.split-modal-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 16px 20px;
-  border-bottom: 1px solid #e5e7eb;
-}
-
-.split-modal-header h4 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: #1f2937;
-}
-
-.btn-close-split {
-  font-size: 24px;
-  color: #9ca3af;
-  background: none;
-  border: none;
-  cursor: pointer;
-  padding: 0;
-  width: 28px;
-  height: 28px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 4px;
-  transition: all 0.3s;
-}
-
-.btn-close-split:hover {
-  background: #f3f4f6;
-  color: #1f2937;
-}
-
-.split-modal-body {
-  padding: 20px;
-  overflow-y: auto;
-}
-
-.split-modal-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  padding: 16px 20px;
-  border-top: 1px solid #e5e7eb;
-  background: #f9fafb;
-}
-
-.btn-add-split {
-  padding: 8px 16px;
-  border: 1px dashed #9ca3af;
-  border-radius: 6px;
-  background: white;
-  color: #6b7280;
-  font-size: 14px;
-  cursor: pointer;
-  transition: all 0.3s;
-  margin-top: 10px;
-}
-
-.btn-add-split:hover {
-  border-color: #3b82f6;
-  color: #3b82f6;
-  background: #eff6ff;
-}
-
-.btn-delete-split {
-  width: 28px;
-  height: 28px;
-  border: 1px solid #ef4444;
-  border-radius: 4px;
-  background: white;
-  color: #ef4444;
-  font-size: 20px;
-  cursor: pointer;
-  transition: all 0.3s;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  line-height: 1;
-}
-
-.btn-delete-split:hover {
-  background: #ef4444;
-  color: white;
+  background: #fff0f1;
+  color: #e56677;
 }
 
 /* 属性区域样式 */
@@ -2151,27 +2382,36 @@ defineExpose({
 .attributes-toggle {
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding: 12px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  border-radius: 6px;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: #52627f;
+  font-size: 13px;
   cursor: pointer;
   transition: all 0.3s;
   user-select: none;
 }
 
 .attributes-toggle:hover {
-  background: #dbeafe;
-  border-color: #93c5fd;
+  color: var(--product-accent-dark);
+}
+
+.attributes-toggle svg {
+  transition: transform 0.2s;
+}
+
+.attributes-toggle .expanded {
+  transform: rotate(180deg);
 }
 
 .attributes-content {
   margin-top: 16px;
-  padding: 20px;
+  padding: 20px 0 0;
   background: white;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
+  border-top: 1px solid var(--product-border);
+  overflow-x: auto;
 }
 
 .checkbox-green {
@@ -2455,5 +2695,138 @@ defineExpose({
 .btn-link-sm:hover {
   color: #2563eb;
   text-decoration: underline;
+}
+
+@media (max-width: 600px) {
+  .modal-container {
+    width: calc(100vw - 20px);
+    height: calc(100dvh - 24px);
+    max-height: calc(100dvh - 24px);
+    border-radius: 16px;
+  }
+
+  .modal-header {
+    padding: 12px;
+  }
+
+  .modal-title {
+    font-size: 17px;
+  }
+
+  .product-code {
+    max-width: 100px;
+  }
+
+  .modal-tabs {
+    margin: 0 12px 12px;
+    gap: 0;
+  }
+
+  .tab-item {
+    padding: 7px 4px;
+    font-size: 12px;
+  }
+
+  .modal-body {
+    padding: 12px;
+  }
+
+  .form-card {
+    padding: 16px;
+    border-radius: 14px;
+  }
+
+  .store-status-row {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .store-field {
+    align-items: flex-start;
+    width: 100%;
+  }
+
+  .store-field > .field-label {
+    padding-top: 6px;
+  }
+
+  .status-field {
+    margin-left: auto;
+  }
+
+  .basic-fields .form-row {
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .form-group.half {
+    flex-basis: auto;
+  }
+
+  .form-group {
+    align-items: stretch;
+  }
+
+  .conversion-card {
+    padding: 12px;
+  }
+
+  .conversion-row {
+    gap: 6px;
+  }
+
+  .conversion-unit {
+    width: 76px;
+  }
+
+  .conversion-value {
+    width: 64px;
+  }
+
+  .conversion-base-unit {
+    padding-inline: 8px;
+  }
+
+  .conversion-summary {
+    order: 1;
+    margin-left: 0;
+  }
+
+  .conversion-summary + .btn-delete-conversion {
+    margin-left: auto;
+  }
+
+  .modal-footer {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .form-completion {
+    font-size: 12px;
+  }
+
+  .footer-actions {
+    width: 100%;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .btn-cancel,
+  .btn-save,
+  .btn-save-continue {
+    padding: 8px 14px;
+    font-size: 13px;
+  }
+
+  .section-header,
+  .warehouse-header {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .category-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>
