@@ -121,8 +121,7 @@
             <col v-if="!isRawMaterial" data-column-key="available" data-min-width="64" style="width: calc(var(--inventory-column-unit) * 88)" />
             <col v-if="isRawMaterial" data-column-key="inventory-amount" data-min-width="64" style="width: calc(var(--inventory-column-unit) * 110)" />
             <col data-column-key="unit" data-min-width="32" style="width: calc(var(--inventory-column-unit) * 52)" />
-            <col v-if="!isRawMaterial" data-column-key="attributes" data-min-width="64" style="width: calc(var(--inventory-column-unit) * 110)" />
-            <col v-if="!isRawMaterial" data-column-key="price" data-min-width="56" style="width: calc(var(--inventory-column-unit) * 100)" />
+            <col v-if="!isRawMaterial" data-column-key="attributes" data-min-width="96" style="width: calc(var(--inventory-column-unit) * 150)" />
             <col data-column-key="min-stock" data-min-width="44" style="width: calc(var(--inventory-column-unit) * 76)" />
             <col data-column-key="max-stock" data-min-width="44" style="width: calc(var(--inventory-column-unit) * 76)" />
             <col data-column-key="stock-status" data-min-width="52" style="width: calc(var(--inventory-column-unit) * 90)" />
@@ -156,8 +155,7 @@
                 库存金额<span class="sort-icon" aria-hidden="true">{{ getSortIcon('inventoryAmount') }}</span>
               </th>
               <th class="col-unit" data-column-key="unit">单位</th>
-              <th v-if="!isRawMaterial" class="col-attributes" data-column-key="attributes">商品属性</th>
-              <th v-if="!isRawMaterial" class="col-price" data-column-key="price">零售价格</th>
+              <th v-if="!isRawMaterial" class="col-attributes" data-column-key="attributes" data-column-label="属性 / 零售价格">属性 / 零售价格</th>
               <th class="col-min-stock" data-column-key="min-stock">最低库存</th>
               <th class="col-max-stock" data-column-key="max-stock">最高库存</th>
               <th class="col-status" data-column-key="stock-status">库存状态</th>
@@ -170,11 +168,7 @@
             <tr
               v-for="item in paginatedInventory"
               :key="item.id"
-              :class="{ 'row-disabled': item.enabled === false, 'row-selected': isSelected(item), 'inventory-row': isRawMaterial }"
-              :tabindex="isRawMaterial ? 0 : undefined"
-              @click="openMovementDetail(item)"
-              @keydown.enter.self="openMovementDetail(item)"
-              @keydown.space.self="handleRowSpace($event, item)"
+              :class="{ 'row-disabled': item.enabled === false, 'row-selected': isSelected(item) }"
             >
               <td class="col-checkbox" @click.stop @keydown.stop>
                 <input type="checkbox" :checked="isSelected(item)" :disabled="!canManageProducts || loading || deleting" :aria-label="`选择${entityLabel}${item.productName}`" @change="handleSelect(item, $event.target.checked)" />
@@ -182,7 +176,8 @@
               <td class="col-id">{{ item.id }}</td>
               <td class="col-code">{{ item.productCode || '-' }}</td>
               <td class="col-name">
-                <a v-if="canManageProducts" href="#" class="product-link" @click.stop.prevent="handleEdit(item)" @keydown.stop>{{ item.productName }}</a>
+                <button v-if="!isRawMaterial" type="button" class="product-link product-detail-trigger" aria-haspopup="dialog" @click="openAttributeDetail(item)">{{ item.productName }}</button>
+                <a v-else-if="canManageProducts" href="#" class="product-link" @click.stop.prevent="handleEdit(item)" @keydown.stop>{{ item.productName }}</a>
                 <span v-else>{{ item.productName }}</span>
                 <small v-if="isRawMaterial || item.storeIds.length || item.visibleBalanceCount" class="store-name" :title="item.storeName">{{ item.storeName }}</small>
               </td>
@@ -190,31 +185,33 @@
               <td class="col-warehouse">{{ item.warehouseName || '-' }}</td>
               <td class="col-category"><span class="category-pill" :title="item.categoryName">{{ item.categoryName || '-' }}</span></td>
               <td class="col-stock">
-                <span :class="['stock-value', isRawMaterial && getStockClass(item)]">{{ formatNumber(item.stock) }}</span>
+                <button type="button" class="inventory-value-trigger" :aria-label="`查看${item.productName}在库数量明细`" @click="openMovementDetail(item)">
+                  <span :class="['stock-value', isRawMaterial && getStockClass(item)]">{{ formatNumber(item.stock) }}</span>
+                </button>
               </td>
               <td v-if="!isRawMaterial" class="col-stock">{{ formatNumber(item.reservedQuantity) }}</td>
-              <td v-if="!isRawMaterial" class="col-stock"><span :class="['stock-value', getStockClass(item)]">{{ formatNumber(item.availableQuantity) }}</span></td>
+              <td v-if="!isRawMaterial" class="col-stock">
+                <button type="button" class="inventory-value-trigger" :aria-label="`查看${item.productName}可用数量明细`" @click="openMovementDetail(item)">
+                  <span :class="['stock-value', getStockClass(item)]">{{ formatNumber(item.availableQuantity) }}</span>
+                </button>
+              </td>
               <td v-if="isRawMaterial" class="col-amount">¥{{ formatPrice(item.inventoryAmount) }}</td>
               <td class="col-unit">{{ item.unit || '-' }}</td>
               <td v-if="!isRawMaterial" class="col-attributes">
-                <template v-if="item.enableAttributes && item.attributeCombinations?.length">
-                  <div v-for="(combination, index) in item.attributeCombinations" :key="combination.id ?? index" class="attribute-row">
-                    <span>{{ combination.name }}</span>
-                    <small>在库 {{ formatNumber(combination.onHandQuantity ?? combination.stock) }} {{ item.unit || '' }} · 可用 {{ formatNumber(combination.availableQuantity ?? combination.stock) }} {{ item.unit || '' }}</small>
-                  </div>
-                </template>
-                <span v-else>-</span>
-              </td>
-              <td v-if="!isRawMaterial" class="col-price">
-                <template v-if="item.enableAttributes && item.attributeCombinations?.length">
-                  <div v-for="(combination, index) in item.attributeCombinations" :key="index" class="attribute-row">{{ formatPrice(combination.retailPrice) }} 元</div>
-                </template>
-                <span v-else>{{ formatPrice(item.attributeCombinations?.[0]?.retailPrice || item.price) }} 元</span>
+                <div class="attribute-summary">
+                  <button type="button" class="attribute-summary-trigger" :aria-label="`查看${item.productName}属性明细`" aria-haspopup="dialog" @click="openAttributeDetail(item)">
+                    <span class="attribute-summary-name">{{ getPrimaryAttributeCombination(item)?.name || '无' }}</span>
+                    <span v-if="getAdditionalAttributeCount(item)" class="attribute-count-badge">属性 +{{ getAdditionalAttributeCount(item) }}</span>
+                  </button>
+                  <span class="attribute-summary-price">{{ formatPrice(getAttributeRetailPrice(item, getPrimaryAttributeCombination(item))) }} 元</span>
+                </div>
               </td>
               <td class="col-min-stock">{{ item.minStock || '-' }}</td>
               <td class="col-max-stock">{{ item.maxStock || '-' }}</td>
               <td class="col-status">
-                <span :class="['status-badge', getStockStatusClass(item)]">{{ getStockStatusText(item) }}</span>
+                <button type="button" class="stock-status-trigger" :aria-label="`查看${item.productName}库存状态明细`" @click="openMovementDetail(item)">
+                  <span :class="['status-badge', getStockStatusClass(item)]">{{ getStockStatusText(item) }}</span>
+                </button>
               </td>
               <td class="col-product-status">
                 <span :class="['status-badge', item.enabled === false ? 'status-disabled' : 'status-success']">{{ item.enabled === false ? '停用' : '启用' }}</span>
@@ -313,6 +310,46 @@
       @query-change="changeMovementQuery"
       @close="closeMovementDetail"
     />
+    <Teleport to="body">
+      <div v-if="attributeDetailItem" class="attribute-detail-layer" @click.self="closeAttributeDetail" @keydown.esc.stop.prevent="closeAttributeDetail" @keydown.tab="trapAttributeDialogFocus">
+        <section ref="attributeDetailDialog" class="attribute-detail-modal" role="dialog" aria-modal="true" aria-labelledby="attributeDetailTitle">
+          <header class="attribute-detail-header">
+            <div>
+              <h2 id="attributeDetailTitle">{{ attributeDetailItem.productName }} 属性明细</h2>
+              <p>{{ attributeDetailItem.productCode || '未设置编号' }} · {{ attributeDetailItem.specification || '未设置规格' }}</p>
+            </div>
+            <button ref="attributeDetailCloseButton" type="button" class="attribute-detail-close" aria-label="关闭属性明细" @click="closeAttributeDetail">
+              <X :size="17" aria-hidden="true" />
+            </button>
+          </header>
+          <div class="attribute-detail-content">
+            <table class="attribute-detail-table">
+              <thead>
+                <tr>
+                  <th>属性</th>
+                  <th>零售价格</th>
+                  <th>在库数量</th>
+                  <th>可用数量</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(combination, index) in getAllAttributeCombinations(attributeDetailItem)" :key="combination.id ?? index">
+                  <td>{{ combination.name || '未命名属性' }}</td>
+                  <td>{{ formatPrice(getAttributeRetailPrice(attributeDetailItem, combination)) }} 元</td>
+                  <td>{{ formatNumber(combination.onHandQuantity ?? combination.stock) }} {{ attributeDetailItem.unit || '' }}</td>
+                  <td>{{ formatNumber(combination.availableQuantity ?? combination.stock) }} {{ attributeDetailItem.unit || '' }}</td>
+                  <td><span :class="['attribute-detail-status', combination.enabled === false ? 'is-disabled' : 'is-enabled']">{{ combination.enabled === false ? '停用' : '启用' }}</span></td>
+                </tr>
+                <tr v-if="!getAllAttributeCombinations(attributeDetailItem).length">
+                  <td colspan="5" class="attribute-detail-empty">该商品未设置属性</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -393,6 +430,9 @@ const deleteConfirmationMessage = computed(() =>
   `确定要删除选中的 ${deleteConfirmation.value?.items.length || 0} 个${entityLabel.value}吗？`
 )
 const movementDetailItem = ref(null)
+const attributeDetailItem = ref(null)
+const attributeDetailDialog = ref(null)
+const attributeDetailCloseButton = ref(null)
 const movementRecords = ref([])
 const createMovementQuery = () => ({ page: 1, pageSize: 20, keyword: '', movementType: 'all', sortDirection: 'desc' })
 const movementQuery = ref(createMovementQuery())
@@ -419,7 +459,7 @@ const productStatusOptions = [
   { value: 'disabled', label: '停用' }
 ]
 const pageSizes = computed(() => isRawMaterial.value ? [8, 15, 30] : [30, 50, 100])
-const columnCount = computed(() => isRawMaterial.value ? 16 : 19)
+const columnCount = computed(() => isRawMaterial.value ? 16 : 18)
 const visibleColumnCount = ref(columnCount.value)
 const hasActiveFilters = computed(() => selectedStoreId.value !== null || Object.entries(createFilters())
   .some(([key, initial]) => filters.value[key] !== initial))
@@ -627,6 +667,16 @@ const allPageSelected = computed(() => paginatedInventory.value.length > 0 && pa
 const somePageSelected = computed(() => !allPageSelected.value && paginatedInventory.value.some(isSelected))
 const formatNumber = value => toFiniteNumber(value).toLocaleString('zh-CN', { maximumFractionDigits: isRawMaterial.value ? 3 : 7 })
 const formatPrice = value => toFiniteNumber(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const getAllAttributeCombinations = item => item?.enableAttributes && Array.isArray(item.attributeCombinations)
+  ? item.attributeCombinations
+  : []
+const getActiveAttributeCombinations = item => getAllAttributeCombinations(item).filter(combination => combination.enabled !== false)
+const getPrimaryAttributeCombination = item => getActiveAttributeCombinations(item)[0] || null
+const getAdditionalAttributeCount = item => Math.max(0, getActiveAttributeCombinations(item).length - 1)
+const getAttributeRetailPrice = (item, combination) => {
+  const price = combination?.retailPrice
+  return price !== null && price !== undefined && price !== '' ? price : item?.price
+}
 const summaryStats = computed(() => {
   const items = inventoryForFilters.value
   const counts = { normal: 0, low: 0, out: 0 }
@@ -830,11 +880,36 @@ const openMovementDetail = item => {
   movementSummary.value = {}
   loadMovementDetail()
 }
-const handleRowSpace = (event, item) => {
-  if (!isRawMaterial.value) return
-  event.preventDefault()
-  openMovementDetail(item)
+const openAttributeDetail = item => {
+  if (isRawMaterial.value) return
+  attributeDetailItem.value = item
 }
+const closeAttributeDetail = () => { attributeDetailItem.value = null }
+const trapAttributeDialogFocus = event => {
+  const focusable = [...(attributeDetailDialog.value?.querySelectorAll('button:not(:disabled), [tabindex]') || [])]
+    .filter(element => element.tabIndex >= 0 && element.getClientRects().length)
+  const first = focusable[0]
+  const last = focusable.at(-1)
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last?.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first?.focus()
+  }
+}
+
+watch(attributeDetailItem, (item, _, onCleanup) => {
+  if (!item) return
+  const previousFocus = document.activeElement
+  const previousOverflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+  nextTick(() => attributeDetailCloseButton.value?.focus({ preventScroll: true }))
+  onCleanup(() => {
+    document.body.style.overflow = previousOverflow
+    if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true })
+  })
+}, { flush: 'post' })
 
 const applyDashboardFilter = () => {
   if (!isRawMaterial.value && route.query.stockStatus === 'alert') {
@@ -864,6 +939,7 @@ watch(() => props.mode, () => {
   deleteConfirmation.value = null
   deleteError.value = ''
   closeMovementDetail()
+  closeAttributeDetail()
   loadInventory()
 }, { immediate: true })
 onBeforeUnmount(() => {
@@ -1111,7 +1187,7 @@ button.stat-card:hover { border-color: var(--stat-border); background: var(--inv
   white-space: nowrap;
 }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
-button:focus-visible, select:focus-visible, .jump-input:focus-visible, .inventory-row:focus-visible, .product-link:focus-visible {
+button:focus-visible, select:focus-visible, .jump-input:focus-visible, .product-link:focus-visible {
   outline: 2px solid var(--inv-brand);
   outline-offset: -2px;
 }
@@ -1125,7 +1201,7 @@ button:focus-visible, select:focus-visible, .jump-input:focus-visible, .inventor
 .inventory-table {
   --inventory-table-min-width: 1580px;
   --inventory-actions-width: 144px;
-  --inventory-column-weight: 1562;
+  --inventory-column-weight: 1502;
   /* Flexible columns share the width after the two fixed columns. */
   --inventory-column-unit: calc((max(var(--inventory-table-min-width), 100cqw) - 40px - var(--inventory-actions-width)) / var(--inventory-column-weight));
 
@@ -1164,7 +1240,6 @@ th[aria-sort] .sort-icon { color: var(--inv-brand); }
   background: var(--inventory-row-bg);
   vertical-align: middle;
 }
-.inventory-row { cursor: pointer; }
 .inventory-table .col-checkbox {
   position: sticky;
   z-index: 2;
@@ -1176,12 +1251,13 @@ th[aria-sort] .sort-icon { color: var(--inv-brand); }
 .inventory-table thead .col-checkbox { z-index: 3; }
 .col-name, .col-spec, .col-warehouse { overflow-wrap: anywhere; }
 .col-status, .col-product-status, .col-code, .col-notes { white-space: nowrap; }
-.inventory-table :is(.col-stock, .col-min-stock, .col-max-stock, .col-price, .col-amount) {
+.inventory-table :is(.col-stock, .col-min-stock, .col-max-stock, .col-amount) {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
 .product-link { color: var(--inv-brand); font-weight: 600; text-decoration: none; }
 .product-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.product-detail-trigger { max-width: 100%; padding: 0; overflow: hidden; border: 0; background: transparent; font: inherit; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .store-name {
   display: block;
   margin-top: 3px;
@@ -1205,10 +1281,14 @@ th[aria-sort] .sort-icon { color: var(--inv-brand); }
   font-size: 12px;
   vertical-align: middle;
 }
-.attribute-row { height: 27px; line-height: 26px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attribute-row + .attribute-row { border-top: 1px dashed var(--inv-border); }
-.col-attributes .attribute-row { height: auto; min-height: 42px; display: flex; flex-direction: column; justify-content: center; gap: 2px; line-height: 1.35; white-space: normal; }
-.col-attributes .attribute-row small { color: var(--inv-muted); font-size: 10px; }
+.attribute-summary { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 3px; line-height: 1.3; }
+.attribute-summary-trigger { display: flex; max-width: 100%; min-width: 0; align-items: center; gap: 5px; padding: 0; overflow: hidden; border: 0; background: transparent; color: var(--inv-brand); font: inherit; text-align: left; cursor: pointer; }
+.attribute-summary-name { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.attribute-count-badge { flex: 0 0 auto; padding: 2px 5px; border-radius: 5px; background: var(--inv-brand-bg); color: var(--inv-brand); font-size: 10px; font-weight: 600; white-space: nowrap; }
+.attribute-summary-price { color: var(--inv-text); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.inventory-value-trigger, .stock-status-trigger { display: inline-flex; align-items: center; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.inventory-value-trigger { border-radius: 5px; }
+.stock-status-trigger { max-width: 100%; }
 .stock-value { font-weight: 650; padding: 3px 6px; border-radius: 5px; white-space: nowrap; }
 .status-badge {
   display: inline-block;
@@ -1226,6 +1306,38 @@ th[aria-sort] .sort-icon { color: var(--inv-brand); }
 .stock-value.out-of-stock, .status-badge.status-danger { color: #b42349; background: #fcecf1; }
 .stock-value.over-stock, .status-badge.status-info { color: #215e9e; background: #eaf2fd; }
 .status-badge.status-disabled { color: var(--inv-muted); background: #eef2f6; }
+.attribute-detail-layer {
+  --detail-brand: #08765a;
+  --detail-brand-bg: #e9f7f1;
+  --detail-border: #e1e8ef;
+  --detail-text: #172033;
+  --detail-muted: #5b6c80;
+  position: fixed;
+  inset: 0;
+  z-index: 2147481000;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  color: var(--detail-text);
+  background: rgba(20, 27, 36, 0.38);
+  backdrop-filter: blur(2px);
+}
+.attribute-detail-modal { display: flex; width: min(100%, 880px); max-height: min(88dvh, calc(100dvh - 24px)); flex-direction: column; overflow: hidden; border: 1px solid var(--detail-border); border-radius: 12px; background: #fff; box-shadow: 0 24px 60px -16px #141b243d; }
+.attribute-detail-header { display: flex; flex: 0 0 auto; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 20px; border-bottom: 1px solid var(--detail-border); }
+.attribute-detail-header h2, .attribute-detail-header p { margin: 0; }
+.attribute-detail-header h2 { font-size: 16px; font-weight: 650; }
+.attribute-detail-header p { margin-top: 4px; color: var(--detail-muted); font-size: 12px; }
+.attribute-detail-close { display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--detail-muted); cursor: pointer; }
+.attribute-detail-close:hover { background: var(--detail-brand-bg); color: var(--detail-brand); }
+.attribute-detail-content { overflow: auto; padding: 8px 20px 18px; }
+.attribute-detail-table { width: 100%; min-width: 650px; border-collapse: collapse; font-size: 13px; }
+.attribute-detail-table th, .attribute-detail-table td { padding: 11px 10px; border-bottom: 1px solid var(--detail-border); text-align: left; white-space: nowrap; }
+.attribute-detail-table th { color: var(--detail-muted); background: #f7f9fc; font-size: 12px; font-weight: 600; }
+.attribute-detail-table :is(th, td):nth-child(2), .attribute-detail-table :is(th, td):nth-child(3), .attribute-detail-table :is(th, td):nth-child(4) { text-align: right; font-variant-numeric: tabular-nums; }
+.attribute-detail-status { display: inline-block; padding: 3px 6px; border-radius: 5px; font-size: 11px; }
+.attribute-detail-status.is-enabled { color: #166846; background: #e7f7ee; }
+.attribute-detail-status.is-disabled { color: var(--detail-muted); background: #eef2f6; }
+.attribute-detail-empty { padding-block: 26px !important; color: var(--detail-muted); text-align: center !important; }
 .table-state {
   display: grid;
   min-height: 156px;
