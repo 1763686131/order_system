@@ -2714,9 +2714,13 @@ const getGoodsDisplay = (order) => {
   // 1. 如果有 order_goods 数组（新订单）
   if (order.order_goods && order.order_goods.length > 0) {
     const first = order.order_goods[0]
-    return order.order_goods.length > 1
-      ? (first.goods_name || '-')
-      : `${first.goods_name || '-'} ${first.spec || ''}`.trim()
+    if (order.order_goods.length > 1) return first.goods_name || '-'
+
+    const variant = String(getGoodsItemVariant(first) || '').trim()
+    const detail = variant && variant !== '无' && variant !== '-'
+      ? variant
+      : getGoodsItemSpec(first)
+    return [first.goods_name || '-', detail !== '-' ? detail : ''].filter(Boolean).join(' ')
   }
   // 2. 回退到旧字段
   return order.goods_name || '-'
