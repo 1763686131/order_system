@@ -92,6 +92,9 @@ export function useReturnDocument(props) {
   const blankItem = () => ({
     key: ++rowKey,
     productId: '',
+    variantId: '',
+    variantName: '',
+    variantRequired: false,
     productCode: '',
     goodsName: '',
     specification: '',
@@ -300,19 +303,23 @@ export function useReturnDocument(props) {
   }
   
   const getProductStock = (product, item = {}) => {
-    if (Array.isArray(product?.stockByWarehouse)) {
+    const variants = (product?.attributeCombinations || []).filter(variant => variant.enabled !== false)
+    const selectedVariant = variants.find(variant => idEquals(variant.id, item.variantId))
+    const balances = selectedVariant?.stockByWarehouse || product?.stockByWarehouse
+    if (Array.isArray(balances)) {
       const warehouseId = item.warehouseId || form.value.warehouseId
-      return product.stockByWarehouse.filter(balance =>
+      return balances.filter(balance =>
         (!form.value.storeId || idEquals(balance.storeId, form.value.storeId)) &&
         (!warehouseId || idEquals(balance.warehouseId, warehouseId))
       ).reduce((sum, balance) => sum + (Number(balance.quantity) || 0), 0)
     }
-    if (product?.stock !== undefined && product?.stock !== null) {
+    if (!item.variantId && product?.stock !== undefined && product?.stock !== null) {
       return Number(product.stock || 0)
     }
     return stockBalances.value
       .filter(balance =>
         idEquals(balance.productId, product?.id) &&
+        (variants.length && !item.variantId || idEquals(balance.variantId || 0, item.variantId || 0)) &&
         (!form.value.storeId || idEquals(balance.storeId, form.value.storeId)) &&
         (!item.warehouseId || idEquals(balance.warehouseId, item.warehouseId))
       )
@@ -499,7 +506,10 @@ export function useReturnDocument(props) {
   const onItemWarehouseChange = item => {
     if (!item.productId) return
     const product = products.value.find(candidate => idEquals(candidate.id, item.productId))
-    if (product) item.currentStock = getProductStock(product, item)
+    if (product) {
+      item.variantRequired = (product.attributeCombinations || []).some(variant => variant.enabled !== false)
+      item.currentStock = getProductStock(product, item)
+    }
   }
   
   const setProductInputRef = (index, element) => {
@@ -605,9 +615,17 @@ export function useReturnDocument(props) {
     item.productId = product.id
     item.productCode = product.code || ''
     item.goodsName = product.name || ''
-    item.specification = product.specification || ''
+    const variants = (product.attributeCombinations || []).filter(variant => variant.enabled !== false)
+    const selectedVariant = variants.find(variant => idEquals(variant.id, item.variantId))
+      || (variants.length === 1 ? variants[0] : null)
+    item.variantId = selectedVariant ? String(selectedVariant.id) : ''
+    item.variantName = selectedVariant?.name || ''
+    item.variantRequired = variants.length > 0
+    item.specification = selectedVariant?.name || product.specification || ''
     item.unit = getUnitName(product.unitId) || product.unit || ''
-    item.unitConversions = Array.isArray(product.unitConversions) ? product.unitConversions : []
+    item.unitConversions = Array.isArray(selectedVariant?.unitConversions) && selectedVariant.unitConversions.length
+      ? selectedVariant.unitConversions
+      : (Array.isArray(product.unitConversions) ? product.unitConversions : [])
     item.conversionRate = Number(item.unitConversions[0]?.value || 0) || null
     item.warehouseId = item.warehouseId || form.value.warehouseId || (product.warehouseId ? String(product.warehouseId) : '')
     item.currentStock = getProductStock(product, item)
@@ -618,6 +636,30 @@ export function useReturnDocument(props) {
     item.showDropdown = false
     if (focusedRow.value === index) {
       productDropdownStyle.value = {}
+    }
+    calculateRow(item)
+  }
+
+  const onVariantChange = item => {
+    const product = products.value.find(candidate => idEquals(candidate.id, item.productId))
+    const variants = (product?.attributeCombinations || []).filter(variant => variant.enabled !== false)
+    const variant = variants.find(candidate => idEquals(candidate.id, item.variantId))
+    item.variantRequired = variants.length > 0
+    item.variantName = variant?.name || ''
+    item.specification = variant?.name || product?.specification || ''
+    item.unitConversions = Array.isArray(variant?.unitConversions) && variant.unitConversions.length
+      ? variant.unitConversions
+      : (Array.isArray(product?.unitConversions) ? product.unitConversions : [])
+    item.conversionRate = Number(item.unitConversions[0]?.value || 0) || null
+    const variantPrice = Number(variant?.retailPrice)
+    if (variant?.retailPrice !== '' && variant?.retailPrice !== null && Number.isFinite(variantPrice)) {
+      item.price = variantPrice
+    }
+    item.currentStock = product ? getProductStock(product, item) : 0
+    if (item.conversionRate && Number(item.packages) > 0) {
+      item.quantity = Number((Number(item.packages) * Number(item.conversionRate)).toFixed(4))
+    } else if (item.conversionRate && Number(item.quantity) > 0) {
+      item.packages = Number((Number(item.quantity) / Number(item.conversionRate)).toFixed(4))
     }
     calculateRow(item)
   }
@@ -862,9 +904,13 @@ export function useReturnDocument(props) {
       form.value.remark = data.remark || ''
       const rows = (data.items || []).map(item => {
         const product = products.value.find(candidate => idEquals(candidate.id, item.productId)) || {}
+        const variant = (product.attributeCombinations || []).find(candidate => idEquals(candidate.id, item.variantId))
         return {
           ...blankItem(),
           productId: item.productId ? String(item.productId) : '',
+          variantId: item.variantId ? String(item.variantId) : '',
+          variantName: variant?.name || '',
+          variantRequired: (product.attributeCombinations || []).some(candidate => candidate.enabled !== false),
           productCode: item.productCode || '',
           goodsName: item.goodsName || '',
           specification: item.specification || '',
@@ -879,8 +925,10 @@ export function useReturnDocument(props) {
           taxIncludedPrice: Number(item.taxIncludedPrice || 0),
           taxAmount: Number(item.taxAmount || 0),
           taxIncludedAmount: Number(item.taxIncludedAmount || 0),
-          conversionRate: Number(product.unitConversions?.[0]?.value || 0) || null,
-          unitConversions: Array.isArray(product.unitConversions) ? product.unitConversions : [],
+          conversionRate: Number(item.conversionRate ?? variant?.unitConversions?.[0]?.value ?? product.unitConversions?.[0]?.value) || null,
+          unitConversions: Array.isArray(variant?.unitConversions) && variant.unitConversions.length
+            ? variant.unitConversions
+            : (Array.isArray(product.unitConversions) ? product.unitConversions : []),
           remark: item.remark || ''
         }
       })
@@ -904,6 +952,7 @@ export function useReturnDocument(props) {
     if (!form.value.items.some(item => item.productId)) return invalid('item-product-0', '请至少选择一条商品。')
     for (const [index, item] of form.value.items.entries()) {
       if (!item.productId) continue
+      if (item.variantRequired && !item.variantId) return invalid(`item-product-${index}`, '请选择商品规格。')
       if (!item.warehouseId && !form.value.warehouseId) return invalid(`item-warehouse-${index}`, '请选择商品的所属仓库。')
       if (!Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0) return invalid(`item-quantity-${index}`, '商品数量必须大于 0。')
     }
@@ -948,6 +997,9 @@ export function useReturnDocument(props) {
           remark: form.value.remark,
           items: validItems.map(item => ({
             productId: Number(item.productId),
+            variantId: item.variantId ? Number(item.variantId) : 0,
+            variantName: item.variantName || '',
+            conversionRate: Number(item.conversionRate) || null,
             productCode: item.productCode,
             goodsName: item.goodsName,
             specification: item.specification,
@@ -1106,6 +1158,7 @@ export function useReturnDocument(props) {
     onStoreChange,
     onWarehouseChange,
     onItemWarehouseChange,
+    onVariantChange,
     setProductInputRef,
     updateProductDropdownPosition,
     showProductDropdown,

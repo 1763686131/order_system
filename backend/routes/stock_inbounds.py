@@ -36,6 +36,14 @@ _write_lock = threading.Lock()
 _MONEY_QUANT = Decimal('0.01')
 
 
+def _stored_variant_id(value):
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return parsed if parsed > 0 else 0
+
+
 def _now():
     return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
@@ -264,7 +272,60 @@ def _product_exists(conn, receipt_type, product_id):
     return conn.execute(f'SELECT 1 FROM {table} WHERE id = ?', (product_id,)).fetchone() is not None
 
 
-def _normalize_items(conn, receipt_type, raw_items, require_valid=False, default_warehouse_id=None, allow_mixed_types=False):
+def _variant_details(
+    conn, receipt_type, product_id, variant_value, specification='',
+    require_variant=False, allow_disabled_variant_id=None,
+):
+    """Resolve and validate a product variant while keeping legacy rows at variant 0."""
+    variant_id = _optional_int(variant_value, '规格ID')
+    if variant_id is not None and variant_id < 0:
+        raise ValueError('规格ID必须大于或等于 0')
+    if product_id is None:
+        if variant_id:
+            raise ValueError('未选择商品时不能选择规格')
+        return 0, specification
+
+    table = 'raw_material_products' if receipt_type == 'raw-material' else 'products'
+    row = conn.execute(
+        f'SELECT attribute_combinations, enable_attributes FROM {table} WHERE id = ?', (product_id,)
+    ).fetchone()
+    try:
+        combinations = json.loads(row['attribute_combinations'] or '[]') if row else []
+    except (TypeError, ValueError):
+        combinations = []
+    combinations = combinations if isinstance(combinations, list) else []
+
+    if variant_id in (None, 0) and specification:
+        matching = next((combo for combo in combinations
+                         if isinstance(combo, dict)
+                         and str(combo.get('name', '')).strip() == specification.strip()), None)
+        if matching and _stored_variant_id(matching.get('id')):
+            variant_id = _stored_variant_id(matching['id'])
+    if variant_id in (None, 0):
+        if require_variant and row and row['enable_attributes'] and any(
+            isinstance(combo, dict) and combo.get('enabled') is not False for combo in combinations
+        ):
+            raise ValueError('请选择商品规格')
+        return 0, specification
+
+    if not row or not row['enable_attributes']:
+        raise ValueError('该商品未启用规格')
+
+    selected = next((combo for combo in combinations
+                     if isinstance(combo, dict)
+                     and _stored_variant_id(combo.get('id')) == variant_id), None)
+    if selected is None or (
+        selected.get('enabled') is False
+        and int(allow_disabled_variant_id or 0) != variant_id
+    ):
+        raise ValueError('所选商品规格不存在或已停用')
+    return variant_id, _clean_text(selected.get('name') or specification, 180)
+
+
+def _normalize_items(
+    conn, receipt_type, raw_items, require_valid=False, default_warehouse_id=None,
+    allow_mixed_types=False, purchase_order_id=None,
+):
     if raw_items is None:
         raw_items = []
     if not isinstance(raw_items, list):
@@ -276,11 +337,26 @@ def _normalize_items(conn, receipt_type, raw_items, require_valid=False, default
             continue
         product_id = _optional_int(raw.get('productId', raw.get('product_id')), '物料ID')
         product_type = _type(raw.get('productType', raw.get('product_type', receipt_type)))
-        if not allow_mixed_types and product_type != receipt_type:
-            raise ValueError('入库明细类型与单据类型不一致')
         purchase_order_item_id = _optional_int(
             raw.get('purchaseOrderItemId', raw.get('purchase_order_item_id')), 'purchase order item id'
         )
+        linked_order_item = None
+        if purchase_order_item_id is not None:
+            if purchase_order_id is None:
+                raise ValueError('关联采购订单明细时必须选择采购订单')
+            linked_order_item = conn.execute(
+                'SELECT * FROM purchase_order_items WHERE id = ? AND order_id = ?',
+                (purchase_order_item_id, purchase_order_id),
+            ).fetchone()
+            if linked_order_item:
+                if 'productType' not in raw and 'product_type' not in raw:
+                    product_type = _type(linked_order_item['product_type'] or receipt_type)
+                if product_id is None:
+                    product_id = linked_order_item['product_id']
+            else:
+                raise ValueError('关联的采购订单明细不存在或不属于当前订单')
+        if not allow_mixed_types and product_type != receipt_type:
+            raise ValueError('入库明细类型与单据类型不一致')
         name = _clean_text(raw.get('name', raw.get('productName', raw.get('product_name', ''))), 160)
         received = _number(raw.get('receivedQty', raw.get('received_qty', raw.get('quantity'))), Decimal('0'))
         expected = _number(raw.get('expectedQty', raw.get('expected_qty')), Decimal('0'))
@@ -307,6 +383,17 @@ def _normalize_items(conn, receipt_type, raw_items, require_valid=False, default
             raise ValueError('审核明细必须关联有效物料')
         if product_id is not None and not _product_exists(conn, product_type, product_id):
             raise ValueError(f'物料 ID {product_id} 不存在')
+        specification = _clean_text(raw.get('specification', raw.get('spec', '')), 180)
+        if not specification and linked_order_item:
+            specification = _clean_text(linked_order_item['specification'], 180)
+        variant_value = raw.get('variantId', raw.get('variant_id'))
+        if variant_value in (None, '') and linked_order_item:
+            variant_value = linked_order_item['variant_id']
+        variant_id, specification = _variant_details(
+            conn, product_type, product_id,
+            variant_value, specification, require_valid,
+            allow_disabled_variant_id=(linked_order_item['variant_id'] if linked_order_item else None),
+        )
         if require_valid and received <= 0:
             raise ValueError('实收数量必须大于 0')
         batch_no = _clean_text(raw.get('batchNo', raw.get('batch_no', '')), 80)
@@ -326,10 +413,11 @@ def _normalize_items(conn, receipt_type, raw_items, require_valid=False, default
             'product_type': product_type,
             'purchase_order_item_id': purchase_order_item_id,
             'product_id': product_id,
+            'variant_id': variant_id,
             'warehouse_id': warehouse_id,
             'product_code': _clean_text(raw.get('code', raw.get('productCode', raw.get('product_code', ''))), 80),
             'product_name': name,
-            'specification': _clean_text(raw.get('specification', raw.get('spec', '')), 180),
+            'specification': specification,
             'unit': _clean_text(raw.get('unit', raw.get('unitName', '')), 40),
             'expected_qty': float(expected) if raw.get('expectedQty', raw.get('expected_qty')) not in (None, '') else None,
             'received_qty': float(received),
@@ -416,6 +504,7 @@ def _document_values(conn, data, existing=None, for_post=False):
         require_valid,
         default_warehouse_id=warehouse_id,
         allow_mixed_types=purchase_order_id is not None,
+        purchase_order_id=purchase_order_id,
     )
     if purchase_order_id is not None:
         order_store = conn.execute('SELECT store_id FROM purchase_orders WHERE id = ?', (purchase_order_id,)).fetchone()
@@ -504,6 +593,8 @@ def _validate_purchase_link(conn, purchase_order_id, supplier_id, items, receipt
             raise ValueError('入库类型与采购订单明细类型不一致')
         if item.get('product_id') is not None and order_item['product_id'] != item['product_id']:
             raise ValueError('入库物料与采购订单明细不一致')
+        if int(order_item['variant_id'] or 0) != int(item.get('variant_id') or 0):
+            raise ValueError('入库规格与采购订单明细不一致')
         for item_field, order_field in (
             ('product_code', 'product_code'),
             ('product_name', 'product_name'),
@@ -561,6 +652,8 @@ def _serialize_item(row, default_warehouse_id=None, default_product_type=None):
     item['productType'] = item.pop('product_type', None) or default_product_type
     item['purchaseOrderItemId'] = item.pop('purchase_order_item_id', None)
     item['productId'] = item.pop('product_id', None)
+    item['variantId'] = item.pop('variant_id', 0) or 0
+    item['variantName'] = item.get('specification') or ''
     item['warehouseId'] = item.pop('warehouse_id', None) or default_warehouse_id
     item['productCode'] = item.pop('product_code', '') or ''
     item['productName'] = item.pop('product_name', '') or ''
@@ -756,6 +849,7 @@ def _post_items(conn, document_row, item_rows):
         if qty <= 0 or item['product_id'] is None:
             continue
         product_id = int(item['product_id'])
+        variant_id = int(item.get('variant_id') or 0)
         warehouse_id = int(item.get('warehouse_id') or document_row['warehouse_id'] or 0)
         store_id = int(document_row['store_id'] or 0)
         bin_code = item['bin_code'] or ''
@@ -764,26 +858,26 @@ def _post_items(conn, document_row, item_rows):
         conn.execute(
             '''
             INSERT INTO stock_balances (
-                product_type, product_id, warehouse_id, store_id,
+                product_type, product_id, variant_id, warehouse_id, store_id,
                 bin_code, batch_no, quantity, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(product_type, product_id, warehouse_id, store_id, bin_code, batch_no)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
             DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity,
                           updated_at = excluded.updated_at
             ''',
-            (receipt_type, product_id, warehouse_id, store_id, bin_code, batch_no, qty, now),
+            (receipt_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no, qty, now),
         )
         conn.execute(
             '''
             INSERT INTO stock_movements (
                 movement_type, receipt_type, source_type, source_document_id, source_document_no,
-                source_item_id, product_type, product_id, warehouse_id, store_id,
+                source_item_id, product_type, product_id, variant_id, warehouse_id, store_id,
                 bin_code, batch_no, quantity, unit_price, tax_rate, total_amount, created_at
-            ) VALUES ('in', ?, 'stock_inbound', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES ('in', ?, 'stock_inbound', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''',
             (
                 receipt_type, document_row['id'], document_row['document_no'], item['id'],
-                receipt_type, product_id, warehouse_id, store_id, bin_code, batch_no,
+                receipt_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no,
                 qty, inventory_price, item['tax_rate'], float(item['total_amount']), now,
             ),
         )
@@ -823,11 +917,12 @@ def _reverse_posted_items(conn, document_row):
         balance = conn.execute(
             '''
             SELECT quantity FROM stock_balances
-            WHERE product_type = ? AND product_id = ? AND warehouse_id = ?
+            WHERE product_type = ? AND product_id = ? AND variant_id = ? AND warehouse_id = ?
               AND store_id = ? AND bin_code = ? AND batch_no = ?
             ''',
             (
-                movement['product_type'], movement['product_id'], movement['warehouse_id'],
+                movement['product_type'], movement['product_id'], movement['variant_id'] or 0,
+                movement['warehouse_id'],
                 movement['store_id'], movement['bin_code'], movement['batch_no'],
             ),
         ).fetchone()
@@ -838,11 +933,12 @@ def _reverse_posted_items(conn, document_row):
             '''
             UPDATE stock_balances
             SET quantity = quantity - ?, updated_at = ?
-            WHERE product_type = ? AND product_id = ? AND warehouse_id = ?
+            WHERE product_type = ? AND product_id = ? AND variant_id = ? AND warehouse_id = ?
               AND store_id = ? AND bin_code = ? AND batch_no = ?
             ''',
             (
                 quantity, _now(), movement['product_type'], movement['product_id'],
+                movement['variant_id'] or 0,
                 movement['warehouse_id'], movement['store_id'], movement['bin_code'],
                 movement['batch_no'],
             ),
@@ -908,14 +1004,14 @@ def _insert_items(conn, inbound_id, receipt_type, items):
         cursor = conn.execute(
             '''
             INSERT INTO stock_inbound_items (
-                inbound_id, line_no, product_type, product_id, purchase_order_item_id, warehouse_id, product_code,
+                inbound_id, line_no, product_type, product_id, variant_id, purchase_order_item_id, warehouse_id, product_code,
                 product_name, specification, unit, expected_qty, received_qty,
                 bin_code, batch_no, unit_price, tax_included_price, tax_rate, tax_amount,
                 total_amount, remark
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''',
             (
-                inbound_id, line_no, item.get('product_type') or receipt_type, item['product_id'], item.get('purchase_order_item_id'), item['warehouse_id'], item['product_code'],
+                inbound_id, line_no, item.get('product_type') or receipt_type, item['product_id'], item.get('variant_id', 0), item.get('purchase_order_item_id'), item['warehouse_id'], item['product_code'],
                 item['product_name'], item['specification'], item['unit'], item['expected_qty'],
                 item['received_qty'], item['bin_code'], item['batch_no'], item['unit_price'],
                 item.get('tax_included_price'), item['tax_rate'], item['tax_amount'], item['total_amount'], item['remark'],
@@ -1507,7 +1603,8 @@ def read_stock_balances(receipt_type=None, *, active_only=False, user=None, stor
     with get_db() as conn:
         sql = '''
             WITH inbound_costs AS (
-                SELECT product_type, product_id, warehouse_id, store_id, bin_code, batch_no,
+                SELECT product_type, product_id, COALESCE(variant_id, 0) AS variant_id,
+                       warehouse_id, store_id, bin_code, batch_no,
                        SUM(
                            CASE WHEN unit_price IS NOT NULL
                                 THEN quantity * unit_price
@@ -1516,10 +1613,11 @@ def read_stock_balances(receipt_type=None, *, active_only=False, user=None, stor
                        SUM(quantity) AS inbound_quantity
                 FROM stock_movements
                 WHERE movement_type = 'in' AND source_type <> ?
-                GROUP BY product_type, product_id, warehouse_id, store_id, bin_code, batch_no
+                GROUP BY product_type, product_id, COALESCE(variant_id, 0),
+                         warehouse_id, store_id, bin_code, batch_no
             ),
             valued_balances AS (
-                SELECT balance.product_type, balance.product_id,
+                SELECT balance.product_type, balance.product_id, COALESCE(balance.variant_id, 0) AS variant_id,
                        balance.warehouse_id, balance.store_id,
                        balance.quantity, balance.updated_at,
                        COALESCE(
@@ -1530,37 +1628,42 @@ def read_stock_balances(receipt_type=None, *, active_only=False, user=None, stor
                 LEFT JOIN inbound_costs AS costs
                   ON costs.product_type = balance.product_type
                  AND costs.product_id = balance.product_id
+                 AND costs.variant_id = COALESCE(balance.variant_id, 0)
                  AND costs.warehouse_id = balance.warehouse_id
                  AND costs.store_id = balance.store_id
                  AND costs.bin_code = balance.bin_code
                  AND costs.batch_no = balance.batch_no
             ),
             warehouse_totals AS (
-                SELECT product_type, product_id, warehouse_id, store_id, SUM(quantity) AS quantity,
+                SELECT product_type, product_id, variant_id, warehouse_id, store_id, SUM(quantity) AS quantity,
                        CASE WHEN ABS(SUM(quantity)) > 0.0000001
                             THEN SUM(quantity * average_unit_cost) / SUM(quantity)
                             ELSE 0 END AS average_unit_cost,
                        SUM(quantity * average_unit_cost) AS inventory_amount, MAX(updated_at) AS updated_at
                 FROM valued_balances
-                GROUP BY product_type, product_id, warehouse_id, store_id
+                GROUP BY product_type, product_id, variant_id, warehouse_id, store_id
             ),
             reservations AS (
-                SELECT product_id, store_id, warehouse_id, SUM(quantity) AS reserved_quantity
-                FROM sales_stock_reservations GROUP BY product_id, store_id, warehouse_id
+                SELECT product_id, COALESCE(variant_id, 0) AS variant_id, store_id, warehouse_id,
+                       SUM(quantity) AS reserved_quantity
+                FROM sales_stock_reservations
+                GROUP BY product_id, COALESCE(variant_id, 0), store_id, warehouse_id
             ),
             stock_locations AS (
-                SELECT product_type, product_id, warehouse_id, store_id FROM warehouse_totals
+                SELECT product_type, product_id, variant_id, warehouse_id, store_id FROM warehouse_totals
                 UNION
-                SELECT 'finished-product', product_id, warehouse_id, store_id FROM reservations
+                SELECT 'finished-product', product_id, variant_id, warehouse_id, store_id FROM reservations
             )
             SELECT l.*, COALESCE(b.quantity, 0) AS quantity, b.average_unit_cost,
                    b.inventory_amount, b.updated_at, COALESCE(r.reserved_quantity, 0) AS reserved_quantity,
                    COALESCE(b.quantity, 0) - COALESCE(r.reserved_quantity, 0) AS available_quantity
             FROM stock_locations l
             LEFT JOIN warehouse_totals b ON b.product_type = l.product_type
-                AND b.product_id = l.product_id AND b.store_id = l.store_id AND b.warehouse_id = l.warehouse_id
+                AND b.product_id = l.product_id AND b.variant_id = l.variant_id
+                AND b.store_id = l.store_id AND b.warehouse_id = l.warehouse_id
             LEFT JOIN reservations r ON l.product_type = 'finished-product'
-                AND r.product_id = l.product_id AND r.store_id = l.store_id AND r.warehouse_id = l.warehouse_id
+                AND r.product_id = l.product_id AND r.variant_id = l.variant_id
+                AND r.store_id = l.store_id AND r.warehouse_id = l.warehouse_id
             LEFT JOIN warehouses w ON w.id = l.warehouse_id
             LEFT JOIN stores s ON s.id = w.store_id
             WHERE (l.product_type <> 'finished-product' OR (s.id > 0 AND w.id > 0 AND s.id = l.store_id))
@@ -1579,10 +1682,27 @@ def read_stock_balances(receipt_type=None, *, active_only=False, user=None, stor
             params.append(warehouse_id)
         sql += ' ORDER BY l.product_id, l.store_id, l.warehouse_id'
         rows = conn.execute(sql, params).fetchall()
-        return [
+        product_variants = {}
+        for table, product_type_name in (('products', 'finished-product'), ('raw_material_products', 'raw-material')):
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                continue
+            for product in conn.execute(f'SELECT id, attribute_combinations FROM {table}'):
+                try:
+                    combinations = json.loads(product['attribute_combinations'] or '[]')
+                except (TypeError, ValueError):
+                    combinations = []
+                if isinstance(combinations, list):
+                    product_variants[(product_type_name, product['id'])] = {
+                        _stored_variant_id(combo.get('id')): combo.get('name') or ''
+                        for combo in combinations
+                        if isinstance(combo, dict) and _stored_variant_id(combo.get('id'))
+                    }
+        result = [
             {
                 'productType': row['product_type'],
                 'productId': row['product_id'],
+                'variantId': row['variant_id'] or 0,
+                'variantName': product_variants.get((row['product_type'], row['product_id']), {}).get(row['variant_id'] or 0, ''),
                 'warehouseId': row['warehouse_id'],
                 'storeId': row['store_id'],
                 'quantity': round(row['quantity'], 7),
@@ -1597,6 +1717,7 @@ def read_stock_balances(receipt_type=None, *, active_only=False, user=None, stor
                 and can_access_scope(user, 'warehouse', row['warehouse_id'])
             )
         ]
+        return result
 
 
 def read_finished_inventory(*, user, active_only=False, store_id=None, warehouse_id=None, balances=None):
@@ -1605,9 +1726,11 @@ def read_finished_inventory(*, user, active_only=False, store_id=None, warehouse
         balances = read_stock_balances('finished-product', user=user, active_only=active_only,
                                        store_id=store_id, warehouse_id=warehouse_id)
     by_product = defaultdict(list)
+    by_variant = defaultdict(list)
     for balance in balances:
         if balance['productType'] == 'finished-product':
             by_product[balance['productId']].append(balance)
+            by_variant[(balance['productId'], balance.get('variantId') or 0)].append(balance)
 
     with get_db() as conn:
         stores = {row['id'] for row in conn.execute(
@@ -1640,13 +1763,29 @@ def read_finished_inventory(*, user, active_only=False, store_id=None, warehouse
         on_hand = round(sum(row['quantity'] for row in rows), 7)
         reserved = round(sum(row['reservedQuantity'] for row in rows), 7)
         available = round(sum(row['availableQuantity'] for row in rows), 7)
+        combinations = []
+        for combination in product.get('attributeCombinations') or []:
+            if not isinstance(combination, dict):
+                continue
+            variant_id = _stored_variant_id(combination.get('id'))
+            variant_rows = by_variant[(product['id'], variant_id)]
+            combinations.append({
+                **combination,
+                'stock': round(sum(row['quantity'] for row in variant_rows), 7),
+                'onHandQuantity': round(sum(row['quantity'] for row in variant_rows), 7),
+                'reservedQuantity': round(sum(row['reservedQuantity'] for row in variant_rows), 7),
+                'availableQuantity': round(sum(row['availableQuantity'] for row in variant_rows), 7),
+                'stockByWarehouse': variant_rows,
+            })
         result.append({
             **product,
+            'attributeCombinations': combinations,
             'stock': on_hand,   # Legacy response field stays a physical stock number.
             'onHandQuantity': on_hand,
             'reservedQuantity': reserved,
             'availableQuantity': available,
             'stockByWarehouse': rows,
+            'stockByVariant': combinations,
             'minStock': thresholds.get('minStock') or 0,
             'maxStock': thresholds.get('maxStock') or 0,
             'inventoryUpdatedAt': max((row['updatedAt'] or '' for row in rows), default=''),
@@ -1664,6 +1803,7 @@ def list_stock_movements():
         return jsonify({'success': False, 'message': str(exc)}), 400
 
     product_id = request.args.get('productId', type=int)
+    variant_id = request.args.get('variantId', type=int)
     warehouse_id = request.args.get('warehouseId', type=int)
     store_id = request.args.get('storeId', type=int)
     limit = request.args.get('limit', default=200, type=int)
@@ -1743,6 +1883,9 @@ def list_stock_movements():
                   AND movement.movement_type IN ('in', 'out')
         '''
         params = [product_type, product_id]
+        if variant_id is not None:
+            sql += ' AND COALESCE(movement.variant_id, 0) = ?'
+            params.append(variant_id)
         for dimension in ('store', 'warehouse'):
             allowed = accessible_scope_ids(get_current_user(), dimension)
             if allowed is not None:
@@ -1773,6 +1916,7 @@ def list_stock_movements():
                     movement.source_document_no,
                     movement.product_type,
                     movement.product_id,
+                    COALESCE(movement.variant_id, 0) AS variant_id,
                     movement.warehouse_id,
                     movement.store_id,
                     SUM(movement.quantity) AS quantity,
@@ -1813,13 +1957,14 @@ def list_stock_movements():
                     movement.source_document_no,
                     movement.product_type,
                     movement.product_id,
+                    COALESCE(movement.variant_id, 0),
                     movement.warehouse_id,
                     movement.store_id
             ), documents AS (
                 SELECT document_totals.*,
                        SUM(CASE movement_type WHEN 'in' THEN quantity ELSE -quantity END)
                            OVER (
-                               PARTITION BY warehouse_id, store_id ORDER BY {balance_order}
+                               PARTITION BY variant_id, warehouse_id, store_id ORDER BY {balance_order}
                                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
                            ) AS later_change
                 FROM document_totals
@@ -1865,6 +2010,7 @@ def list_stock_movements():
                        SELECT SUM(balance.quantity) FROM stock_balances AS balance
                        WHERE balance.product_type = documents.product_type
                          AND balance.product_id = documents.product_id
+                         AND COALESCE(balance.variant_id, 0) = documents.variant_id
                          AND balance.warehouse_id = documents.warehouse_id
                          AND balance.store_id = documents.store_id
                    ), 0) - COALESCE(documents.later_change, 0) AS balance_after
@@ -1874,6 +2020,25 @@ def list_stock_movements():
         '''
         params.extend([page_size if paginated else limit, (page - 1) * page_size if paginated else 0])
         rows = conn.execute(sql, params).fetchall()
+        product_table = 'raw_material_products' if product_type == 'raw-material' else 'products'
+        variant_names = {}
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (product_table,)
+        ).fetchone():
+            product_row = conn.execute(
+                f'SELECT attribute_combinations FROM {product_table} WHERE id = ?', (product_id,)
+            ).fetchone()
+            if product_row:
+                try:
+                    combinations = json.loads(product_row['attribute_combinations'] or '[]')
+                except (TypeError, ValueError):
+                    combinations = []
+                if isinstance(combinations, list):
+                    variant_names = {
+                        _stored_variant_id(combo.get('id')): combo.get('name') or ''
+                        for combo in combinations
+                        if isinstance(combo, dict) and _stored_variant_id(combo.get('id'))
+                    }
         records = [
             {
                 'movementType': row['movement_type'],
@@ -1884,6 +2049,8 @@ def list_stock_movements():
                 'documentNo': row['source_document_no'],
                 'productType': row['product_type'],
                 'productId': row['product_id'],
+                'variantId': row['variant_id'] or 0,
+                'variantName': variant_names.get(row['variant_id'] or 0, ''),
                 'warehouseId': row['warehouse_id'],
                 'storeId': row['store_id'],
                 'quantity': float(row['quantity'] or 0),

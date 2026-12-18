@@ -85,6 +85,7 @@ def _serialize_item(row):
         'lineNo': item.get('line_no'),
         'productType': item.get('product_type') or 'finished-product',
         'productId': item.get('product_id'),
+        'variantId': int(item.get('variant_id') or 0),
         'productCode': item.get('product_code') or '',
         'goodsName': item.get('goods_name') or '',
         'specification': item.get('specification') or '',
@@ -92,6 +93,7 @@ def _serialize_item(row):
         'warehouseId': item.get('warehouse_id'),
         'packages': round(float(item.get('packages') or 0), 4),
         'quantity': round(float(item.get('quantity') or 0), 4),
+        'conversionRate': float(item['conversion_rate']) if item.get('conversion_rate') is not None else None,
         'price': round(float(item.get('price') or 0), 2),
         'amount': round(float(item.get('amount') or 0), 2),
         'taxRate': round(float(item.get('tax_rate') or 0), 2),
@@ -175,10 +177,34 @@ def _normalize_items(conn, data, product_type):
             continue
         if product_id is not None:
             exists = conn.execute(
-                f'SELECT 1 FROM {table} WHERE id = ?', (product_id,)
+                f'SELECT enable_attributes, attribute_combinations FROM {table} WHERE id = ?',
+                (product_id,),
             ).fetchone()
             if not exists:
                 raise ValueError(f'商品ID {product_id} 不存在')
+        variant_id = _int(raw.get('variantId', raw.get('variant_id')), '商品规格') or 0
+        if variant_id < 0:
+            raise ValueError('商品规格无效')
+        if product_id is not None:
+            try:
+                variants = json.loads(exists['attribute_combinations'] or '[]')
+            except (TypeError, ValueError):
+                variants = []
+            if not isinstance(variants, list):
+                variants = []
+            active_variants = [
+                variant for variant in variants
+                if isinstance(variant, dict) and variant.get('enabled', True) is not False
+            ]
+            if exists['enable_attributes'] and active_variants and not variant_id:
+                raise ValueError('请选择商品规格')
+            if variant_id:
+                selected = next((
+                    variant for variant in variants
+                    if isinstance(variant, dict) and str(variant.get('id')) == str(variant_id)
+                ), None)
+                if not exists['enable_attributes'] or selected is None:
+                    raise ValueError('商品规格不存在，请重新选择')
         quantity = _number(raw.get('quantity'), '数量')
         packages = _number(raw.get('packages'), '件数')
         price = _money(raw.get('price'), '单价')
@@ -192,6 +218,10 @@ def _normalize_items(conn, data, product_type):
             raw.get('taxIncludedPrice', raw.get('tax_included_price')),
             '含税单价',
         )
+        conversion_value = raw.get('conversionRate', raw.get('conversion_rate'))
+        conversion_rate = None if conversion_value in (None, '') else _number(conversion_value, '单位换算比例')
+        if conversion_rate is not None and conversion_rate <= 0:
+            raise ValueError('单位换算比例必须大于0')
         tax_amount = (amount * tax_rate / Decimal('100')).quantize(
             _MONEY_QUANT, rounding=ROUND_HALF_UP
         )
@@ -201,6 +231,8 @@ def _normalize_items(conn, data, product_type):
         normalized.append({
             'product_type': product_type,
             'product_id': product_id,
+            'variant_id': variant_id,
+            'conversion_rate': conversion_rate,
             'product_code': _text(raw.get('productCode', raw.get('code')), 80),
             'goods_name': name,
             'specification': _text(raw.get('specification', raw.get('spec')), 160),
@@ -237,15 +269,15 @@ def _post_return_inventory(conn, return_id, return_number, store_id, item_id, it
     conn.execute(
         '''
         INSERT INTO stock_balances (
-            product_type, product_id, warehouse_id, store_id,
+            product_type, product_id, variant_id, warehouse_id, store_id,
             bin_code, batch_no, quantity, updated_at
-        ) VALUES (?, ?, ?, ?, '', '', ?, ?)
-        ON CONFLICT(product_type, product_id, warehouse_id, store_id, bin_code, batch_no)
+        ) VALUES (?, ?, ?, ?, ?, '', '', ?, ?)
+        ON CONFLICT(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
         DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity,
                       updated_at = excluded.updated_at
         ''',
         (
-            item['product_type'], int(product_id), warehouse_id, int(store_id),
+            item['product_type'], int(product_id), int(item.get('variant_id') or 0), warehouse_id, int(store_id),
             quantity, now,
         ),
     )
@@ -253,13 +285,13 @@ def _post_return_inventory(conn, return_id, return_number, store_id, item_id, it
         '''
         INSERT INTO stock_movements (
             movement_type, receipt_type, source_type, source_document_id, source_document_no,
-            source_item_id, product_type, product_id, warehouse_id, store_id,
+            source_item_id, product_type, product_id, variant_id, warehouse_id, store_id,
             bin_code, batch_no, quantity, unit_price, tax_rate, total_amount, created_at
-        ) VALUES ('in', ?, 'sales_return', ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?)
+        ) VALUES ('in', ?, 'sales_return', ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?)
         ''',
         (
             item['product_type'], int(return_id), return_number, int(item_id),
-            item['product_type'], int(product_id), warehouse_id, int(store_id),
+            item['product_type'], int(product_id), int(item.get('variant_id') or 0), warehouse_id, int(store_id),
             quantity, float(item['price'] or 0), float(item['tax_rate'] or 0),
             float(item['amount'] or 0), now,
         ),
@@ -297,11 +329,11 @@ def _reverse_return_inventory(conn, return_id, return_number):
         balance = conn.execute(
             '''
             SELECT quantity FROM stock_balances
-            WHERE product_type = ? AND product_id = ? AND warehouse_id = ?
+            WHERE product_type = ? AND product_id = ? AND variant_id = ? AND warehouse_id = ?
               AND store_id = ? AND bin_code = ? AND batch_no = ?
             ''',
             (
-                movement['product_type'], movement['product_id'],
+                movement['product_type'], movement['product_id'], movement['variant_id'],
                 movement['warehouse_id'], movement['store_id'],
                 movement['bin_code'], movement['batch_no'],
             ),
@@ -316,11 +348,12 @@ def _reverse_return_inventory(conn, return_id, return_number):
             '''
             UPDATE stock_balances
             SET quantity = quantity - ?, updated_at = ?
-            WHERE product_type = ? AND product_id = ? AND warehouse_id = ?
-              AND store_id = ? AND bin_code = ? AND batch_no = ?
+            WHERE product_type = ? AND product_id = ? AND variant_id = ?
+              AND warehouse_id = ? AND store_id = ? AND bin_code = ? AND batch_no = ?
             ''',
             (
                 quantity, _now(), movement['product_type'], movement['product_id'],
+                movement['variant_id'],
                 movement['warehouse_id'], movement['store_id'],
                 movement['bin_code'], movement['batch_no'],
             ),
@@ -402,19 +435,20 @@ def _insert_return_items(conn, return_id, items, post_inventory=False,
         cursor = conn.execute(
             '''
             INSERT INTO return_order_items (
-                return_id, line_no, product_type, product_id,
+                return_id, line_no, product_type, product_id, variant_id,
                 product_code, goods_name, specification, unit,
-                warehouse_id, packages, quantity, price, amount,
+                warehouse_id, packages, quantity, conversion_rate, price, amount,
                 tax_rate, tax_included_price, tax_amount,
                 tax_included_amount, remark
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''',
             (
                 return_id, line_no, item['product_type'],
-                item['product_id'], item['product_code'],
+                item['product_id'], int(item.get('variant_id') or 0), item['product_code'],
                 item['goods_name'], item['specification'], item['unit'],
                 item['warehouse_id'], float(item['packages']),
-                float(item['quantity']), float(item['price']),
+                float(item['quantity']), float(item['conversion_rate']) if item.get('conversion_rate') is not None else None,
+                float(item['price']),
                 float(item['amount']), float(item['tax_rate']),
                 float(item['tax_included_price']),
                 float(item['tax_amount']),
@@ -659,19 +693,20 @@ def create_return():
                     item_cursor = conn.execute(
                         '''
                         INSERT INTO return_order_items (
-                            return_id, line_no, product_type, product_id,
+                            return_id, line_no, product_type, product_id, variant_id,
                             product_code, goods_name, specification, unit,
-                            warehouse_id, packages, quantity, price, amount,
+                            warehouse_id, packages, quantity, conversion_rate, price, amount,
                             tax_rate, tax_included_price, tax_amount,
                             tax_included_amount, remark
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ''',
                         (
                             return_id, line_no, item['product_type'],
-                            item['product_id'], item['product_code'],
+                            item['product_id'], int(item.get('variant_id') or 0), item['product_code'],
                             item['goods_name'], item['specification'], item['unit'],
                             item['warehouse_id'], float(item['packages']),
-                            float(item['quantity']), float(item['price']),
+                            float(item['quantity']), float(item['conversion_rate']) if item.get('conversion_rate') is not None else None,
+                            float(item['price']),
                             float(item['amount']), float(item['tax_rate']),
                             float(item['tax_included_price']),
                             float(item['tax_amount']),

@@ -198,7 +198,10 @@
               <td class="col-unit">{{ item.unit || '-' }}</td>
               <td v-if="!isRawMaterial" class="col-attributes">
                 <template v-if="item.enableAttributes && item.attributeCombinations?.length">
-                  <div v-for="(combination, index) in item.attributeCombinations" :key="index" class="attribute-row">{{ combination.name }}</div>
+                  <div v-for="(combination, index) in item.attributeCombinations" :key="combination.id ?? index" class="attribute-row">
+                    <span>{{ combination.name }}</span>
+                    <small>在库 {{ formatNumber(combination.onHandQuantity ?? combination.stock) }} {{ item.unit || '' }} · 可用 {{ formatNumber(combination.availableQuantity ?? combination.stock) }} {{ item.unit || '' }}</small>
+                  </div>
                 </template>
                 <span v-else>-</span>
               </td>
@@ -1204,6 +1207,8 @@ th[aria-sort] .sort-icon { color: var(--inv-brand); }
 }
 .attribute-row { height: 27px; line-height: 26px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attribute-row + .attribute-row { border-top: 1px dashed var(--inv-border); }
+.col-attributes .attribute-row { height: auto; min-height: 42px; display: flex; flex-direction: column; justify-content: center; gap: 2px; line-height: 1.35; white-space: normal; }
+.col-attributes .attribute-row small { color: var(--inv-muted); font-size: 10px; }
 .stock-value { font-weight: 650; padding: 3px 6px; border-radius: 5px; white-space: nowrap; }
 .status-badge {
   display: inline-block;

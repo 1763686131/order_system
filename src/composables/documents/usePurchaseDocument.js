@@ -6,12 +6,13 @@ import { filterActiveStores } from '@/utils/storeHelper'
 import { operationKey } from '@/utils/supplierFinance'
 import { DOCUMENT_TYPES, inboundAmounts, isLockedInbound, localDate, money, purchasePayload, validatePurchase } from './documentModels'
 import { useDocumentValidation } from './useDocumentValidation'
+import { purchaseVariants, selectPurchaseVariant } from './purchaseProductLookup'
 import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
 
 const BLANK_ROWS = 8
 let rowKey = 0
 const blankItem = () => ({
-  key: ++rowKey, productType: '',
+  key: ++rowKey, productType: '', variantId: '', variantRequired: false,
   purchaseOrderItemId: '', productId: '', productCode: '', goodsName: '', specification: '', unit: '', warehouseId: '', warehouseName: '', expectedQty: '',
   quantity: '', price: '', precisePrice: '', priceBasis: 'exclusive', taxIncludedPrice: '', taxRate: 0, amount: 0, taxAmount: 0, taxIncludedAmount: 0,
   batchNo: '', binCode: '', remark: ''
@@ -67,6 +68,10 @@ export function usePurchaseDocument(props) {
   const productsForItem = item => productOptions.value.filter(product =>
     product.productType === (item?.productType || inboundType.value)
     && (!product.warehouseId || String(product.warehouseId) === String(item?.warehouseId || form.value.warehouseId)))
+  const selectedProduct = item => item.productId && productOptions.value.find(candidate =>
+    candidate.productType === (item.productType || inboundType.value)
+    && String(candidate.id) === String(item.productId))
+  const variantsForItem = item => purchaseVariants(selectedProduct(item))
   const selectedStore = computed(() => allStores.value.find(item => String(item.id) === String(form.value.storeId)))
   const selectedSupplier = computed(() => suppliers.value.find(item => String(item.id) === String(form.value.supplierId)))
   const selectedWarehouse = computed(() => warehouses.value.find(item => String(item.id) === String(form.value.warehouseId)))
@@ -133,18 +138,23 @@ export function usePurchaseDocument(props) {
     }
     form.value.items = blankRows()
   }
-  const getProductStock = (product, item = {}) => stockBalances.value.filter(balance =>
-    balance.productType === product.productType
-    && String(balance.productId) === String(product.id)
-    && String(balance.storeId) === String(form.value.storeId)
-    && String(balance.warehouseId) === String(item.warehouseId || form.value.warehouseId))
+  const getProductStock = (product, item = {}) => {
+    const hasVariants = purchaseVariants(product).length > 0
+    return stockBalances.value.filter(balance =>
+      balance.productType === product.productType
+      && String(balance.productId) === String(product.id)
+      && (hasVariants && !item.variantId || String(balance.variantId || 0) === String(item.variantId || 0))
+      && String(balance.storeId) === String(form.value.storeId)
+      && String(balance.warehouseId) === String(item.warehouseId || form.value.warehouseId))
     .reduce((sum, balance) => sum + Number(balance.quantity || 0), 0)
+  }
   const onItemWarehouseChange = item => {
     item.warehouseName = warehouses.value.find(warehouse => String(warehouse.id) === String(item.warehouseId))?.name || ''
-    const product = productOptions.value.find(candidate =>
-      candidate.productType === (item.productType || inboundType.value)
-      && String(candidate.id) === String(item.productId))
-    if (product) item.currentStock = getProductStock(product, item)
+    const product = selectedProduct(item)
+    if (product) {
+      item.variantRequired = purchaseVariants(product).length > 0
+      item.currentStock = getProductStock(product, item)
+    }
   }
   const onProductChange = item => {
     const product = productsForItem(item).find(candidate => String(candidate.id) === String(item.productId))
@@ -153,9 +163,9 @@ export function usePurchaseDocument(props) {
       return
     }
     item.productType = product.productType
+    selectPurchaseVariant(item, product)
     item.productCode = product.code || ''
     item.goodsName = product.name || ''
-    item.specification = product.specification || ''
     item.unit = units.value.find(unit => String(unit.id) === String(product.unitId))?.name || product.unit || ''
     item.warehouseId = item.warehouseId || form.value.warehouseId || ''
     item.warehouseName = warehouses.value.find(warehouse => String(warehouse.id) === String(item.warehouseId))?.name || ''
@@ -166,6 +176,11 @@ export function usePurchaseDocument(props) {
     item.currentStock = getProductStock(product, item)
     item.taxRate = form.value.taxEnabled ? 13 : 0
     calculateRow(item)
+  }
+  const onVariantChange = item => {
+    const product = selectedProduct(item)
+    selectPurchaseVariant(item, product, item.variantId)
+    item.currentStock = product ? getProductStock(product, item) : 0
   }
   const addRow = index => form.value.items.splice(index + 1, 0, blankItem())
   const removeRow = index => { if (form.value.items.length > 1) form.value.items.splice(index, 1) }
@@ -217,7 +232,7 @@ export function usePurchaseDocument(props) {
       attachments: data.attachments || [],
       items: (data.items || []).map(item => ({
         ...blankItem(), productType: normalizeInboundType(item.productType || data.type), purchaseOrderItemId: item.purchaseOrderItemId || '', productId: item.productId ? String(item.productId) : '', productCode: item.productCode || '', warehouseId: String(item.warehouseId || data.warehouseId || ''), warehouseName: warehouses.value.find(warehouse => String(warehouse.id) === String(item.warehouseId || data.warehouseId))?.name || '',
-        goodsName: item.productName || item.goodsName || '', specification: item.specification || '', unit: item.unit || '',
+        goodsName: item.productName || item.goodsName || '', variantId: item.variantId ? String(item.variantId) : '', specification: item.specification || '', unit: item.unit || '',
         expectedQty: item.expectedQty ?? '', quantity: item.receivedQty ?? '',
         price: item.unitPrice == null ? '' : Number(Number(item.unitPrice).toFixed(4)), precisePrice: item.unitPrice ?? '',
         priceBasis: item.priceBasis === 'included' ? 'included' : 'exclusive', taxIncludedPrice: item.taxIncludedPrice ?? '',
@@ -251,7 +266,7 @@ export function usePurchaseDocument(props) {
       items: remainingItems.map(item => ({
         ...blankItem(), productType: normalizeInboundType(item.productType), purchaseOrderItemId: item.orderItemId || item.id || '',
         productId: item.productId ? String(item.productId) : '', productCode: item.productCode || '',
-        goodsName: item.productName || '', specification: item.specification || '', unit: item.unit || '',
+        goodsName: item.productName || '', variantId: item.variantId ? String(item.variantId) : '', specification: item.specification || '', unit: item.unit || '',
         warehouseId: item.warehouseId ? String(item.warehouseId) : '', warehouseName: item.warehouseName || '',
         expectedQty: item.remainingQty, quantity: '',
         price: item.unitPrice == null ? '' : Number(Number(item.unitPrice).toFixed(4)), precisePrice: item.unitPrice ?? '',
@@ -277,10 +292,9 @@ export function usePurchaseDocument(props) {
     }
     const data = await request({ url: `/stock-inbounds/${props.documentId}`, method: 'GET' })
     purchaseOrderId.value = data.purchaseOrderId || null
-    if (data.type !== inboundType.value) {
-      setInboundType(data.type)
-    }
-    if (purchaseOrderId.value) await loadData()
+    const typeChanged = data.type !== inboundType.value
+    if (typeChanged) setInboundType(data.type)
+    if (purchaseOrderId.value || typeChanged) await loadData()
     normalizeInbound(data)
     readOnly.value = props.action === 'view' || Boolean(data.procurementAuditedAt)
       || Number(data.payableCount || 0) > 0 || isLockedInbound(form.value.status)
@@ -327,6 +341,7 @@ export function usePurchaseDocument(props) {
       items: Array.isArray(savedForm.items) ? savedForm.items : blankRows()
     }
     purchaseOrderId.value = form.value.purchaseOrderId || null
+    form.value.items.filter(item => item.productId).forEach(onItemWarehouseChange)
     savedDocumentId.value = draft?.savedDocumentId ?? props.documentId
     rowKey = Math.max(rowKey, ...form.value.items.map(item => Number(item.key) || 0))
   }
@@ -408,7 +423,7 @@ export function usePurchaseDocument(props) {
     currentCreatorName, selectedStore, selectedSupplier, selectedWarehouse, documentSource, savedDocumentId, purchaseOrderId, purchaseOrder, saving, loading, loadFailed, readOnly, statusLabel, notice,
     taxEnabled: computed({ get: () => form.value.taxEnabled, set: value => { form.value.taxEnabled = value; form.value.items.forEach(item => { item.taxRate = value ? Number(item.taxRate) || 13 : 0; calculateRow(item) }) } }),
     totalPackages, totalQuantity, totalAmount, totalTaxAmount, totalIncludedAmount, money,
-    addRow, removeRow, calculateRow, onProductChange, onStoreChange, onWarehouseChange, onItemWarehouseChange, save, clearForm, close, showNotice,
+    addRow, removeRow, calculateRow, onProductChange, variantsForItem, onVariantChange, onStoreChange, onWarehouseChange, onItemWarehouseChange, save, clearForm, close, showNotice,
     onQuantityInput: index => calculateRow(form.value.items[index]),
     onPriceInput: index => { const item = form.value.items[index]; item.precisePrice = ''; item.priceBasis = 'exclusive'; calculateRow(item) },
     onTaxRateInput: index => calculateRow(form.value.items[index]),

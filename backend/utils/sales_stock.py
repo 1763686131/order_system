@@ -37,15 +37,41 @@ def ensure_schema(conn):
         CREATE TABLE IF NOT EXISTS sales_stock_reservations (
             order_id INTEGER NOT NULL REFERENCES sales_order_stock(order_id) ON DELETE CASCADE,
             product_id INTEGER NOT NULL,
+            variant_id INTEGER NOT NULL DEFAULT 0,
             store_id INTEGER NOT NULL,
             warehouse_id INTEGER NOT NULL,
             quantity REAL NOT NULL CHECK (quantity > 0),
-            PRIMARY KEY (order_id, product_id, store_id, warehouse_id)
+            PRIMARY KEY (order_id, product_id, variant_id, store_id, warehouse_id)
         )
     ''')
+    reservation_columns = {
+        row['name'] for row in conn.execute('PRAGMA table_info(sales_stock_reservations)')
+    }
+    if 'variant_id' not in reservation_columns:
+        conn.execute('''
+            CREATE TABLE sales_stock_reservations_variant_new (
+                order_id INTEGER NOT NULL REFERENCES sales_order_stock(order_id) ON DELETE CASCADE,
+                product_id INTEGER NOT NULL,
+                variant_id INTEGER NOT NULL DEFAULT 0,
+                store_id INTEGER NOT NULL,
+                warehouse_id INTEGER NOT NULL,
+                quantity REAL NOT NULL CHECK (quantity > 0),
+                PRIMARY KEY (order_id, product_id, variant_id, store_id, warehouse_id)
+            )
+        ''')
+        conn.execute('''
+            INSERT INTO sales_stock_reservations_variant_new (
+                order_id, product_id, variant_id, store_id, warehouse_id, quantity
+            )
+            SELECT order_id, product_id, 0, store_id, warehouse_id, quantity
+            FROM sales_stock_reservations
+        ''')
+        conn.execute('DROP TABLE sales_stock_reservations')
+        conn.execute('ALTER TABLE sales_stock_reservations_variant_new RENAME TO sales_stock_reservations')
+    conn.execute('DROP INDEX IF EXISTS idx_sales_reservations_location')
     conn.execute('''
         CREATE INDEX IF NOT EXISTS idx_sales_reservations_location
-        ON sales_stock_reservations(product_id, store_id, warehouse_id)
+        ON sales_stock_reservations(product_id, variant_id, store_id, warehouse_id)
     ''')
     conn.execute('''
         CREATE TABLE IF NOT EXISTS sales_order_create_requests (
@@ -91,18 +117,22 @@ def stock_revision(state):
 
 def order_reservations(conn, order_id):
     rows = conn.execute('''
-        SELECT product_id, store_id, warehouse_id, quantity
+        SELECT product_id, variant_id, store_id, warehouse_id, quantity
         FROM sales_stock_reservations WHERE order_id = ?
     ''', (order_id,))
     return {_location(row): Decimal(str(row['quantity'])) for row in rows}
 
 
 def _location(row):
-    return row['product_id'], row['store_id'], row['warehouse_id']
+    return row['product_id'], int(row['variant_id'] or 0), row['store_id'], row['warehouse_id']
 
 
 def check_location_scope(user, locations):
-    for _, store_id, warehouse_id in locations:
+    for location in locations:
+        if len(location) == 3:
+            _, store_id, warehouse_id = location
+        else:
+            _, _, store_id, warehouse_id = location
         if not can_access_scope(user, 'store', store_id) or not can_access_scope(user, 'warehouse', warehouse_id):
             raise SalesStockError('无权操作单据明细所在的门店或仓库', 403)
 
@@ -110,35 +140,59 @@ def check_location_scope(user, locations):
 def grouped_items(goods, store_id):
     quantities = defaultdict(Decimal)
     for item in goods:
-        location = (item['product_id'], store_id, item['warehouse_id'])
+        location = (
+            item['product_id'], int(item.get('variant_id') or 0), store_id,
+            item['warehouse_id'],
+        )
         quantities[location] += Decimal(str(item['quantity']))
     return dict(quantities)
 
 
 def _available(conn, location, exclude_order=0):
+    product_id, variant_id, store_id, warehouse_id = location
     row = conn.execute('''
         SELECT (
             SELECT COALESCE(SUM(quantity), 0) FROM stock_balances
-            WHERE product_type = 'finished-product' AND product_id = ? AND store_id = ? AND warehouse_id = ?
+            WHERE product_type = 'finished-product' AND product_id = ? AND variant_id = ?
+              AND store_id = ? AND warehouse_id = ?
         ), (
             SELECT COALESCE(SUM(quantity), 0) FROM sales_stock_reservations
-            WHERE product_id = ? AND store_id = ? AND warehouse_id = ? AND order_id <> ?
+            WHERE product_id = ? AND variant_id = ? AND store_id = ? AND warehouse_id = ? AND order_id <> ?
         )
-    ''', (*location, *location, exclude_order)).fetchone()
+    ''', (product_id, variant_id, store_id, warehouse_id,
+          product_id, variant_id, store_id, warehouse_id, exclude_order)).fetchone()
     return Decimal(str(row[0])) - Decimal(str(row[1])), Decimal(str(row[1]))
 
 
 def _location_label(conn, location):
-    product_id, _, warehouse_id = location
+    product_id, variant_id, _, warehouse_id = location
     row = conn.execute('''
-        SELECT products.name, warehouses.name AS warehouse_name
+        SELECT products.name, products.attribute_combinations, warehouses.name AS warehouse_name
         FROM products CROSS JOIN warehouses WHERE products.id = ? AND warehouses.id = ?
     ''', (product_id, warehouse_id)).fetchone()
-    return f'「{row["warehouse_name"]} / {row["name"]}」' if row else '该仓商品'
+    if not row:
+        return '该仓商品'
+    variant_name = ''
+    if variant_id:
+        import json
+        try:
+            variants = json.loads(row['attribute_combinations'] or '[]')
+        except (TypeError, ValueError):
+            variants = []
+        variant_name = next((
+            str(variant.get('name') or '').strip()
+            for variant in variants
+            if int(variant.get('id') or 0) == variant_id
+        ), '')
+    suffix = f' / {variant_name}' if variant_name else ''
+    return f'「{row["warehouse_name"]} / {row["name"]}{suffix}」'
 
 
 def _check_posting_warehouse(conn, location):
-    _, store_id, warehouse_id = location
+    if len(location) == 3:
+        _, store_id, warehouse_id = location
+    else:
+        _, _, store_id, warehouse_id = location
     warehouse = conn.execute('SELECT store_id FROM warehouses WHERE id = ?', (warehouse_id,)).fetchone()
     if warehouse is None or warehouse['store_id'] != store_id:
         raise SalesStockError('库存记录的仓库归属已变动，请先核对仓库')
@@ -157,8 +211,8 @@ def ensure_stock_removable(conn, row, quantity):
 def _write_reservations(conn, order_id, quantities):
     conn.execute('DELETE FROM sales_stock_reservations WHERE order_id = ?', (order_id,))
     conn.executemany('''
-        INSERT INTO sales_stock_reservations (order_id, product_id, store_id, warehouse_id, quantity)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO sales_stock_reservations (order_id, product_id, variant_id, store_id, warehouse_id, quantity)
+        VALUES (?, ?, ?, ?, ?, ?)
     ''', ((order_id, *location, float(quantity)) for location, quantity in quantities.items()))
 
 
@@ -167,7 +221,7 @@ def reserve_order(conn, order_id, quantities, user):
     check_location_scope(user, before.keys() | quantities.keys())
     negative_allowed = allow_negative_stock(conn)
     for location, quantity in quantities.items():
-        product_id, store_id, warehouse_id = location
+        product_id, variant_id, store_id, warehouse_id = location
         warehouse = conn.execute('''
             SELECT w.store_id, w.status, s.status AS store_status
             FROM warehouses w JOIN stores s ON s.id = w.store_id WHERE w.id = ?
@@ -178,8 +232,43 @@ def reserve_order(conn, order_id, quantities, user):
                 (warehouse['status'] != 'active' or warehouse['store_status'] != 'active'))
         ):
             raise SalesStockError('商品仓库必须属于单据门店，新增预占须使用启用的门店和仓库', 400)
-        if conn.execute('SELECT 1 FROM products WHERE id = ?', (product_id,)).fetchone() is None:
+        product = conn.execute(
+            'SELECT enable_attributes, attribute_combinations FROM products WHERE id = ?',
+            (product_id,),
+        ).fetchone()
+        if product is None:
             raise SalesStockError(f'商品 ID {product_id} 不存在', 400)
+        if product['enable_attributes']:
+            import json
+            try:
+                variants = json.loads(product['attribute_combinations'] or '[]')
+            except (TypeError, ValueError):
+                variants = []
+            if not isinstance(variants, list):
+                variants = []
+            active_variants = [
+                variant for variant in variants
+                if isinstance(variant, dict) and variant.get('enabled', True) is not False
+            ]
+            selected = None
+            for variant in variants:
+                if not isinstance(variant, dict):
+                    continue
+                try:
+                    candidate_id = int(variant.get('id') or 0)
+                except (TypeError, ValueError):
+                    continue
+                if candidate_id == variant_id:
+                    selected = variant
+                    break
+            if active_variants and not variant_id:
+                raise SalesStockError('请选择商品规格', 400)
+            if variant_id and selected is None:
+                raise SalesStockError('商品规格已停用或不存在，请重新选择规格', 400)
+            if variant_id and selected.get('enabled', True) is False and quantity > before.get(location, Decimal(0)):
+                raise SalesStockError('商品规格已停用或不存在，请重新选择规格', 400)
+        elif variant_id:
+            raise SalesStockError('该商品没有可用规格，请重新选择商品', 400)
         if not negative_allowed and quantity > before.get(location, 0):
             _check_stock(conn, location, quantity, order_id)
     conn.execute('INSERT OR IGNORE INTO sales_order_stock (order_id) VALUES (?)', (order_id,))
@@ -216,16 +305,16 @@ def match_quantities(left, right):
 
 
 def _stock_movement(conn, order, cycle, row, quantity, now, *, reversal=False):
-    product_id, store_id, warehouse_id = _location(row)
+    product_id, variant_id, store_id, warehouse_id = _location(row)
     conn.execute('''
         INSERT INTO stock_movements (
             movement_type, receipt_type, source_type, source_document_id, source_document_no,
-            source_item_id, product_type, product_id, store_id, warehouse_id, bin_code, batch_no,
+            source_item_id, product_type, product_id, variant_id, store_id, warehouse_id, bin_code, batch_no,
             quantity, created_at
-        ) VALUES (?, 'finished-product', ?, ?, ?, ?, 'finished-product', ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, 'finished-product', ?, ?, ?, ?, 'finished-product', ?, ?, ?, ?, ?, ?, ?, ?)
     ''', (
         'in' if reversal else 'out', REVERSAL_SOURCE if reversal else SHIPMENT_SOURCE,
-        order['id'], order['order_number'], cycle, product_id, store_id, warehouse_id,
+        order['id'], order['order_number'], cycle, product_id, variant_id, store_id, warehouse_id,
         row['bin_code'], row['batch_no'], float(quantity), now,
     ))
     # Keep the old balance as a historical comparator at the same physical event.
@@ -239,10 +328,10 @@ def _stock_movement(conn, order, cycle, row, quantity, now, *, reversal=False):
 
 def _adjust_balance(conn, row, quantity, now):
     conn.execute('''
-        INSERT INTO stock_balances (product_type, product_id, store_id, warehouse_id,
+        INSERT INTO stock_balances (product_type, product_id, variant_id, store_id, warehouse_id,
             bin_code, batch_no, quantity, updated_at)
-        VALUES ('finished-product', ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(product_type, product_id, warehouse_id, store_id, bin_code, batch_no)
+        VALUES ('finished-product', ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
         DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity, updated_at = excluded.updated_at
     ''', (*_location(row), row['bin_code'], row['batch_no'], float(quantity), now))
 
@@ -264,7 +353,7 @@ def ship_order(conn, order, state, user):
             _check_stock(conn, location, quantity, order_id)
         balances = conn.execute('''
             SELECT * FROM stock_balances WHERE product_type = 'finished-product' AND product_id = ?
-                AND store_id = ? AND warehouse_id = ? AND quantity > 0 ORDER BY id
+                AND variant_id = ? AND store_id = ? AND warehouse_id = ? AND quantity > 0 ORDER BY id
         ''', location).fetchall()
         remaining = quantity
         for row in balances:
@@ -282,9 +371,10 @@ def ship_order(conn, order, state, user):
                 raise SalesStockError('分仓在库明细不足，发货未过账', code='insufficient_stock')
             # Unfulfilled quantity has no physical lot or bin. Post the shortage separately
             # so replenishments affect the warehouse total and reversal restores every allocation.
-            product_id, store_id, warehouse_id = location
+            product_id, variant_id, store_id, warehouse_id = location
             shortage_row = {
-                'product_id': product_id, 'store_id': store_id, 'warehouse_id': warehouse_id,
+                'product_id': product_id, 'variant_id': variant_id,
+                'store_id': store_id, 'warehouse_id': warehouse_id,
                 'bin_code': '', 'batch_no': '',
             }
             _adjust_balance(conn, shortage_row, -shortfall, now)

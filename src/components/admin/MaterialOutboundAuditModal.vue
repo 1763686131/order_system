@@ -348,6 +348,28 @@
                     <div v-if="hasMaterial(row) && row.finishedProductId" class="combined-spec finished-spec">
                       {{ row.finishedSpecification || '-' }}
                     </div>
+                    <template v-if="hasMaterial(row) && finishedVariantsFor(row.finishedProductId, row.finishedVariantId).length">
+                      <select
+                        v-model="row.finishedVariantId"
+                        class="table-input"
+                        :class="{ invalid: rowErrors[index]?.finishedVariantId }"
+                        :disabled="!editing || saving || !finishedLinked"
+                        aria-label="成品属性"
+                        @change="selectFinishedVariant(row)"
+                      >
+                        <option value="">请选择属性</option>
+                        <option
+                          v-for="variant in finishedVariantsFor(row.finishedProductId, row.finishedVariantId)"
+                          :key="variant.id"
+                          :value="String(variant.id)"
+                        >
+                          {{ variant.name }}{{ variant.enabled === false ? '（已停用）' : '' }}
+                        </option>
+                      </select>
+                      <small v-if="rowErrors[index]?.finishedVariantId" class="cell-error">
+                        {{ rowErrors[index].finishedVariantId }}
+                      </small>
+                    </template>
                   </td>
                   <td>
                     <template v-if="hasMaterial(row)">
@@ -654,6 +676,8 @@ const makeRow = (item, index = 0) => {
     finishedProductQuery: source.finishedProductName || '',
     finishedProductCode: source.finishedProductCode || '',
     finishedSpecification: source.finishedProductSpecification || '',
+    finishedVariantId: source.finishedVariantId ? String(source.finishedVariantId) : '',
+    finishedVariantName: source.finishedVariantName || '',
     finishedUnit: source.finishedProductUnit || '',
     finishedWarehouseId: source.finishedWarehouseId ? String(source.finishedWarehouseId) : '',
     finishedWarehouseName: source.finishedWarehouseName || '',
@@ -750,9 +774,24 @@ const filteredFinishedProducts = (query, row) => {
   })
 }
 
+const finishedVariantsFor = (productId, selectedVariantId = '') => {
+  const product = finishedProducts.value.find(item => String(item.id) === String(productId))
+  if (!product?.enableAttributes) return []
+  const variants = Array.isArray(product?.attributeCombinations) ? product.attributeCombinations : []
+  return variants.filter(variant => (
+    variant.enabled !== false || String(variant.id) === String(selectedVariantId)
+  ))
+}
+
+const needsFinishedVariant = row => {
+  const product = finishedProducts.value.find(item => String(item.id) === String(row.finishedProductId))
+  return Boolean(product?.enableAttributes && (product.attributeCombinations || []).some(variant => variant.enabled !== false))
+}
+
 const stockFor = (productId, warehouseId, storeId) => stockBalances.value
   .filter(item => (
     String(item.productId) === String(productId)
+    && String(item.variantId || item.variant_id || 0) === '0'
     && String(item.warehouseId) === String(warehouseId)
     && String(item.storeId) === String(storeId)
   ))
@@ -822,6 +861,10 @@ const loadOptions = async () => {
         row.finishedProductCode = finishedProduct.code || ''
         row.finishedSpecification = finishedProduct.specification || ''
         row.finishedUnit = productUnit(finishedProduct)
+        const selectedVariant = (finishedProduct.attributeCombinations || []).find(
+          variant => String(variant.id) === String(row.finishedVariantId)
+        )
+        if (selectedVariant) row.finishedVariantName = selectedVariant.name || row.finishedVariantName
       }
     })
     refreshAllStock()
@@ -879,12 +922,27 @@ const selectFinishedProduct = (product, index) => {
   row.finishedProductQuery = product.name || ''
   row.finishedProductCode = product.code || ''
   row.finishedSpecification = product.specification || ''
+  row.finishedVariantId = ''
+  row.finishedVariantName = ''
   row.finishedUnit = productUnit(product)
   row.finishedWarehouseName = availableWarehouses.value.find(
     item => String(item.id) === String(row.finishedWarehouseId)
   )?.name || ''
-  rowErrors.value[index] = { ...(rowErrors.value[index] || {}), finishedProductId: '' }
+  rowErrors.value[index] = {
+    ...(rowErrors.value[index] || {}),
+    finishedProductId: '',
+    finishedVariantId: ''
+  }
   activePicker.value = ''
+}
+
+const selectFinishedVariant = row => {
+  const variant = finishedVariantsFor(row.finishedProductId, row.finishedVariantId)
+    .find(item => String(item.id) === String(row.finishedVariantId))
+  row.finishedVariantName = variant?.name || ''
+  if (rowErrors.value[rows.value.indexOf(row)]) {
+    rowErrors.value[rows.value.indexOf(row)].finishedVariantId = ''
+  }
 }
 
 const toggleFinishedLink = () => {
@@ -898,6 +956,8 @@ const toggleFinishedLink = () => {
       row.finishedProductQuery = ''
       row.finishedProductCode = ''
       row.finishedSpecification = ''
+      row.finishedVariantId = ''
+      row.finishedVariantName = ''
       row.finishedUnit = ''
       row.finishedWarehouseId = ''
       row.finishedWarehouseName = ''
@@ -999,6 +1059,10 @@ const validate = () => {
         rowError.finishedProductId = '请选择成品商品'
         valid = false
       }
+      if (needsFinishedVariant(row) && !row.finishedVariantId) {
+        rowError.finishedVariantId = '请选择成品属性'
+        valid = false
+      }
       if (!row.finishedWarehouseId) {
         rowError.finishedWarehouseId = '请选择入库仓库'
         valid = false
@@ -1043,12 +1107,14 @@ const submitChanges = async () => {
     const finishedPayload = finishedLinked.value
       ? {
           finishedProductId: Number(firstRow?.finishedProductId || 0),
+          finishedVariantId: Number(firstRow?.finishedVariantId || 0),
           finishedWarehouseId: Number(firstRow?.finishedWarehouseId || 0),
           finishedQuantity: Number(firstRow?.finishedQuantity || 0),
           finishedRemark: firstRow?.finishedRemark || firstRow?.remark || primaryRemark.value
         }
       : {
           finishedProductId: 0,
+          finishedVariantId: 0,
           finishedWarehouseId: 0,
           finishedQuantity: 0,
           finishedRemark: ''
@@ -1068,6 +1134,7 @@ const submitChanges = async () => {
         ...(finishedLinked.value
           ? {
               finishedProductId: Number(row.finishedProductId),
+              finishedVariantId: Number(row.finishedVariantId || 0),
               finishedWarehouseId: Number(row.finishedWarehouseId),
               finishedQuantity: Number(row.finishedQuantity),
               finishedRemark: row.finishedRemark || row.remark || primaryRemark.value

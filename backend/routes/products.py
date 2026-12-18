@@ -255,6 +255,83 @@ def get_products():
     data = read_products()
     return jsonify(data.get('products', []))
 
+
+def _normalize_attribute_combinations(combinations, previous=None):
+    """Keep stable, product-local IDs and valid unit conversions on variants."""
+    if not isinstance(combinations, list):
+        return []
+
+    previous_by_name = {
+        str(combo.get('name') or '').strip(): combo
+        for combo in (previous or [])
+        if isinstance(combo, dict) and str(combo.get('name') or '').strip()
+    }
+    known_ids = []
+    for combo in [*(previous or []), *combinations]:
+        if not isinstance(combo, dict):
+            continue
+        try:
+            value = int(combo.get('id'))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            known_ids.append(value)
+    next_id = max(known_ids, default=0) + 1
+    used_ids = set()
+    normalized = []
+
+    for raw_combo in combinations:
+        if not isinstance(raw_combo, dict):
+            continue
+        combo = dict(raw_combo)
+        name = str(combo.get('name') or '').strip()
+        try:
+            variant_id = int(combo.get('id'))
+        except (TypeError, ValueError):
+            variant_id = 0
+        if variant_id <= 0:
+            try:
+                variant_id = int(previous_by_name.get(name, {}).get('id'))
+            except (TypeError, ValueError):
+                variant_id = 0
+        if variant_id <= 0 or variant_id in used_ids:
+            while next_id in used_ids:
+                next_id += 1
+            variant_id = next_id
+            next_id += 1
+        used_ids.add(variant_id)
+        combo['id'] = variant_id
+
+        raw_conversions = combo.get('unitConversions')
+        conversions = []
+        if isinstance(raw_conversions, list):
+            for conversion in raw_conversions:
+                if not isinstance(conversion, dict):
+                    continue
+                try:
+                    from_unit_id = int(conversion.get('fromUnitId'))
+                    value = float(conversion.get('value'))
+                except (TypeError, ValueError):
+                    continue
+                if from_unit_id > 0 and isfinite(value) and value > 0:
+                    conversions.append({'fromUnitId': from_unit_id, 'value': value})
+        combo['unitConversions'] = conversions
+        normalized.append(combo)
+
+    return normalized
+
+
+def _variant_has_references(conn, product_id, variant_id):
+    checks = (
+        "SELECT 1 FROM stock_balances WHERE product_type = 'finished-product' AND product_id = ? AND variant_id = ? AND quantity <> 0 LIMIT 1",
+        "SELECT 1 FROM stock_movements WHERE product_type = 'finished-product' AND product_id = ? AND variant_id = ? LIMIT 1",
+        "SELECT 1 FROM stock_inbound_items WHERE product_type = 'finished-product' AND product_id = ? AND variant_id = ? LIMIT 1",
+        "SELECT 1 FROM purchase_order_items WHERE product_type = 'finished-product' AND product_id = ? AND variant_id = ? LIMIT 1",
+        "SELECT 1 FROM return_order_items WHERE product_type = 'finished-product' AND product_id = ? AND variant_id = ? LIMIT 1",
+        "SELECT 1 FROM sales_stock_reservations WHERE product_id = ? AND variant_id = ? LIMIT 1",
+    )
+    return any(conn.execute(sql, (product_id, variant_id)).fetchone() for sql in checks)
+
 @products_bp.route('', methods=['POST'])
 def add_product():
     """添加商品"""
@@ -277,7 +354,9 @@ def add_product():
         'warehouseCategories': req_data.get('warehouseCategories', {}),
         'unitConversions': req_data.get('unitConversions', []),
         'enableAttributes': req_data.get('enableAttributes', False),
-        'attributeCombinations': req_data.get('attributeCombinations', []),
+        'attributeCombinations': _normalize_attribute_combinations(
+            req_data.get('attributeCombinations', [])
+        ),
         'createdAt': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     }
 
@@ -292,6 +371,56 @@ def update_product(product_id):
     data = read_products()
     products = data.get('products', [])
     found = False
+    with get_db() as conn:
+        for product in products:
+            if product['id'] != product_id:
+                continue
+            previous_combinations = product.get('attributeCombinations') or []
+            next_combinations = _normalize_attribute_combinations(
+                req_data.get('attributeCombinations', []), previous_combinations,
+            )
+            if product.get('enableAttributes') and not req_data.get('enableAttributes', False):
+                has_referenced_variant = False
+                for combo in previous_combinations:
+                    if not isinstance(combo, dict):
+                        continue
+                    try:
+                        variant_id = int(combo.get('id') or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if variant_id > 0 and _variant_has_references(conn, product_id, variant_id):
+                        has_referenced_variant = True
+                        break
+                if has_referenced_variant:
+                    return jsonify({
+                        'success': False,
+                        'message': '该商品的规格已有库存或单据记录，不能停用属性。请先处理各规格库存。',
+                    }), 409
+            next_by_id = {
+                int(combo['id']): combo for combo in next_combinations
+                if isinstance(combo, dict) and int(combo.get('id') or 0) > 0
+            }
+            for previous in previous_combinations:
+                if not isinstance(previous, dict):
+                    continue
+                try:
+                    variant_id = int(previous.get('id') or 0)
+                except (TypeError, ValueError):
+                    continue
+                if variant_id <= 0 or not _variant_has_references(conn, product_id, variant_id):
+                    continue
+                updated = next_by_id.get(variant_id)
+                if updated is None:
+                    return jsonify({
+                        'success': False,
+                        'message': f'规格“{previous.get("name") or variant_id}”已有库存或单据记录，不能删除。请停用该规格。',
+                    }), 409
+                if str(updated.get('name') or '').strip() != str(previous.get('name') or '').strip():
+                    return jsonify({
+                        'success': False,
+                        'message': f'规格“{previous.get("name") or variant_id}”已有库存或单据记录，名称不能修改。请停用旧规格并新增规格。',
+                    }), 409
+            break
 
     for product in products:
         if product['id'] == product_id:
@@ -309,7 +438,7 @@ def update_product(product_id):
             product['warehouseCategories'] = req_data.get('warehouseCategories', {})
             product['unitConversions'] = req_data.get('unitConversions', [])
             product['enableAttributes'] = req_data.get('enableAttributes', False)
-            product['attributeCombinations'] = req_data.get('attributeCombinations', [])
+            product['attributeCombinations'] = next_combinations
             product['updatedAt'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             break
 

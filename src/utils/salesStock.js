@@ -1,9 +1,17 @@
-export const getSalesStock = (product, storeId, warehouseId) => {
+export const getSalesStock = (product, storeId, warehouseId, variantId = null) => {
   if (!storeId || !warehouseId) return 0
-  const balance = product?.stockByWarehouse?.find(row =>
-    String(row.storeId) === String(storeId) && String(row.warehouseId) === String(warehouseId)
-  )
-  return Number(balance?.availableQuantity) || 0
+  const hasSelectedVariant = variantId !== null && variantId !== undefined && variantId !== ''
+  const variant = hasSelectedVariant
+    ? product?.attributeCombinations?.find(item => String(item.id) === String(variantId))
+    : null
+  const balances = hasSelectedVariant ? (variant?.stockByWarehouse || []) : (product?.stockByWarehouse || [])
+  return balances.reduce((total, row) => {
+    if (
+      String(row.storeId) !== String(storeId) ||
+      String(row.warehouseId) !== String(warehouseId)
+    ) return total
+    return total + (Number(row.availableQuantity) || 0)
+  }, 0)
 }
 
 export const salesProductMatchesLocation = (product, storeId, warehouseId) => {

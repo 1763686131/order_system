@@ -1,6 +1,22 @@
 // Raw materials and finished products use independent ID sequences.
 const productKey = (type, id) => `${type}:${id}`
 
+export function purchaseVariants(product) {
+  if (!product?.enableAttributes || !Array.isArray(product.attributeCombinations)) return []
+  return product.attributeCombinations.filter(variant => variant && variant.enabled !== false)
+}
+
+// Variant IDs are local to the product. A new selection must not inherit the old ID.
+export function selectPurchaseVariant(item, product, variantId) {
+  const variants = purchaseVariants(product)
+  const variant = variantId === undefined && variants.length === 1
+    ? variants[0]
+    : variants.find(candidate => String(candidate.id) === String(variantId))
+  item.variantId = variant ? String(variant.id) : ''
+  item.variantRequired = variants.length > 0
+  item.specification = variant?.name || product?.specification || ''
+}
+
 export function indexPurchaseProducts(products) {
   const byId = new Map()
   const entries = []
@@ -9,7 +25,7 @@ export function indexPurchaseProducts(products) {
     byId.set(productKey(product.productType, product.id), product)
     entries.push({
       product,
-      fields: [product.code, product.name, product.specification].filter(Boolean)
+      fields: [product.code, product.name, product.specification, ...purchaseVariants(product).map(variant => variant.name)].filter(Boolean)
         .map(value => String(value).toLowerCase())
     })
   }
@@ -39,10 +55,21 @@ export function indexPurchaseStock(balances, storeId) {
     const quantity = Number(balance.quantity) || 0
     add(key, quantity)
     add(`${key}:${balance.warehouseId}`, quantity)
+    const variantKey = `${key}:variant:${Number(balance.variantId ?? balance.variant_id) || 0}`
+    add(variantKey, quantity)
+    add(`${variantKey}:${balance.warehouseId}`, quantity)
   }
   return (product, item = {}) => {
-    if (!balances.length) return Number(product?.currentStock ?? product?.stock ?? 0)
+    const variantId = item.productId && (String(product?.id) !== String(item.productId)
+      || (item.productType || 'raw-material') !== product?.productType) ? 0 : Number(item.variantId)
+    if (!balances.length) {
+      const source = variantId
+        ? purchaseVariants(product).find(variant => Number(variant.id) === variantId)
+        : product
+      return Number(source?.currentStock ?? source?.stock ?? 0)
+    }
     const key = productKey(product?.productType || '', product?.id)
-    return quantities.get(item.warehouseId ? `${key}:${item.warehouseId}` : key) ?? 0
+    const baseKey = variantId ? `${key}:variant:${variantId}` : key
+    return quantities.get(item.warehouseId ? `${baseKey}:${item.warehouseId}` : baseKey) ?? 0
   }
 }

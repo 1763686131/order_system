@@ -1755,6 +1755,7 @@ def _ensure_stock_inbound_schema(conn):
                 line_no INTEGER NOT NULL,
                 product_type TEXT NOT NULL,
                 product_id INTEGER,
+                variant_id INTEGER NOT NULL DEFAULT 0,
                 warehouse_id INTEGER,
                 product_code TEXT,
                 product_name TEXT,
@@ -1778,6 +1779,8 @@ def _ensure_stock_inbound_schema(conn):
         }
         if 'warehouse_id' not in inbound_item_columns:
             cursor.execute('ALTER TABLE stock_inbound_items ADD COLUMN warehouse_id INTEGER')
+        if 'variant_id' not in inbound_item_columns:
+            cursor.execute('ALTER TABLE stock_inbound_items ADD COLUMN variant_id INTEGER NOT NULL DEFAULT 0')
         if 'tax_included_price' not in inbound_item_columns:
             cursor.execute('ALTER TABLE stock_inbound_items ADD COLUMN tax_included_price REAL')
         cursor.execute(
@@ -1791,19 +1794,51 @@ def _ensure_stock_inbound_schema(conn):
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 product_type TEXT NOT NULL,
                 product_id INTEGER NOT NULL,
+                variant_id INTEGER NOT NULL DEFAULT 0,
                 warehouse_id INTEGER NOT NULL DEFAULT 0,
                 store_id INTEGER NOT NULL DEFAULT 0,
                 bin_code TEXT NOT NULL DEFAULT '',
                 batch_no TEXT NOT NULL DEFAULT '',
                 quantity REAL NOT NULL DEFAULT 0,
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(product_type, product_id, warehouse_id, store_id, bin_code, batch_no)
+                UNIQUE(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
             )
             """
         )
+        balance_columns = {
+            row['name'] for row in cursor.execute('PRAGMA table_info(stock_balances)')
+        }
+        if 'variant_id' not in balance_columns:
+            cursor.execute('''
+                CREATE TABLE stock_balances_variant_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    product_type TEXT NOT NULL,
+                    product_id INTEGER NOT NULL,
+                    variant_id INTEGER NOT NULL DEFAULT 0,
+                    warehouse_id INTEGER NOT NULL DEFAULT 0,
+                    store_id INTEGER NOT NULL DEFAULT 0,
+                    bin_code TEXT NOT NULL DEFAULT '',
+                    batch_no TEXT NOT NULL DEFAULT '',
+                    quantity REAL NOT NULL DEFAULT 0,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
+                )
+            ''')
+            cursor.execute('''
+                INSERT INTO stock_balances_variant_new (
+                    id, product_type, product_id, variant_id, warehouse_id, store_id,
+                    bin_code, batch_no, quantity, updated_at
+                )
+                SELECT id, product_type, product_id, 0, warehouse_id, store_id,
+                    bin_code, batch_no, quantity, updated_at
+                FROM stock_balances
+            ''')
+            cursor.execute('DROP TABLE stock_balances')
+            cursor.execute('ALTER TABLE stock_balances_variant_new RENAME TO stock_balances')
+        cursor.execute('DROP INDEX IF EXISTS idx_stock_balances_lookup')
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_stock_balances_lookup "
-            "ON stock_balances(product_type, product_id, warehouse_id)"
+            "ON stock_balances(product_type, product_id, variant_id, warehouse_id)"
         )
 
         cursor.execute(
@@ -1818,6 +1853,7 @@ def _ensure_stock_inbound_schema(conn):
                 source_item_id INTEGER,
                 product_type TEXT NOT NULL,
                 product_id INTEGER NOT NULL,
+                variant_id INTEGER NOT NULL DEFAULT 0,
                 warehouse_id INTEGER NOT NULL DEFAULT 0,
                 store_id INTEGER NOT NULL DEFAULT 0,
                 bin_code TEXT NOT NULL DEFAULT '',
@@ -1837,9 +1873,12 @@ def _ensure_stock_inbound_schema(conn):
             cursor.execute(
                 "ALTER TABLE stock_movements ADD COLUMN source_type TEXT NOT NULL DEFAULT 'legacy'"
             )
+        if 'variant_id' not in movement_columns:
+            cursor.execute('ALTER TABLE stock_movements ADD COLUMN variant_id INTEGER NOT NULL DEFAULT 0')
+        cursor.execute('DROP INDEX IF EXISTS idx_stock_movements_product')
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_stock_movements_product "
-            "ON stock_movements(product_type, product_id, warehouse_id, created_at DESC)"
+            "ON stock_movements(product_type, product_id, variant_id, warehouse_id, created_at DESC)"
         )
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_stock_movements_source "
@@ -2039,6 +2078,7 @@ def _ensure_purchase_order_schema(conn):
                 line_no INTEGER NOT NULL,
                 product_type TEXT NOT NULL DEFAULT 'raw-material',
                 product_id INTEGER,
+                variant_id INTEGER NOT NULL DEFAULT 0,
                 supplier_id INTEGER,
                 warehouse_id INTEGER,
                 category_id INTEGER,
@@ -2064,6 +2104,8 @@ def _ensure_purchase_order_schema(conn):
         }
         if 'supplier_id' not in purchase_item_columns:
             cursor.execute('ALTER TABLE purchase_order_items ADD COLUMN supplier_id INTEGER')
+        if 'variant_id' not in purchase_item_columns:
+            cursor.execute('ALTER TABLE purchase_order_items ADD COLUMN variant_id INTEGER NOT NULL DEFAULT 0')
         if 'warehouse_id' not in purchase_item_columns:
             cursor.execute('ALTER TABLE purchase_order_items ADD COLUMN warehouse_id INTEGER')
         if 'category_id' not in purchase_item_columns:
@@ -2253,6 +2295,8 @@ def _ensure_material_outbound_schema(conn):
             "stock_before": "REAL",
             "stock_after": "REAL",
             "finished_product_id": "INTEGER",
+            "finished_variant_id": "INTEGER NOT NULL DEFAULT 0",
+            "finished_variant_name": "TEXT NOT NULL DEFAULT ''",
             "finished_product_code": "TEXT",
             "finished_product_name": "TEXT",
             "finished_product_specification": "TEXT",
@@ -2459,6 +2503,7 @@ def _ensure_return_schema(conn):
                 line_no INTEGER NOT NULL,
                 product_type TEXT NOT NULL DEFAULT 'finished-product',
                 product_id INTEGER,
+                variant_id INTEGER NOT NULL DEFAULT 0,
                 product_code TEXT NOT NULL DEFAULT '',
                 goods_name TEXT NOT NULL DEFAULT '',
                 specification TEXT NOT NULL DEFAULT '',
@@ -2466,6 +2511,7 @@ def _ensure_return_schema(conn):
                 warehouse_id INTEGER,
                 packages REAL NOT NULL DEFAULT 0,
                 quantity REAL NOT NULL DEFAULT 0,
+                conversion_rate REAL,
                 price REAL NOT NULL DEFAULT 0,
                 amount REAL NOT NULL DEFAULT 0,
                 tax_rate REAL NOT NULL DEFAULT 0,
@@ -2477,6 +2523,13 @@ def _ensure_return_schema(conn):
             )
             """
         )
+        return_item_columns = {
+            row['name'] for row in cursor.execute('PRAGMA table_info(return_order_items)')
+        }
+        if 'variant_id' not in return_item_columns:
+            cursor.execute('ALTER TABLE return_order_items ADD COLUMN variant_id INTEGER NOT NULL DEFAULT 0')
+        if 'conversion_rate' not in return_item_columns:
+            cursor.execute('ALTER TABLE return_order_items ADD COLUMN conversion_rate REAL')
         cursor.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_return_orders_filter

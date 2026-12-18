@@ -224,7 +224,22 @@
                 </td>
                 <td v-if="isPurchaseApplication" class="purchase-stock-cell">{{ applicationStockLabel(item) }}</td>
                 <td v-if="isPurchaseOrder" class="muted" :title="item.productCode">{{ item.productCode }}</td>
-                <td><input v-model="item[ui.config.specField]" type="text" readonly /></td>
+                <td>
+                  <select
+                    v-if="supportsVariantSelection && variantsForItem(item).length"
+                    :value="item.variantId || ''"
+                    :disabled="fieldsDisabled || ui.lockRequestedItems || (isPurchase && Boolean(ui.purchaseOrderId))"
+                    :ref="element => setFieldRef(`item-spec-${index}`, element)"
+                    class="purchase-cell-select"
+                    :aria-label="`第${index + 1}行商品规格`"
+                    @change="selectItemVariant(item, index, $event); dismissHint(`item-spec-${index}`)"
+                  >
+                    <option value="">请选择规格</option>
+                    <option v-if="item.variantId && !variantsForItem(item).some(variant => String(variant.id) === String(item.variantId))" :value="item.variantId">{{ item.variantName || item[ui.config.specField] }}（历史规格）</option>
+                    <option v-for="variant in variantsForItem(item)" :key="variant.id" :value="String(variant.id)">{{ variant.name }}</option>
+                  </select>
+                  <input v-else v-model="item[ui.config.specField]" type="text" readonly />
+                </td>
                 <td><input v-model="item.unit" type="text" readonly /></td>
                 <template v-if="!isPurchaseOrder">
                   <td><select v-if="item.productId" :value="item.warehouseId" class="purchase-cell-select" :ref="element => setFieldRef(`item-warehouse-${index}`, element)" aria-label="所属仓库" @focus="activatePurchaseCell(item, 'warehouse')" @blur="activePurchaseCell = ''" @change="handleItemWarehouseChange(item, $event, `item-warehouse-${index}`)"><option value="">{{ purchaseCellPlaceholder(item, 'warehouse', ui.form.storeId ? '请选择仓库' : '请先选择门店') }}</option><option v-for="warehouse in ui.filteredWarehouses" :key="warehouse.id" :value="String(warehouse.id)">{{ warehouse.name }}</option><option class="create-select-option" value="__create_warehouse__">+新增仓库</option></select></td>
@@ -555,6 +570,7 @@ const purchaseProductPlaceholder = item => {
 }
 const isMaterial = computed(() => isPurchase.value && ui.form.type !== 'finished-product')
 const isSalesDocument = computed(() => isSale.value || isReturn.value)
+const supportsVariantSelection = computed(() => isSale.value || isPurchase.value || isReturn.value || isPurchaseOrder.value)
 const formatMoney = value => Number(value || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const fieldsDisabled = computed(() => ui.loading || ui.loadFailed || ui.readOnly || ui.saving || (isPurchaseReturn.value && ui.sourceLoading))
 const history = reactive(useSalesOrderHistory(ui, computed(() => isSale.value && !fieldsDisabled.value)))
@@ -566,6 +582,22 @@ const productDropdownOptions = computed(() => {
 
   return [...products].sort((first, second) => (usage[second.id] || 0) - (usage[first.id] || 0))
 })
+const variantsForItem = item => {
+  if (ui.variantsForItem) return ui.variantsForItem(item)
+  const candidates = typeof ui.productsForItem === 'function' ? ui.productsForItem(item) : ui.products
+  const product = candidates.find(candidate => String(candidate.id) === String(item.productId))
+  if (!product?.enableAttributes || !Array.isArray(product.attributeCombinations)) return []
+  return product.attributeCombinations.filter(variant => variant && variant.enabled !== false)
+}
+const selectItemVariant = (item, index, event) => {
+  const variantId = event.target.value
+  if (isSale.value) {
+    ui.selectVariant(index, variantId)
+    return
+  }
+  item.variantId = variantId
+  ui.onVariantChange?.(item)
+}
 const openProductDropdown = index => {
   ui.showProductDropdown(index)
   if (isSale.value && ui.activeProductRow) void history.load()

@@ -848,7 +848,11 @@ const materialSpecificationSummary = record => detailSummary(
 )
 
 const finishedProductSummary = record => detailSummary(
-  detailFinishedItems(record).map(item => item.finishedProductName),
+  detailFinishedItems(record).map(item => (
+    item.finishedVariantName
+      ? `${item.finishedProductName}（${item.finishedVariantName}）`
+      : item.finishedProductName
+  )),
   record?.finishedProductName || '尚未补充'
 )
 

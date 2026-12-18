@@ -148,6 +148,46 @@ def _finished_product_row(conn, product_id):
     ).fetchone()
 
 
+def _finished_variant_details(product, variant_value, fallback_variant_id=0, line_label="成品入库"):
+    try:
+        variant_id = int(variant_value or 0)
+    except (TypeError, ValueError):
+        raise ValueError(f"{line_label}商品规格无效")
+    if variant_id < 0:
+        raise ValueError(f"{line_label}商品规格无效")
+    try:
+        fallback_id = int(fallback_variant_id or 0)
+    except (TypeError, ValueError):
+        fallback_id = 0
+    try:
+        combinations = json.loads(product["attribute_combinations"] or "[]")
+    except (TypeError, ValueError):
+        combinations = []
+    if not isinstance(combinations, list):
+        combinations = []
+    if not product["enable_attributes"]:
+        if variant_id:
+            raise ValueError(f"{line_label}商品没有可用属性")
+        return 0, ""
+    enabled = [
+        item for item in combinations
+        if isinstance(item, dict) and item.get("enabled") is not False
+    ]
+    if enabled and not variant_id:
+        raise ValueError(f"{line_label}请选择商品属性")
+    if not variant_id:
+        return 0, ""
+    selected = next((
+        item for item in combinations
+        if isinstance(item, dict) and str(item.get("id")) == str(variant_id)
+    ), None)
+    if selected is None:
+        raise ValueError(f"{line_label}商品属性不存在")
+    if selected.get("enabled") is False and fallback_id != variant_id:
+        raise ValueError(f"{line_label}商品属性已停用")
+    return variant_id, str(selected.get("name") or "").strip()
+
+
 def _warehouse_row(conn, warehouse_id):
     return conn.execute(
         """
@@ -225,6 +265,12 @@ def _resolve_finished_audit_values(conn, document, data):
     if not product:
         raise ValueError("成品商品不存在或已停用")
 
+    variant_id, variant_name = _finished_variant_details(
+        product,
+        _present_value(data, ("finishedVariantId", "finished_variant_id"), document_values.get("finished_variant_id", 0)),
+        document_values.get("finished_variant_id", 0),
+    )
+
     product_warehouse_id = product["warehouse_id"]
     if product_warehouse_id not in (None, "") and int(product_warehouse_id) != warehouse_id:
         raise ValueError("成品商品不属于所选成品仓库")
@@ -240,6 +286,8 @@ def _resolve_finished_audit_values(conn, document, data):
         "product_code": product["code"] or "",
         "product_name": product["name"] or "",
         "product_specification": product["specification"] or "",
+        "variant_id": variant_id,
+        "variant_name": variant_name,
         "product_unit": product["unit_name"] or "",
         "quantity": quantity,
         "remark": remark,
@@ -321,6 +369,13 @@ def _resolve_finished_item_values(
     if not product:
         raise ValueError(f"{line_label}成品商品不存在或已停用")
 
+    variant_id, variant_name = _finished_variant_details(
+        product,
+        source_value(("finishedVariantId", "finished_variant_id"), "finished_variant_id"),
+        fallback_values.get("finished_variant_id", 0),
+        line_label,
+    )
+
     product_warehouse_id = product["warehouse_id"]
     if product_warehouse_id not in (None, "") and int(product_warehouse_id) != warehouse_id:
         raise ValueError(f"{line_label}成品商品不属于所选成品仓库")
@@ -336,6 +391,8 @@ def _resolve_finished_item_values(
         "product_code": product["code"] or "",
         "product_name": product["name"] or "",
         "product_specification": product["specification"] or "",
+        "variant_id": variant_id,
+        "variant_name": variant_name,
         "product_unit": product["unit_name"] or "",
         "quantity": quantity,
         "remark": remark,
@@ -365,6 +422,8 @@ def _empty_finished_item():
         "warehouse_id": None,
         "warehouse_name": "",
         "product_id": None,
+        "variant_id": 0,
+        "variant_name": "",
         "product_code": "",
         "product_name": "",
         "product_specification": "",
@@ -410,7 +469,7 @@ def _product_options(conn, store_id=None, warehouse_id=None):
                 SELECT product_id, SUM(quantity) AS current_stock
                 FROM stock_balances
                 WHERE product_type = 'raw-material'
-                  AND store_id = ? AND warehouse_id = ?
+                  AND variant_id = 0 AND store_id = ? AND warehouse_id = ?
                 GROUP BY product_id
             ) AS balance ON balance.product_id = product.id
         """
@@ -420,7 +479,7 @@ def _product_options(conn, store_id=None, warehouse_id=None):
             LEFT JOIN (
                 SELECT product_id, SUM(quantity) AS current_stock
                 FROM stock_balances
-                WHERE product_type = 'raw-material'
+                WHERE product_type = 'raw-material' AND variant_id = 0
                 GROUP BY product_id
             ) AS balance ON balance.product_id = product.id
         """
@@ -517,6 +576,8 @@ def _serialize_item(row):
     item["stockBefore"] = item.pop("stock_before", None)
     item["stockAfter"] = item.pop("stock_after", None)
     item["finishedProductId"] = item.pop("finished_product_id", None)
+    item["finishedVariantId"] = item.pop("finished_variant_id", 0) or 0
+    item["finishedVariantName"] = item.pop("finished_variant_name", "") or ""
     item["finishedProductCode"] = item.pop("finished_product_code", "") or ""
     item["finishedProductName"] = item.pop("finished_product_name", "") or ""
     item["finishedProductSpecification"] = (
@@ -653,7 +714,7 @@ def _resolve_draft_values(
         SELECT COALESCE(SUM(quantity), 0) AS quantity
         FROM stock_balances
         WHERE product_type = 'raw-material'
-          AND product_id = ? AND warehouse_id = ? AND store_id = ?
+          AND product_id = ? AND variant_id = 0 AND warehouse_id = ? AND store_id = ?
         """,
         (product_id, warehouse_id, store_id),
     ).fetchone()["quantity"]
@@ -752,7 +813,7 @@ def _resolve_draft_items(
                 SELECT COALESCE(SUM(quantity), 0) AS quantity
                 FROM stock_balances
                 WHERE product_type = 'raw-material'
-                  AND product_id = ? AND warehouse_id = ? AND store_id = ?
+                  AND product_id = ? AND variant_id = 0 AND warehouse_id = ? AND store_id = ?
                 """,
                 (product_id, warehouse_id, store_id),
             ).fetchone()["quantity"]
@@ -851,7 +912,7 @@ def _resolve_admin_items(conn, data, values, settings):
                 SELECT COALESCE(SUM(quantity), 0) AS quantity
                 FROM stock_balances
                 WHERE product_type = 'raw-material'
-                  AND product_id = ? AND warehouse_id = ? AND store_id = ?
+                  AND product_id = ? AND variant_id = 0 AND warehouse_id = ? AND store_id = ?
                 """,
                 (product_id, warehouse_id, store_id),
             ).fetchone()["quantity"]
@@ -1001,11 +1062,11 @@ def _insert_admin_draft(
             INSERT INTO material_outbound_items (
                 outbound_id, line_no, product_id, product_code,
                 product_name, specification, unit, quantity, remark,
-                finished_product_id, finished_product_code,
+                finished_product_id, finished_variant_id, finished_variant_name, finished_product_code,
                 finished_product_name, finished_product_specification,
                 finished_product_unit, finished_warehouse_id,
                 finished_warehouse_name, finished_quantity, finished_remark
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 outbound_id,
@@ -1018,6 +1079,8 @@ def _insert_admin_draft(
                 item["quantity"],
                 item["remark"],
                 finished["product_id"],
+                finished["variant_id"],
+                finished["variant_name"],
                 finished["product_code"],
                 finished["product_name"],
                 finished["product_specification"],
@@ -1044,12 +1107,14 @@ def _post_inventory(conn, document, item):
           ON movement.movement_type = 'in'
          AND movement.product_type = balance.product_type
          AND movement.product_id = balance.product_id
+         AND COALESCE(movement.variant_id, 0) = COALESCE(balance.variant_id, 0)
          AND movement.warehouse_id = balance.warehouse_id
          AND movement.store_id = balance.store_id
          AND movement.bin_code = balance.bin_code
          AND movement.batch_no = balance.batch_no
         WHERE balance.product_type = 'raw-material'
           AND balance.product_id = ?
+          AND balance.variant_id = 0
           AND balance.warehouse_id = ?
           AND balance.store_id = ?
           AND balance.quantity > 0
@@ -1066,7 +1131,7 @@ def _post_inventory(conn, document, item):
         """
         SELECT COALESCE(SUM(quantity), 0) FROM stock_balances
         WHERE product_type = 'raw-material' AND product_id = ?
-          AND warehouse_id = ? AND store_id = ?
+          AND variant_id = 0 AND warehouse_id = ? AND store_id = ?
         """,
         (item["product_id"], document["warehouse_id"], document["store_id"]),
     ).fetchone()[0])
@@ -1101,11 +1166,11 @@ def _post_inventory(conn, document, item):
             INSERT INTO stock_movements (
                 movement_type, receipt_type, source_type, source_document_id,
                 source_document_no, source_item_id, product_type,
-                product_id, warehouse_id, store_id, bin_code, batch_no,
+                product_id, variant_id, warehouse_id, store_id, bin_code, batch_no,
                 quantity, unit_price, tax_rate, total_amount, created_at
             ) VALUES (
                 'out', 'raw-material', 'material_outbound', ?, ?, ?, 'raw-material',
-                ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?
+                ?, 0, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?
             )
             """,
             (
@@ -1133,7 +1198,7 @@ def _post_inventory(conn, document, item):
                 product_type, product_id, warehouse_id, store_id,
                 bin_code, batch_no, quantity, updated_at
             ) VALUES ('raw-material', ?, ?, ?, '', '', ?, ?)
-            ON CONFLICT(product_type, product_id, warehouse_id, store_id, bin_code, batch_no)
+            ON CONFLICT(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
             DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity,
                           updated_at = excluded.updated_at
             """,
@@ -1147,11 +1212,11 @@ def _post_inventory(conn, document, item):
             INSERT INTO stock_movements (
                 movement_type, receipt_type, source_type, source_document_id,
                 source_document_no, source_item_id, product_type,
-                product_id, warehouse_id, store_id, bin_code, batch_no,
+                product_id, variant_id, warehouse_id, store_id, bin_code, batch_no,
                 quantity, unit_price, tax_rate, total_amount, created_at
             ) VALUES (
                 'out', 'raw-material', 'material_outbound', ?, ?, ?, 'raw-material',
-                ?, ?, ?, '', '', ?, NULL, NULL, NULL, ?
+                ?, 0, ?, ?, '', '', ?, NULL, NULL, NULL, ?
             )
             """,
             (
@@ -1195,16 +1260,17 @@ def _reverse_inventory(conn, document):
         conn.execute(
             """
             INSERT INTO stock_balances (
-                product_type, product_id, warehouse_id, store_id,
+                product_type, product_id, variant_id, warehouse_id, store_id,
                 bin_code, batch_no, quantity, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(product_type, product_id, warehouse_id, store_id, bin_code, batch_no)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
             DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity,
                           updated_at = excluded.updated_at
             """,
             (
                 movement["product_type"],
                 movement["product_id"],
+                movement["variant_id"] or 0,
                 movement["warehouse_id"],
                 movement["store_id"],
                 movement["bin_code"] or "",
@@ -1239,25 +1305,25 @@ def _post_finished_inventory(conn, inbound, item, quantity, store_id, warehouse_
     conn.execute(
         """
         INSERT INTO stock_balances (
-            product_type, product_id, warehouse_id, store_id,
+            product_type, product_id, variant_id, warehouse_id, store_id,
             bin_code, batch_no, quantity, updated_at
-        ) VALUES ('finished-product', ?, ?, ?, '', '', ?, ?)
-        ON CONFLICT(product_type, product_id, warehouse_id, store_id, bin_code, batch_no)
+        ) VALUES ('finished-product', ?, ?, ?, ?, '', '', ?, ?)
+        ON CONFLICT(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
         DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity,
                       updated_at = excluded.updated_at
         """,
-        (item["product_id"], warehouse_id, store_id, quantity, now),
+        (item["product_id"], item["variant_id"] or 0, warehouse_id, store_id, quantity, now),
     )
     conn.execute(
         """
         INSERT INTO stock_movements (
             movement_type, receipt_type, source_type, source_document_id,
             source_document_no, source_item_id, product_type,
-            product_id, warehouse_id, store_id, bin_code, batch_no,
+            product_id, variant_id, warehouse_id, store_id, bin_code, batch_no,
             quantity, unit_price, tax_rate, total_amount, created_at
         ) VALUES (
             'in', 'finished-product', 'stock_inbound', ?, ?, ?, 'finished-product',
-            ?, ?, ?, '', '', ?, NULL, 0, 0, ?
+            ?, ?, ?, ?, '', '', ?, NULL, 0, 0, ?
         )
         """,
         (
@@ -1265,6 +1331,7 @@ def _post_finished_inventory(conn, inbound, item, quantity, store_id, warehouse_
             inbound["document_no"],
             item["id"],
             item["product_id"],
+            item["variant_id"] or 0,
             warehouse_id,
             store_id,
             quantity,
@@ -1332,21 +1399,22 @@ def _create_finished_inbound(conn, document, values_list):
         item_cursor = conn.execute(
             """
             INSERT INTO stock_inbound_items (
-                inbound_id, line_no, product_type, product_id, warehouse_id,
+                inbound_id, line_no, product_type, product_id, variant_id, warehouse_id,
                 product_code, product_name, specification, unit, expected_qty,
                 received_qty, bin_code, batch_no, unit_price, tax_rate,
                 tax_amount, total_amount, remark
-            ) VALUES (?, ?, 'finished-product', ?, ?, ?, ?, ?, ?, NULL, ?,
+            ) VALUES (?, ?, 'finished-product', ?, ?, ?, ?, ?, ?, ?, NULL, ?,
                        '', '', NULL, 0, 0, 0, ?)
             """,
             (
                 inbound_id,
                 line_no,
                 values["product_id"],
+                values["variant_id"],
                 values["warehouse_id"],
                 values["product_code"],
                 values["product_name"],
-                values["product_specification"],
+                values["variant_name"] or values["product_specification"],
                 values["product_unit"],
                 values["quantity"],
                 values["remark"],
@@ -1402,12 +1470,13 @@ def _reverse_finished_inbound(conn, document):
             """
             SELECT quantity FROM stock_balances
             WHERE product_type = ? AND product_id = ? AND warehouse_id = ?
-              AND store_id = ? AND bin_code = ? AND batch_no = ?
+              AND variant_id = ? AND store_id = ? AND bin_code = ? AND batch_no = ?
             """,
             (
                 movement["product_type"],
                 movement["product_id"],
                 movement["warehouse_id"],
+                movement["variant_id"] or 0,
                 movement["store_id"],
                 movement["bin_code"] or "",
                 movement["batch_no"] or "",
@@ -1421,7 +1490,7 @@ def _reverse_finished_inbound(conn, document):
             UPDATE stock_balances
             SET quantity = quantity - ?, updated_at = ?
             WHERE product_type = ? AND product_id = ? AND warehouse_id = ?
-              AND store_id = ? AND bin_code = ? AND batch_no = ?
+              AND variant_id = ? AND store_id = ? AND bin_code = ? AND batch_no = ?
             """,
             (
                 quantity,
@@ -1429,6 +1498,7 @@ def _reverse_finished_inbound(conn, document):
                 movement["product_type"],
                 movement["product_id"],
                 movement["warehouse_id"],
+                movement["variant_id"] or 0,
                 movement["store_id"],
                 movement["bin_code"] or "",
                 movement["batch_no"] or "",
@@ -1941,12 +2011,13 @@ def update_material_outbound(outbound_id):
                         INSERT INTO material_outbound_items (
                             outbound_id, line_no, product_id, product_code,
                             product_name, specification, unit, quantity, remark,
-                            finished_product_id, finished_product_code,
+                            finished_product_id, finished_variant_id, finished_variant_name,
+                            finished_product_code,
                             finished_product_name, finished_product_specification,
                             finished_product_unit, finished_warehouse_id,
                             finished_warehouse_name, finished_quantity,
                             finished_remark
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             outbound_id,
@@ -1959,6 +2030,8 @@ def update_material_outbound(outbound_id):
                             item["quantity"],
                             item["remark"],
                             finished_items[line_no - 1]["product_id"],
+                            finished_items[line_no - 1]["variant_id"],
+                            finished_items[line_no - 1]["variant_name"],
                             finished_items[line_no - 1]["product_code"],
                             finished_items[line_no - 1]["product_name"],
                             finished_items[line_no - 1]["product_specification"],

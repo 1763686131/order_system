@@ -150,6 +150,7 @@
                           <Copy v-else :size="13" aria-hidden="true" />
                         </button>
                       </div>
+                      <small v-if="movement.variantName" class="movement-variant">{{ movement.variantName }}</small>
                     </td>
                     <td class="movement-date" :title="movement.documentDate || undefined">{{ movement.date || '—' }}</td>
                     <td><span :class="['movement-type', movement.tone]">{{ movement.typeLabel }}</span></td>
@@ -183,6 +184,7 @@
                           <strong>{{ formatNumber(movement.balanceAfter) }}<small v-if="movement.balanceAfter !== null && materialUnit">{{ materialUnit }}</small></strong>
                         </div>
                         <div><span>所属仓库</span> {{ movement.warehouseName || '—' }}</div>
+                        <div v-if="movement.variantName"><span>商品规格</span> {{ movement.variantName }}</div>
                         <div><span>单据日期</span> {{ movement.documentDate || '—' }}</div>
                         <div><span>记账时间</span> {{ movement.createdAt || '—' }}</div>
                         <div><span>用途</span> {{ movement.purpose || '—' }}</div>
@@ -400,9 +402,10 @@ async function copyDocument(movement) {
 function exportCsv() {
   if (!filteredRecords.value.length) return
   const unit = materialUnit.value ? `（${materialUnit.value}）` : ''
-  const header = ['单据编号', '日期', '类型', `变动数量${unit}`, `变动后结存${unit}`, '仓库', '用途', '成品数量（公斤）']
+  const header = ['单据编号', '日期', '类型', '商品规格', `变动数量${unit}`, `变动后结存${unit}`, '仓库', '用途', '成品数量（公斤）']
   const rows = filteredRecords.value.map(row => [
-    row.documentNo, row.date, row.typeLabel, row.delta, row.balanceAfter, row.warehouseName, row.purpose, row.produced
+    row.documentNo, row.date, row.typeLabel, row.variantName || '', row.delta, row.balanceAfter,
+    row.warehouseName, row.purpose, row.produced
   ])
   const csv = [header, ...rows].map(row => row.map(value => {
     const safeValue = typeof value === 'string' && /^[\s]*[=+@-]/.test(value) ? `'${value}` : value
@@ -746,6 +749,7 @@ function exportCsv() {
 }
 
 .movement-document-number:hover { text-decoration: underline; text-underline-offset: 3px; }
+.movement-variant { display: block; margin-top: 2px; color: var(--secondary); font-size: 11px; line-height: 15px; }
 .movement-copy { width: 24px; height: 24px; opacity: 0; }
 .movement-row:hover .movement-copy, .movement-row:focus-within .movement-copy { opacity: 1; }
 .movement-date { color: var(--secondary); font: 12px var(--number-font); white-space: nowrap; }

@@ -50,6 +50,7 @@ def load_return_source(conn, inbound_item_id, supplier_id, store_id):
                  AND m.source_document_no = d.document_no
                  AND m.source_type IN ('stock_inbound', 'legacy')
                  AND m.product_type = 'raw-material'
+                 AND m.variant_id = i.variant_id
             LEFT JOIN warehouses w ON w.id = COALESCE(i.warehouse_id, d.warehouse_id)
             WHERE i.id = ? AND d.store_id = ? AND i.product_type = 'raw-material'
               AND d.status IN ('reviewed', 'posted')
@@ -69,8 +70,8 @@ def load_return_source(conn, inbound_item_id, supplier_id, store_id):
     ).fetchone()["quantity"]
     stock = conn.execute(
         """SELECT quantity FROM stock_balances WHERE product_type='raw-material'
-           AND product_id=? AND warehouse_id=? AND store_id=? AND bin_code=? AND batch_no=?""",
-        (row["product_id"], row["warehouse_id"] or row["inbound_warehouse_id"],
+           AND product_id=? AND variant_id=? AND warehouse_id=? AND store_id=? AND bin_code=? AND batch_no=?""",
+        (row["product_id"], row["variant_id"] or 0, row["warehouse_id"] or row["inbound_warehouse_id"],
          store_id, row["bin_code"] or "", row["batch_no"] or ""),
     ).fetchone()
     original_qty = Decimal(str(row["received_qty"] or 0))
@@ -132,7 +133,7 @@ def serialize_return(conn, row):
     items = []
     for line in conn.execute(
         """SELECT i.*, inbound.document_no inbound_no, inbound_item.product_name,
-                  inbound_item.product_code, inbound_item.unit, inbound_item.batch_no,
+                  inbound_item.product_code, inbound_item.variant_id, inbound_item.unit, inbound_item.batch_no,
                   inbound_item.bin_code, inbound_item.warehouse_id, inbound.warehouse_id inbound_warehouse_id,
                   inbound_item.specification, w.name warehouse_name
            FROM purchase_return_items i
@@ -145,6 +146,7 @@ def serialize_return(conn, row):
             "id": line["id"], "lineNo": line["line_no"], "inboundItemId": line["inbound_item_id"],
             "payableTransactionId": line["payable_transaction_id"], "inboundDocumentNo": line["inbound_no"],
             "productName": line["product_name"], "productCode": line["product_code"],
+            "variantId": int(line["variant_id"] or 0),
             "unit": line["unit"], "batchNo": line["batch_no"], "binCode": line["bin_code"],
             "warehouseId": line["warehouse_id"] or line["inbound_warehouse_id"],
             "warehouseName": line["warehouse_name"] or "", "specification": line["specification"] or "",
@@ -393,9 +395,9 @@ def audit_return(return_id):
             bin_code, batch_no = source["bin_code"] or "", source["batch_no"] or ""
             stock = conn.execute(
                 """UPDATE stock_balances SET quantity=quantity-?,updated_at=?
-                   WHERE product_type=? AND product_id=? AND warehouse_id=? AND store_id=?
+                   WHERE product_type=? AND product_id=? AND variant_id=? AND warehouse_id=? AND store_id=?
                      AND bin_code=? AND batch_no=? AND quantity+0.0000001>=?""",
-                (float(qty), now(), product_type, source["product_id"], warehouse_id,
+                (float(qty), now(), product_type, source["product_id"], source["variant_id"] or 0, warehouse_id,
                  row["store_id"], bin_code, batch_no, float(qty)),
             )
             if stock.rowcount != 1:
@@ -403,11 +405,11 @@ def audit_return(return_id):
             movement = conn.execute(
                 """INSERT INTO stock_movements (
                     movement_type,receipt_type,source_type,source_document_id,source_document_no,source_item_id,
-                    product_type,product_id,warehouse_id,store_id,bin_code,batch_no,quantity,
+                    product_type,product_id,variant_id,warehouse_id,store_id,bin_code,batch_no,quantity,
                     unit_price,tax_rate,total_amount,created_at
-                ) VALUES ('out','purchase-return','purchase_return',?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ) VALUES ('out','purchase-return','purchase_return',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (return_id, row["document_no"], line["id"], product_type, source["product_id"],
-                 warehouse_id, row["store_id"], bin_code, batch_no, float(qty),
+                 source["variant_id"] or 0, warehouse_id, row["store_id"], bin_code, batch_no, float(qty),
                  float(source["original_unit_price"] or 0), source["tax_rate"],
                  amount(line["original_cost_cents"]), now()),
             )
@@ -484,21 +486,23 @@ def reverse_return(return_id):
         for event in events:
             conn.execute(
                 """INSERT INTO stock_balances (
-                    product_type,product_id,warehouse_id,store_id,bin_code,batch_no,quantity,updated_at
-                ) VALUES (?,?,?,?,?,?,?,?)
-                ON CONFLICT(product_type,product_id,warehouse_id,store_id,bin_code,batch_no)
+                    product_type,product_id,variant_id,warehouse_id,store_id,bin_code,batch_no,quantity,updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(product_type,product_id,variant_id,warehouse_id,store_id,bin_code,batch_no)
                 DO UPDATE SET quantity=stock_balances.quantity+excluded.quantity,updated_at=excluded.updated_at""",
-                (event["product_type"], event["product_id"], event["warehouse_id"], event["store_id"],
+                (event["product_type"], event["product_id"], event["variant_id"] or 0,
+                 event["warehouse_id"], event["store_id"],
                  event["bin_code"], event["batch_no"], event["quantity"], now()),
             )
             movement = conn.execute(
                 """INSERT INTO stock_movements (
                     movement_type,receipt_type,source_type,source_document_id,source_document_no,source_item_id,
-                    product_type,product_id,warehouse_id,store_id,bin_code,batch_no,quantity,
+                    product_type,product_id,variant_id,warehouse_id,store_id,bin_code,batch_no,quantity,
                     unit_price,tax_rate,total_amount,created_at
-                ) VALUES ('in','purchase-return-reversal','purchase_return',?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ) VALUES ('in','purchase-return-reversal','purchase_return',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (return_id, row["document_no"], event["source_item_id"], event["product_type"],
-                 event["product_id"], event["warehouse_id"], event["store_id"], event["bin_code"],
+                 event["product_id"], event["variant_id"] or 0, event["warehouse_id"],
+                 event["store_id"], event["bin_code"],
                  event["batch_no"], event["quantity"], event["unit_price"], event["tax_rate"],
                  event["total_amount"], now()),
             )

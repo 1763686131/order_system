@@ -79,6 +79,14 @@
                 </div>
               </div>
             </div>
+            <label v-if="variantsForItem(itemDraft).length" class="full-width">
+              <span>属性规格</span>
+              <select v-model="itemDraft.variantId" aria-label="商品属性规格" required @change="selectVariant(itemDraft, $event.target.value)">
+                <option value="">请选择规格</option>
+                <option v-if="itemDraft.variantId && !variantsForItem(itemDraft).some(variant => sameId(variant.id, itemDraft.variantId))" :value="itemDraft.variantId">{{ itemDraft.variantName || itemDraft.spec }}（历史规格）</option>
+                <option v-for="variant in variantsForItem(itemDraft)" :key="variant.id" :value="variant.id">{{ variant.name }}</option>
+              </select>
+            </label>
             <label><span>规格型号</span><input :value="itemDraft.spec" aria-label="规格型号" readonly /></label>
             <label><span>单位</span><input :value="itemDraft.unit" aria-label="单位" readonly /></label>
             <label class="full-width">
@@ -186,6 +194,10 @@ const createForm = () => ({
     productId: item.product_id || '',
     goodsName: item.goods_name || props.products.find(product => sameId(product.id, item.product_id))?.name || '',
     spec: item.spec || '',
+    variantId: item.variant_id ?? item.variantId ?? '',
+    variantName: item.variant_name || item.variantName || '',
+    conversionRate: number(item.conversion_rate ?? item.conversionRate),
+    unitConversions: Array.isArray(item.unit_conversions) ? item.unit_conversions : (Array.isArray(item.unitConversions) ? item.unitConversions : []),
     unit: item.unit || '',
     warehouseId: item.warehouse_id || props.order.warehouse_id || '',
     warehouseName: item.warehouse_name || '',
@@ -207,8 +219,29 @@ const availableWarehouses = computed(() => props.warehouses.filter(warehouse =>
 const productsForItem = item => props.products.filter(product =>
   salesProductMatchesLocation(product, props.order.store_id, item.warehouseId)
 )
+const productForItem = item => props.products.find(product => sameId(product.id, item?.productId))
+const variantsForItem = item => {
+  const product = productForItem(item)
+  if (!product?.enableAttributes || !Array.isArray(product.attributeCombinations)) return []
+  return product.attributeCombinations.filter(variant => variant && variant.enabled !== false)
+}
+const hasValidVariant = item => {
+  const product = productForItem(item)
+  const activeVariants = variantsForItem(item)
+  if (!activeVariants.length) return true
+  return Boolean(item?.variantId && product?.attributeCombinations?.some(variant => sameId(variant.id, item.variantId)))
+}
 const availableStock = computed(() => {
-  const product = props.products.find(product => sameId(product.id, itemDraft.value?.productId))
+  const product = productForItem(itemDraft.value)
+  const balances = product?.stockByWarehouse || []
+  if (itemDraft.value?.variantId && balances.some(balance => balance.variantId != null || balance.variant_id != null)) {
+    const variantStock = balances.filter(balance =>
+      sameId(balance.variantId ?? balance.variant_id, itemDraft.value.variantId) &&
+      sameId(balance.storeId, props.order.store_id) &&
+      sameId(balance.warehouseId, itemDraft.value.warehouseId)
+    ).reduce((sum, balance) => sum + number(balance.availableQuantity), 0)
+    return variantStock.toLocaleString('zh-CN', { maximumFractionDigits: 7 })
+  }
   return getSalesStock(product, props.order.store_id, itemDraft.value?.warehouseId).toLocaleString('zh-CN', { maximumFractionDigits: 7 })
 })
 const filteredProducts = computed(() => {
@@ -305,8 +338,10 @@ const previewOrder = computed(() => props.editing ? {
   should_receive: shouldReceive.value, current_payment: number(form.value.currentPayment),
   current_debt: currentDebt.value,
   order_goods: form.value.items.map(item => ({
-    product_id: item.productId, goods_name: item.goodsName, spec: item.spec, unit: item.unit,
-    quantity: item.quantity, price: item.price, amount: item.amount,
+    product_id: item.productId, goods_name: item.goodsName, spec: item.spec,
+    variant_id: item.variantId || null, variant_name: item.variantName || '',
+    conversion_rate: number(item.conversionRate), unit: item.unit,
+    packages: item.packages, quantity: item.quantity, price: item.price, amount: item.amount,
     tax_rate: item.taxRate, tax_included_price: item.taxIncludedPrice, total_amount: item.totalAmount
   }))
 } : props.order)
@@ -323,7 +358,16 @@ const calculateItemAmount = item => {
 const syncOrderAmount = () => {
   form.value.discountAmount = round(form.value.items.reduce((sum, row) => sum + number(taxEnabled ? row.totalAmount : row.amount), 0))
 }
-const conversionRate = item => number(props.products.find(product => sameId(product.id, item.productId))?.unitConversions?.[0]?.value)
+const conversionRate = item => {
+  const savedRate = number(item?.conversionRate)
+  if (savedRate > 0) return savedRate
+  const product = productForItem(item)
+  const variant = variantsForItem(item).find(candidate => sameId(candidate.id, item?.variantId))
+  const conversions = variant?.unitConversions?.length ? variant.unitConversions : product?.unitConversions
+  item.unitConversions = Array.isArray(conversions) ? conversions : []
+  item.conversionRate = number(conversions?.[0]?.value)
+  return item.conversionRate
+}
 const changePackages = item => {
   const rate = conversionRate(item)
   if (rate) item.quantity = number(item.packages) * rate
@@ -346,17 +390,51 @@ const changeIncludedPrice = item => {
   item.price = round(number(item.taxIncludedPrice) / (1 + number(item.taxRate) / 100))
   calculateItemAmount(item)
 }
+const selectVariant = (item, variantId) => {
+  const product = productForItem(item)
+  const variant = variantsForItem(item).find(candidate => sameId(candidate.id, variantId))
+  if (!variant) return
+  item.variantId = variant.id
+  item.variantName = variant.name || ''
+  item.spec = variant.name || product?.specification || ''
+  item.unitConversions = Array.isArray(variant.unitConversions) && variant.unitConversions.length
+    ? variant.unitConversions
+    : (product?.unitConversions || [])
+  item.conversionRate = number(item.unitConversions[0]?.value)
+  item.price = number(product?.price)
+  const variantPrice = Number(variant.retailPrice)
+  if (variant.retailPrice !== '' && variant.retailPrice != null && Number.isFinite(variantPrice)) {
+    item.price = variantPrice
+  }
+  if (number(item.packages) > 0 && item.conversionRate > 0) {
+    item.quantity = number(item.packages) * item.conversionRate
+  } else if (number(item.quantity) > 0 && item.conversionRate > 0) {
+    item.packages = number(item.quantity) / item.conversionRate
+    packagesChanged = true
+  }
+  changePrice(item)
+}
 const selectProduct = item => {
   const product = props.products.find(product => sameId(product.id, item.productId))
   Object.assign(item, {
     goodsName: product?.name || '',
     spec: product?.specification || '',
+    variantId: '',
+    variantName: '',
+    conversionRate: 0,
+    unitConversions: [],
     unit: units.value.find(unit => sameId(unit.id, product?.unitId))?.name || product?.unitName || '',
     price: product?.price ?? 0,
     taxRate: defaultTaxRate,
     packages: '',
     quantity: ''
   })
+  const variants = variantsForItem(item)
+  if (variants.length === 1) selectVariant(item, variants[0].id)
+  if (variants.length === 0) {
+    item.unitConversions = product?.unitConversions || []
+    item.conversionRate = number(item.unitConversions[0]?.value)
+  }
   item.warehouseId ||= props.order.warehouse_id || product?.warehouseId || ''
   packagesChanged = true
   changePrice(item)
@@ -379,6 +457,7 @@ const openItemDialog = async (index) => {
   document.body.style.overflow = 'hidden'
   itemDraft.value = index >= 0 ? { ...form.value.items[index] } : {
     key: nextItemKey++, productId: '', goodsName: '', spec: '', unit: '',
+    variantId: '', variantName: '', conversionRate: 0, unitConversions: [],
     warehouseId: props.order.warehouse_id || '', warehouseName: '',
     packages: '', quantity: '', price: '', taxRate: defaultTaxRate,
     taxIncludedPrice: 0, amount: 0, totalAmount: 0, remark: ''
@@ -427,10 +506,15 @@ const confirmItem = () => {
     return
   }
   const item = itemDraft.value
+  if (item && !hasValidVariant(item)) {
+    itemError.value = '请选择商品属性规格。'
+    return
+  }
   if (!item || !validItem(item) || !validItemAmounts(item)) {
     itemError.value = '请选择商品和仓库，数量必须大于 0，单价和件数须为非负数，税率须在 0 到 100 之间。'
     return
   }
+  conversionRate(item)
   const previous = form.value.items[itemDraftIndex.value]
   const amountChanged = !previous || previous.amount !== item.amount || previous.totalAmount !== item.totalAmount
   if (itemDraftIndex.value === -1) {
@@ -496,6 +580,10 @@ const saveOrder = async () => {
     errorMessage.value = '请为每项商品选择商品、仓库并填写大于 0 的数量。'
     return
   }
+  if (form.value.items.some(item => !hasValidVariant(item))) {
+    errorMessage.value = '请为每项商品选择属性规格。'
+    return
+  }
   if (form.value.items.some(item => !validItemAmounts(item)) ||
     ['discountAmount', 'otherFees', 'currentPayment', 'totalPackages'].some(field => !Number.isFinite(Number(form.value[field])) || Number(form.value[field]) < 0)) {
     errorMessage.value = '金额、件数必须为非负数，税率必须在 0 到 100 之间。'
@@ -531,6 +619,10 @@ const saveOrder = async () => {
           productId: item.productId,
           goodsName: item.goodsName,
           spec: item.spec,
+          variantId: item.variantId || null,
+          variantName: item.variantName || '',
+          conversionRate: number(item.conversionRate),
+          unitConversions: Array.isArray(item.unitConversions) ? item.unitConversions : [],
           unit: item.unit,
           warehouseId: item.warehouseId,
           packages: number(item.packages),

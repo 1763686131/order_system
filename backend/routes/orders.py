@@ -253,11 +253,15 @@ def get_history_price():
     """获取客户购买指定商品的最近一次成交单价。"""
     customer_id = request.args.get('customerId', type=int)
     product_id = request.args.get('productId', type=int)
+    variant_id = request.args.get('variantId', default=0, type=int)
     if customer_id is None or product_id is None:
         return jsonify({
             'success': False,
             'message': 'customerId 和 productId 为必填参数'
         }), 400
+
+    if variant_id is None or variant_id < 0:
+        return jsonify(success=False, message='商品规格无效'), 400
 
     with get_db() as conn:
         visible = store_visibility_sql(ORDER_STORE_ID_SQL)
@@ -289,13 +293,19 @@ def get_history_price():
                 continue
             if item_product_id != product_id:
                 continue
+            try:
+                item_variant_id = int(item.get('variant_id', item.get('variantId')) or 0)
+            except (TypeError, ValueError):
+                continue
+            if item_variant_id != variant_id:
+                continue
 
             raw_price = item.get('price')
             try:
                 price = Decimal(str(raw_price))
             except (InvalidOperation, TypeError, ValueError):
                 continue
-            if price < 0:
+            if not price.is_finite() or price < 0:
                 continue
 
             return jsonify({
@@ -445,8 +455,26 @@ def _sales_goods(req_data):
     for item in items:
         if not isinstance(item, dict):
             raise SalesStockError('商品明细无效', 400)
+        raw_variant_id = item.get('variantId', item.get('variant_id', 0))
+        try:
+            variant_id = int(raw_variant_id or 0)
+        except (TypeError, ValueError):
+            raise SalesStockError('商品规格无效，请重新选择规格', 400)
+        if variant_id < 0:
+            raise SalesStockError('商品规格无效，请重新选择规格', 400)
+        raw_conversion_rate = item.get('conversionRate', item.get('conversion_rate'))
+        try:
+            conversion_rate = float(raw_conversion_rate) if raw_conversion_rate not in (None, '') else None
+        except (TypeError, ValueError):
+            raise SalesStockError('单位换算比例无效，请重新选择商品规格', 400)
+        if conversion_rate == 0:
+            conversion_rate = None
+        if conversion_rate is not None and (not 0 < conversion_rate < float('inf')):
+            raise SalesStockError('单位换算比例无效，请重新选择商品规格', 400)
         goods.append({
             'product_id': positive_id(item.get('productId'), '商品'),
+            'variant_id': variant_id,
+            'conversion_rate': conversion_rate,
             'goods_name': item.get('goodsName', ''),
             'spec': item.get('spec', ''),
             'unit': item.get('unit', ''),

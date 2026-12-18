@@ -157,7 +157,7 @@
                 >
                   {{ unit.name }}
                 </button>
-                <button type="button" class="btn-add-unit" @click="handleAddUnit"><Plus :size="14" /> 新增</button>
+                <button type="button" class="btn-add-unit" @click="handleAddUnit()"><Plus :size="14" /> 新增</button>
               </div>
             </div>
 
@@ -170,6 +170,7 @@
                   @click="addUnitConversion"
                   :disabled="!formData.unitId"
                 ><Plus :size="14" /> 继续添加单位</button>
+                <button type="button" class="btn-add-conversion" @click="handleAddUnit('packaging')"><Plus :size="14" /> 新增包装单位</button>
               </div>
               <div class="conversion-list">
                 <div
@@ -179,9 +180,9 @@
                 >
                   <div class="conversion-row">
                     <span class="conversion-one">1</span>
-                    <select v-model="conversion.fromUnitId" class="form-select conversion-unit" :aria-label="`第${index + 1}组换算单位`">
+                    <select v-model.number="conversion.fromUnitId" class="form-select conversion-unit" :aria-label="`第${index + 1}组换算单位`">
                       <option value="">请选择单位</option>
-                      <option v-for="unit in units" :key="unit.id" :value="unit.id">{{ unit.name }}</option>
+                      <option v-for="unit in conversionUnits" :key="unit.id" :value="unit.id">{{ unit.name }}</option>
                     </select>
                     <span class="conversion-equals">=</span>
                     <input
@@ -311,7 +312,7 @@
 
                     <!-- 价格&条码表格 -->
                     <div v-if="selectedAttributeCombinations.length > 0" style="margin-top: 30px; border-top: 1px solid #e5e7eb; padding-top: 20px;">
-                      <div style="font-size: 15px; font-weight: 600; color: #374151; margin-bottom: 16px;">价格&条码</div>
+                      <div style="font-size: 15px; font-weight: 600; color: #374151; margin-bottom: 16px;">规格价格、条码和单位换算</div>
 
                       <div style="overflow-x: auto;">
                         <table class="attribute-price-table">
@@ -334,6 +335,7 @@
                                 条形码
                                 <button type="button" class="btn-batch-link">批量</button>
                               </th>
+                              <th style="min-width: 260px;">单位换算（相对基本单位）</th>
                               <th style="width: 80px;">启用</th>
                             </tr>
                           </thead>
@@ -374,6 +376,27 @@
                                   placeholder="条形码"
                                   class="table-input"
                                 />
+                              </td>
+                              <td>
+                                <div class="variant-conversions">
+                                  <div
+                                    v-for="(conversion, conversionIndex) in combo.unitConversions"
+                                    :key="`${combo.id}-${conversionIndex}`"
+                                    class="variant-conversion-row"
+                                  >
+                                    <span>1</span>
+                                    <select v-model.number="conversion.fromUnitId" class="form-select variant-conversion-unit" :aria-label="`${combo.name}换算单位`">
+                                      <option value="">单位</option>
+                                      <option v-for="unit in conversionUnits" :key="unit.id" :value="unit.id">{{ unit.name }}</option>
+                                    </select>
+                                    <span>=</span>
+                                    <input v-model="conversion.value" type="number" min="0" step="0.01" class="form-input variant-conversion-value" :aria-label="`${combo.name}换算数量`" />
+                                    <span>{{ getUnitName(formData.unitId) }}</span>
+                                    <button type="button" class="btn-delete-conversion" :aria-label="`删除${combo.name}的单位换算`" @click="removeVariantUnitConversion(combo, conversionIndex)"><Trash2 :size="14" /></button>
+                                  </div>
+                                  <button type="button" class="variant-conversion-add" @click="addVariantUnitConversion(combo)"><Plus :size="13" /> 添加换算</button>
+                                  <span v-if="combo.unitConversions.length === 0" class="variant-conversion-hint">继承商品默认换算，添加后可单独设置</span>
+                                </div>
                               </td>
                               <td style="text-align: center;">
                                 <input type="checkbox" v-model="combo.enabled" class="checkbox-green" />
@@ -530,8 +553,10 @@ const currentTab = ref(0)
 const stores = ref([])
 const allWarehouses = ref([]) // 所有仓库数据
 const units = ref([]) // 单位列表
+const packagingUnits = ref([]) // 包装单位列表
 const attributesExpanded = ref(false) // 属性区域是否展开
 const attributesList = ref([]) // 属性列表（从数据库加载）
+const attributesLoaded = ref(false)
 
 const isRawMaterial = computed(() => (
   props.mode
@@ -541,6 +566,7 @@ const isRawMaterial = computed(() => (
 
 const entityLabel = computed(() => isRawMaterial.value ? '原材料' : '商品')
 const apiPrefix = computed(() => isRawMaterial.value ? '/raw-material-products' : '/products')
+const conversionUnits = computed(() => [...units.value, ...packagingUnits.value])
 
 const tabs = ['基本信息', '仓库', '价格&条码', '库存设置']
 
@@ -599,8 +625,8 @@ const selectedAttributes = computed(() => {
   return attributesList.value.filter(attr => attr.selected)
 })
 
-// 生成属性组合用于价格表格
-const selectedAttributeCombinations = computed(() => {
+// 生成当前选中的属性组合名称
+const selectedAttributeCombinationNames = computed(() => {
   const selected = selectedAttributes.value
   if (selected.length === 0) return []
 
@@ -613,38 +639,56 @@ const selectedAttributeCombinations = computed(() => {
   if (selectedOptions.some(opts => opts.length === 0)) return []
 
   // 生成笛卡尔积组合
-  const combinations = cartesianProduct(selectedOptions)
+  return cartesianProduct(selectedOptions).map(combo => combo.map(opt => opt.name).join(' / '))
+})
 
-  return combinations.map((combo, index) => {
-    const name = combo.map(opt => opt.name).join(' / ')
+// 把当前组合物化到表单数据，确保价格、条码和换算编辑都能响应并保存。
+watch(selectedAttributeCombinationNames, names => {
+  const existing = Array.isArray(formData.attributeCombinations) ? formData.attributeCombinations : []
+  const existingByName = new Map(existing.map(combo => [combo.name, combo]))
+  const validIds = existing.map(combo => Number(combo?.id)).filter(id => Number.isInteger(id) && id > 0)
+  let nextId = Math.max(0, ...validIds) + 1
+  const usedIds = new Set()
 
-    // 尝试从已有的 attributeCombinations 中查找匹配的组合
-    const existingCombo = formData.attributeCombinations.find(c => c.name === name)
-
-    if (existingCombo) {
-      // 如果存在，保留原有的价格和条码数据
-      return {
-        id: existingCombo.id !== undefined ? existingCombo.id : index,
-        name: name,
-        purchasePrice: existingCombo.purchasePrice || '',
-        wholesalePrice: existingCombo.wholesalePrice || '',
-        retailPrice: existingCombo.retailPrice || '',
-        barcode: existingCombo.barcode || '',
-        enabled: existingCombo.enabled !== undefined ? existingCombo.enabled : true
-      }
-    } else {
-      // 如果不存在，创建新的空组合
-      return {
-        id: index,
-        name: name,
-        purchasePrice: '',
-        wholesalePrice: '',
-        retailPrice: '',
-        barcode: '',
-        enabled: true
-      }
+  const current = [...existing]
+  names.forEach(name => {
+    const combo = existingByName.get(name)
+    let id = Number(combo?.id)
+    if (!Number.isInteger(id) || id <= 0 || usedIds.has(id)) {
+      while (usedIds.has(nextId)) nextId += 1
+      id = nextId
+      nextId += 1
     }
+    usedIds.add(id)
+
+    if (combo) {
+      combo.id = id
+      if (!Array.isArray(combo.unitConversions)) combo.unitConversions = []
+      return
+    }
+
+    const newCombo = {
+      id,
+      name,
+      purchasePrice: '',
+      wholesalePrice: '',
+      retailPrice: '',
+      barcode: '',
+      enabled: true,
+      unitConversions: []
+    }
+    current.push(newCombo)
+    existingByName.set(name, newCombo)
   })
+  if (current.length !== existing.length || existing.some(combo => !Number.isInteger(Number(combo?.id)) || Number(combo.id) <= 0)) {
+    formData.attributeCombinations = current
+  }
+}, { immediate: true })
+
+// 属性组合直接使用表单中的响应式对象，改动会保留在单据提交数据中。
+const selectedAttributeCombinations = computed(() => {
+  const byName = new Map(formData.attributeCombinations.map(combo => [combo.name, combo]))
+  return selectedAttributeCombinationNames.value.map(name => byName.get(name)).filter(Boolean)
 })
 
 // 笛卡尔积辅助函数
@@ -729,13 +773,12 @@ const loadWarehouses = async () => {
 // 加载单位数据
 const loadUnits = async () => {
   try {
-    const response = await request({
-      url: '/products/units/measurements',
-      method: 'GET'
-    })
-    if (response && Array.isArray(response)) {
-      units.value = response
-    }
+    const [measurementResponse, packagingResponse] = await Promise.all([
+      request({ url: '/products/units/measurements', method: 'GET' }),
+      request({ url: '/products/units/packagings', method: 'GET' })
+    ])
+    if (Array.isArray(measurementResponse)) units.value = measurementResponse
+    if (Array.isArray(packagingResponse)) packagingUnits.value = packagingResponse
   } catch (error) {
     console.error('加载单位失败:', error)
   }
@@ -749,15 +792,20 @@ const loadAttributes = async () => {
       method: 'GET'
     })
     if (response && Array.isArray(response)) {
-      // 添加 selected 状态
+      const previous = new Map(attributesList.value.map(attr => [String(attr.id), attr]))
+      const restoreSavedCombinations = !attributesLoaded.value
       attributesList.value = response.map(attr => ({
         ...attr,
-        selected: false,
+        selected: previous.get(String(attr.id))?.selected || false,
         options: attr.options.map(opt => ({
           ...opt,
-          selected: false
+          selected: previous.get(String(attr.id))?.options.some(option => String(option.id) === String(opt.id) && option.selected) || false
         }))
       }))
+      attributesLoaded.value = true
+      if (restoreSavedCombinations && formData.enableAttributes) {
+        restoreAttributeSelections(formData.attributeCombinations)
+      }
     }
   } catch (error) {
     console.error('加载属性失败:', error)
@@ -765,7 +813,7 @@ const loadAttributes = async () => {
 }
 
 // 新增单位
-const handleAddUnit = async () => {
+const handleAddUnit = async (unitType = 'measurement') => {
   const unitName = prompt('请输入新单位名称：')
   if (!unitName || !unitName.trim()) return
 
@@ -773,7 +821,7 @@ const handleAddUnit = async () => {
     const response = await request({
       url: '/products/units',
       method: 'POST',
-      data: { name: unitName.trim(), type: 'measurement' }
+      data: { name: unitName.trim(), type: unitType }
     })
     if (response.success) {
       showAlert('单位添加成功', 'success')
@@ -786,7 +834,7 @@ const handleAddUnit = async () => {
 
 // 获取单位名称
 const getUnitName = (unitId) => {
-  const unit = units.value.find(u => u.id === unitId)
+  const unit = conversionUnits.value.find(u => String(u.id) === String(unitId))
   return unit ? unit.name : ''
 }
 
@@ -805,6 +853,15 @@ const addUnitConversion = () => {
 // 删除单位换算
 const removeUnitConversion = (index) => {
   formData.unitConversions.splice(index, 1)
+}
+
+const addVariantUnitConversion = (combo) => {
+  if (!Array.isArray(combo.unitConversions)) combo.unitConversions = []
+  combo.unitConversions.push({ fromUnitId: null, value: '' })
+}
+
+const removeVariantUnitConversion = (combo, index) => {
+  combo.unitConversions?.splice(index, 1)
 }
 
 // 切换属性展开状态
@@ -994,12 +1051,16 @@ const open = (product = null) => {
     formData.specification = product.specification || ''
     formData.notes = product.notes || ''
     formData.enabled = product.enabled !== false
-    formData.storeIds = product.storeIds || []
-    formData.warehouseCategories = product.warehouseCategories || {}
-    formData.unitConversions = product.unitConversions || []
+    formData.storeIds = [...(product.storeIds || [])]
+    formData.warehouseCategories = JSON.parse(JSON.stringify(product.warehouseCategories || {}))
+    formData.unitConversions = JSON.parse(JSON.stringify(product.unitConversions || []))
     formData.enableAttributes = product.enableAttributes || false
     formData.unitId = product.unitId || null
     formData.enableMultiUnit = Boolean(product.enableMultiUnit)
+    formData.attributeCombinations = JSON.parse(JSON.stringify(product.attributeCombinations || []))
+    if (formData.enableAttributes && attributesLoaded.value) {
+      restoreAttributeSelections(formData.attributeCombinations)
+    }
 
     // 延迟设置仓库和分类，等待数据加载完成
     setTimeout(() => {
@@ -1008,13 +1069,6 @@ const open = (product = null) => {
       setTimeout(() => {
         formData.category = product.category || product.categoryId || ''
 
-        // 恢复属性组合数据
-        if (product.enableAttributes && product.attributeCombinations) {
-          formData.attributeCombinations = product.attributeCombinations
-
-          // 恢复属性选择状态
-          restoreAttributeSelections(product.attributeCombinations)
-        }
       }, 50)
     }, 50)
   } else {
@@ -1202,6 +1256,48 @@ const handleDeleteCategory = (warehouseId, categoryId) => {
   }
 }
 
+const validateUnitConversions = () => {
+  if (formData.enableAttributes && !attributesLoaded.value) {
+    showAlert('属性数据尚未加载完成，请稍后保存')
+    return false
+  }
+  if (formData.enableAttributes && selectedAttributeCombinations.value.length === 0) {
+    showAlert('请至少选择一个属性及属性选项')
+    return false
+  }
+  const groups = [{ name: '商品默认换算', rows: formData.unitConversions }]
+  if (formData.enableAttributes) {
+    selectedAttributeCombinations.value.forEach(combo => {
+      groups.push({ name: `规格“${combo.name}”`, rows: combo.unitConversions || [] })
+    })
+  }
+  for (const group of groups) {
+    const usedUnits = new Set()
+    for (const conversion of group.rows) {
+      const unitId = Number(conversion.fromUnitId)
+      const value = Number(conversion.value)
+      if (!conversionUnits.value.some(unit => Number(unit.id) === unitId)) {
+        showAlert(`${group.name}：请选择换算单位`)
+        return false
+      }
+      if (unitId === Number(formData.unitId)) {
+        showAlert(`${group.name}：换算单位不能与基本单位相同`)
+        return false
+      }
+      if (!Number.isFinite(value) || value <= 0) {
+        showAlert(`${group.name}：换算数量必须大于 0`)
+        return false
+      }
+      if (usedUnits.has(unitId)) {
+        showAlert(`${group.name}：同一单位只能设置一次换算`)
+        return false
+      }
+      usedUnits.add(unitId)
+    }
+  }
+  return true
+}
+
 // 保存
 const handleSave = async () => {
   // 验证必填项
@@ -1229,6 +1325,8 @@ const handleSave = async () => {
     showAlert('请选择单位')
     return
   }
+
+  if (!validateUnitConversions()) return
 
   try {
     // 准备提交数据
@@ -1302,6 +1400,8 @@ const handleSaveAndContinue = async () => {
     showAlert('请选择单位')
     return
   }
+
+  if (!validateUnitConversions()) return
 
   try {
     // 准备提交数据
@@ -2618,6 +2718,62 @@ defineExpose({
   outline: none;
   border-color: #10b981;
   box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.1);
+}
+
+.variant-conversions {
+  display: flex;
+  min-width: 230px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.variant-conversion-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.variant-conversion-unit {
+  width: 76px;
+  min-width: 76px;
+  height: 30px;
+  padding: 4px 20px 4px 7px;
+  background: #fff;
+}
+
+.variant-conversion-value {
+  width: 66px;
+  min-width: 66px;
+  height: 30px;
+  padding: 4px 6px;
+  text-align: center;
+}
+
+.variant-conversion-row .btn-delete-conversion {
+  width: 24px;
+  height: 24px;
+  margin-left: 0;
+}
+
+.variant-conversion-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #248b76;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.variant-conversion-hint {
+  color: #8b9ab0;
+  font-size: 11px;
+  white-space: normal;
 }
 
 .btn-batch-link {

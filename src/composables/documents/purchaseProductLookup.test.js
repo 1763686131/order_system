@@ -1,9 +1,41 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { indexPurchaseProducts, indexPurchaseStock, searchPurchaseProducts } from './purchaseProductLookup.js'
+import { indexPurchaseProducts, indexPurchaseStock, searchPurchaseProducts, selectPurchaseVariant } from './purchaseProductLookup.js'
 
 const raw = { id: 9, productType: 'raw-material', code: 'RM9', name: '螺丝', specification: 'M8', stock: 18 }
 const finished = { id: 9, productType: 'finished-product', name: '套件', currentStock: 6 }
+
+test('采购选品仅自动选择唯一可用规格，更换商品时清空原规格', () => {
+  const small = { id: 1, name: '3cm' }
+  const large = { id: 2, name: '5cm' }
+  const disabled = { id: 3, name: '7cm', enabled: false }
+  const product = { ...finished, enableAttributes: true, attributeCombinations: [small, large, disabled] }
+  const item = { variantId: '2', specification: '旧商品规格' }
+  selectPurchaseVariant(item, product)
+  assert.deepEqual(item, { variantId: '', specification: '', variantRequired: true })
+  selectPurchaseVariant(item, product, '1')
+  assert.deepEqual(item, { variantId: '1', specification: '3cm', variantRequired: true })
+  selectPurchaseVariant(item, { ...product, attributeCombinations: [large, disabled] })
+  assert.deepEqual(item, { variantId: '2', specification: '5cm', variantRequired: true })
+  selectPurchaseVariant(item, { ...product, enableAttributes: false })
+  assert.deepEqual(item, { variantId: '', specification: '', variantRequired: false })
+  const { entries } = indexPurchaseProducts([product])
+  assert.deepEqual(searchPurchaseProducts(entries, '3CM'), [product])
+  assert.deepEqual(searchPurchaseProducts(entries, '7cm'), [])
+})
+
+test('按规格显示同一仓库库存，其他候选商品仍显示各自总库存', () => {
+  const line = { storeId: 1, warehouseId: 2, productId: 9, productType: finished.productType, variantId: '1', quantity: 50 }
+  const stock = indexPurchaseStock([
+    line, { ...line, variantId: 2, quantity: 30 }, { ...line, warehouseId: 3 },
+    { ...line, productType: raw.productType, variantId: 0, quantity: 8 }
+  ], 1)
+  assert.equal(stock(finished, line), 50)
+  assert.equal(stock(finished, { ...line, variantId: '2' }), 30)
+  assert.equal(stock(finished, { ...line, variantId: '' }), 80)
+  assert.equal(stock(raw, line), 8)
+  assert.equal(indexPurchaseStock([], 1)(finished, line), 0)
+})
 
 test('采购筛选匹配编码、名称和规格，区分同号原料与成品，兼容旧申请的空类型', () => {
   const index = indexPurchaseProducts([raw, finished, { ...raw, id: 10, enabled: false }])

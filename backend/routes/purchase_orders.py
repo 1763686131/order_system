@@ -127,6 +127,7 @@ def _normalize_items(conn, raw_items, existing_items=None, store_id=None, preser
             product = conn.execute(
                 f"""
                 SELECT product.code, product.name, product.specification,
+                       product.enable_attributes, product.attribute_combinations,
                        unit.name AS unit_name
                 FROM {_product_table(product_type)} AS product
                 LEFT JOIN units AS unit ON unit.id = product.unit_id
@@ -148,6 +149,39 @@ def _normalize_items(conn, raw_items, existing_items=None, store_id=None, preser
             specification = _text(raw.get("specification", raw.get("spec")), 180)
             unit = _text(raw.get("unit", raw.get("unitName")), 40)
 
+        variant_id = _optional_int(
+            raw.get("variantId", raw.get("variant_id", existing.get("variant_id") if existing else None)),
+            "商品规格ID",
+        ) or 0
+        if variant_id < 0:
+            raise ValueError("商品规格ID无效")
+        product_variants = []
+        if product_id is not None and product is not None and product["enable_attributes"]:
+            try:
+                product_variants = json.loads(product["attribute_combinations"] or "[]")
+            except (TypeError, ValueError):
+                product_variants = []
+            if not isinstance(product_variants, list):
+                product_variants = []
+        if any(
+            isinstance(variant, dict) and variant.get("enabled") is not False
+            for variant in product_variants
+        ) and not variant_id:
+            raise ValueError("请选择商品规格")
+        if variant_id:
+            if product_id is None or product is None or not product["enable_attributes"]:
+                raise ValueError("所选商品没有可用规格")
+            selected_variant = next((variant for variant in product_variants
+                                     if isinstance(variant, dict)
+                                     and str(variant.get("id")) == str(variant_id)), None)
+            if selected_variant is None:
+                raise ValueError("所选商品规格不存在")
+            if selected_variant.get("enabled") is False and not (
+                existing and int(existing.get("variant_id") or 0) == variant_id
+            ):
+                raise ValueError("所选商品规格已停用")
+            specification = _text(selected_variant.get("name"), 180) or specification
+
         ordered = _number(raw.get("orderedQty", raw.get("quantity", raw.get("qty", raw.get("ordered_qty")))))
         if ordered <= 0:
             raise ValueError("申请数量必须大于 0")
@@ -155,6 +189,7 @@ def _normalize_items(conn, raw_items, existing_items=None, store_id=None, preser
             ordered != _number(existing["ordered_qty"])
             or product_id != existing["product_id"]
             or product_type != existing["product_type"]
+            or variant_id != int(existing.get("variant_id") or 0)
         ):
             raise ValueError("申请物料和申请数量不能修改，请填写实际采购数量")
         actual_value = raw.get("actualPurchaseQty", raw.get(
@@ -248,6 +283,7 @@ def _normalize_items(conn, raw_items, existing_items=None, store_id=None, preser
                 "line_no": len(normalized) + 1,
                 "product_type": product_type,
                 "product_id": product_id,
+                "variant_id": variant_id,
                 "warehouse_id": warehouse_id,
                 "category_id": category_id,
                 "category_name": category_name,
@@ -411,6 +447,7 @@ def _serialize_item(row):
     amount = item.pop("amount", None)
     item["orderItemId"] = item.pop("id", None)
     item["productId"] = item.pop("product_id", None)
+    item["variantId"] = int(item.pop("variant_id", 0) or 0)
     item["warehouseId"] = item.pop("warehouse_id", None)
     item["warehouseName"] = ""
     supplier_id = item.pop("supplier_id", None)
@@ -690,13 +727,13 @@ def _insert_items(conn, order_id, items):
         cursor = conn.execute(
             """
             INSERT INTO purchase_order_items (
-                order_id, line_no, product_type, product_id, product_code, product_name,
+                order_id, line_no, product_type, product_id, variant_id, product_code, product_name,
                 supplier_id, warehouse_id, category_id, category_name, specification, unit,
                 ordered_qty, actual_purchase_qty, received_qty, unit_price, tax_included_price, tax_rate, tax_amount, amount, remark
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                order_id, item["line_no"], item["product_type"], item["product_id"],
+                order_id, item["line_no"], item["product_type"], item["product_id"], item["variant_id"],
                 item["product_code"], item["product_name"], item["supplier_id"], item["warehouse_id"],
                 item["category_id"], item["category_name"], item["specification"], item["unit"],
                 item["ordered_qty"], item["actual_purchase_qty"], item["received_qty"], item["unit_price"],
@@ -1000,7 +1037,8 @@ def audit_received_purchase_order(inbound_id):
                         if field in item and _number(item[field]) != _number(source["received_qty"]):
                             raise ValueError("仓库实收数量不能由采购审核修改")
                     for field, column in (
-                        ("productId", "product_id"), ("warehouseId", "warehouse_id"),
+                        ("productId", "product_id"), ("variantId", "variant_id"),
+                        ("warehouseId", "warehouse_id"),
                     ):
                         if field in item and _optional_int(item[field], field) != source[column]:
                             raise ValueError("仓库入库物料和仓库不能由采购审核修改")
@@ -1103,7 +1141,7 @@ def _warehouse_application(data, *, default_status):
     }
     application["items"] = [
         {key: item.get(key) for key in (
-            "productType", "productId", "productCode", "productName", "warehouseId",
+            "productType", "productId", "variantId", "productCode", "productName", "warehouseId",
             "categoryId", "categoryName", "specification", "unit", "orderedQty", "remark",
         )}
         for item in data["items"] if isinstance(item, dict)

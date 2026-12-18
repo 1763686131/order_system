@@ -596,6 +596,8 @@ export function useSalesDocument(props) {
         productId: item.productId || '',
         goodsName: item.goodsName || '',
         spec: item.spec || '',
+        variantId: item.variantId || '',
+        variantName: item.variantName || '',
         unit: item.unit || '',
         warehouseId: item.warehouseId || '',
         warehouseName: item.warehouseName || selectedWarehouseName.value,
@@ -766,6 +768,8 @@ export function useSalesDocument(props) {
     productId: '',
     goodsName: '',
     spec: '',
+    variantId: '',
+    variantName: '',
     unit: '',
     warehouseId: '',
     warehouseName: '',
@@ -954,6 +958,8 @@ export function useSalesDocument(props) {
             productId: item.product_id || '',
             goodsName: item.goods_name || '',
             spec: item.spec || '',
+            variantId: item.variant_id ?? item.variantId ?? '',
+            variantName: item.variant_name || item.variantName || '',
             unit: item.unit || '',
             warehouseId: item.warehouse_id || '',
             warehouseName: item.warehouse_name || '',
@@ -969,7 +975,8 @@ export function useSalesDocument(props) {
             showDropdown: false,
             filteredProducts: [],
             unitConversions: [],
-            conversionRate: null
+            conversionRate: Number(item.conversion_rate ?? item.conversionRate) || null,
+            baseUnitId: item.base_unit_id || ''
           }))
   
           console.log('商品明细填充完成，items:', formData.value.items)
@@ -1177,6 +1184,8 @@ export function useSalesDocument(props) {
       productId: '',
       goodsName,
       spec: '',
+      variantId: '',
+      variantName: '',
       unit: '',
       warehouseId: item.warehouseId,
       warehouseName: item.warehouseName,
@@ -1212,12 +1221,57 @@ export function useSalesDocument(props) {
     filterProducts(index)
   }
   
+  const productVariants = product => {
+    if (!product?.enableAttributes || !Array.isArray(product.attributeCombinations)) return []
+    return product.attributeCombinations.filter(variant => variant && variant.enabled !== false)
+  }
+
+  const setItemVariant = (item, product, variant) => {
+    item.variantId = variant?.id ?? ''
+    item.variantName = variant?.name || ''
+    item.spec = variant?.name || product?.specification || ''
+    item.unitConversions = Array.isArray(variant?.unitConversions) && variant.unitConversions.length
+      ? variant.unitConversions
+      : (product?.unitConversions || [])
+    item.conversionRate = Number(item.unitConversions[0]?.value) || null
+    item.price = Number(product?.price) || 0
+    const variantPrice = Number(variant?.retailPrice)
+    if (variant?.retailPrice !== '' && variant?.retailPrice != null && Number.isFinite(variantPrice)) {
+      item.price = variantPrice
+    }
+  }
+
+  const selectVariant = (index, variantId) => {
+    const item = formData.value.items[index]
+    if (!item) return
+    const product = products.value.find(candidate => String(candidate.id) === String(item.productId))
+    const variant = productVariants(product).find(candidate => String(candidate.id) === String(variantId))
+    if (!variant) return
+    item.historyPriceRequestKey = ''
+    item.historyPriceLoading = false
+    setItemVariant(item, product, variant)
+    item.currentStock = getSalesStock(product, formData.value.storeId, item.warehouseId, item.variantId)
+    if (item.packages) {
+      item.quantity = item.conversionRate ? Number(item.packages) * item.conversionRate : item.quantity
+    } else if (item.quantity && item.conversionRate) {
+      item.packages = Number(item.quantity) / item.conversionRate
+    }
+    item.taxIncludedPrice = showTaxColumns.value
+      ? parseFloat((Number(item.price || 0) * (1 + Number(item.taxRate ?? DEFAULT_TAX_RATE) / 100)).toFixed(2))
+      : 0
+    calculateRowAmount(index)
+    syncTotalPackagesFromItems()
+    loadHistoryPrice(index, product.id)
+  }
+
   // 选择商品
   const selectProduct = (index, product) => {
     const item = formData.value.items[index]
     item.productId = product.id
     item.goodsName = product.name
     item.spec = product.specification || ''
+    item.variantId = ''
+    item.variantName = ''
   
     // 根据 unitId 查找单位名称
     if (product.unitId) {
@@ -1243,12 +1297,25 @@ export function useSalesDocument(props) {
     } else {
       item.conversionRate = null
     }
+
+    const variants = productVariants(product)
+    if (variants.length === 1) {
+      setItemVariant(item, product, variants[0])
+    } else if (variants.length > 1) {
+      item.variantId = ''
+      item.variantName = ''
+      item.conversionRate = null
+      item.unitConversions = []
+    }
+    item.taxIncludedPrice = showTaxColumns.value
+      ? parseFloat((Number(item.price || 0) * (1 + Number(item.taxRate ?? DEFAULT_TAX_RATE) / 100)).toFixed(2))
+      : 0
   
     item.warehouseId = item.warehouseId || formData.value.warehouseId || product.warehouseId || ''
     item.warehouseName = warehouses.value.find(warehouse => String(warehouse.id) === String(item.warehouseId))?.name || ''
   
     // 获取当前库存
-    item.currentStock = getSalesStock(product, formData.value.storeId, item.warehouseId)
+    item.currentStock = getSalesStock(product, formData.value.storeId, item.warehouseId, item.variantId)
   
     item.showDropdown = false
     item.historyPriceLoading = false
@@ -1263,7 +1330,11 @@ export function useSalesDocument(props) {
   
     const item = formData.value.items[index]
     if (!item) return
-    const requestKey = `${customerId}:${productId}`
+    const product = products.value.find(candidate => String(candidate.id) === String(productId))
+    if (productVariants(product).length && !item.variantId) return
+    const variantId = Number(item.variantId) || 0
+    const initialPrice = item.price
+    const requestKey = `${customerId}:${productId}:${variantId}`
     item.historyPriceLoading = true
     item.historyPriceRequestKey = requestKey
   
@@ -1271,7 +1342,7 @@ export function useSalesDocument(props) {
       const response = await request({
         url: '/orders/history-price',
         method: 'GET',
-        params: { customerId, productId }
+        params: { customerId, productId, variantId }
       })
       if (
         formData.value.items[index] !== item ||
@@ -1283,15 +1354,18 @@ export function useSalesDocument(props) {
       const historyPrice = Number(response?.price)
       if (
         response?.success &&
+        response?.price != null && response.price !== '' &&
         Number.isFinite(historyPrice) &&
         historyPrice >= 0 &&
         String(formData.value.customerId) === String(customerId) &&
-        String(item.productId) === String(productId)
+        String(item.productId) === String(productId) &&
+        (Number(item.variantId) || 0) === variantId &&
+        item.price === initialPrice
       ) {
         item.price = historyPrice
         if (showTaxColumns.value) {
           item.taxIncludedPrice = parseFloat(
-            (historyPrice * (1 + (Number(item.taxRate) || DEFAULT_TAX_RATE) / 100)).toFixed(2)
+            (historyPrice * (1 + Number(item.taxRate ?? DEFAULT_TAX_RATE) / 100)).toFixed(2)
           )
         }
         calculateRowAmount(index)
@@ -1312,7 +1386,7 @@ export function useSalesDocument(props) {
       const product = products.value.find(p => p.id === item.productId)
       if (product) {
         // 更新库存
-        item.currentStock = getSalesStock(product, formData.value.storeId, item.warehouseId)
+        item.currentStock = getSalesStock(product, formData.value.storeId, item.warehouseId, item.variantId)
   
         // 更新仓库名称
         if (item.warehouseId) {
@@ -1321,9 +1395,16 @@ export function useSalesDocument(props) {
         }
   
         // 更新单位换算信息
-        item.unitConversions = product.unitConversions || []
-        if (item.unitConversions && item.unitConversions.length > 0) {
-          item.conversionRate = item.unitConversions[0].value || null
+        const variant = productVariants(product).find(candidate => String(candidate.id) === String(item.variantId))
+        if (variant) {
+          item.variantName = variant.name || item.variantName || ''
+          item.unitConversions = variant.unitConversions?.length ? variant.unitConversions : (product.unitConversions || [])
+          if (!item.conversionRate) item.conversionRate = Number(item.unitConversions[0]?.value) || null
+        } else if (!item.variantId) {
+          item.unitConversions = product.unitConversions || []
+          if (!item.conversionRate && item.unitConversions.length > 0) {
+            item.conversionRate = item.unitConversions[0].value || null
+          }
         }
       }
     } catch (error) {
@@ -1610,6 +1691,19 @@ export function useSalesDocument(props) {
     const validItems = formData.value.items.filter(item =>
       item.productId && item.quantity && item.quantity > 0
     )
+
+    const missingVariantIndex = formData.value.items.findIndex(item => {
+      if (!item.productId) return false
+      const product = products.value.find(candidate => String(candidate.id) === String(item.productId))
+      const variants = productVariants(product)
+      const savedVariantStillExists = Array.isArray(product?.attributeCombinations) &&
+        product.attributeCombinations.some(variant => String(variant.id) === String(item.variantId))
+      return variants.length > 0 && !savedVariantStillExists
+    })
+    if (missingVariantIndex !== -1) {
+      showValidationHint(`item-spec-${missingVariantIndex}`, '请选择商品规格。')
+      return false
+    }
   
     // 检查是否有填了商品但没填数量的行
     const invalidItemIndex = formData.value.items.findIndex(item =>
@@ -1687,6 +1781,10 @@ export function useSalesDocument(props) {
           productId: item.productId,
           goodsName: item.goodsName || '',
           spec: item.spec || '',
+          variantId: item.variantId || null,
+          variantName: item.variantName || '',
+          conversionRate: Number(item.conversionRate) || 0,
+          unitConversions: Array.isArray(item.unitConversions) ? item.unitConversions : [],
           unit: item.unit || '',
           warehouseId: item.warehouseId || formData.value.warehouseId || null,
           packages: Number(item.packages) || 0,
@@ -2185,12 +2283,14 @@ export function useSalesDocument(props) {
     loadCustomerDebt,
     onCustomerChange,
     productMatchesSearch,
+    productVariants,
     showProductDropdown,
     hideProductDropdown,
     filterProducts,
     clearProductRowData,
     handleProductInput,
     selectProduct,
+    selectVariant,
     loadHistoryPrice,
     updateStockInfo,
     onPriceChange,

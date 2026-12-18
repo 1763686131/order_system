@@ -30,10 +30,11 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
             CREATE TABLE stock_balances (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 product_type TEXT NOT NULL, product_id INTEGER NOT NULL,
+                variant_id INTEGER NOT NULL DEFAULT 0,
                 warehouse_id INTEGER NOT NULL, store_id INTEGER NOT NULL,
                 bin_code TEXT NOT NULL DEFAULT '', batch_no TEXT NOT NULL DEFAULT '',
                 quantity REAL NOT NULL, updated_at TEXT,
-                UNIQUE(product_type, product_id, warehouse_id, store_id, bin_code, batch_no)
+                UNIQUE(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
             );
             CREATE TABLE stock_movements (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,6 +43,7 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
                 source_document_id INTEGER NOT NULL, source_document_no TEXT NOT NULL,
                 source_item_id INTEGER, product_type TEXT NOT NULL,
                 product_id INTEGER NOT NULL, warehouse_id INTEGER NOT NULL,
+                variant_id INTEGER NOT NULL DEFAULT 0,
                 store_id INTEGER NOT NULL, bin_code TEXT, batch_no TEXT,
                 quantity REAL NOT NULL, unit_price REAL, tax_rate REAL,
                 total_amount REAL, created_at TEXT
@@ -115,7 +117,7 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
                 product_type, product_id, warehouse_id, store_id,
                 bin_code, batch_no, quantity, updated_at
             ) VALUES ('raw-material', ?, ?, ?, '', ?, ?, '2026-11-01 08:00:00')
-            ON CONFLICT(product_type, product_id, warehouse_id, store_id, bin_code, batch_no)
+            ON CONFLICT(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
             DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity
         """, (product, warehouse, store, batch, quantity))
         self.conn.commit()

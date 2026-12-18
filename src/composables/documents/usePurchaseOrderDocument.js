@@ -8,7 +8,7 @@ import {
   validatePurchaseApplication, validatePurchaseOrder
 } from './documentModels'
 import { useDocumentValidation } from './useDocumentValidation'
-import { indexPurchaseProducts, indexPurchaseStock, searchPurchaseProducts } from './purchaseProductLookup'
+import { indexPurchaseProducts, indexPurchaseStock, purchaseVariants, searchPurchaseProducts, selectPurchaseVariant } from './purchaseProductLookup'
 import { operationKey } from '@/utils/supplierFinance'
 import { sortPartiesBySelectionUsage } from '@/utils/documentPartyUsage'
 import { filterActiveStores } from '@/utils/storeHelper'
@@ -65,7 +65,7 @@ export function usePurchaseOrderDocument(props) {
   let redirectTimer
   const blankItem = () => ({
     key: ++rowKey, orderItemId: null, inboundItemId: null, productId: '', productCode: '', goodsName: '',
-    specification: '', unit: '', productType: '', categoryId: '', categoryName: '',
+    variantId: '', variantRequired: false, specification: '', unit: '', productType: '', categoryId: '', categoryName: '',
     warehouseId: '', warehouseName: '', quantity: '', actualQuantity: '', supplierId: '', supplierName: '',
     price: '', precisePrice: '', priceBasis: 'exclusive', taxRate: 13, taxAmount: 0, taxIncludedAmount: '', taxIncludedPrice: '', batchNo: '', binCode: '',
     amount: '', remark: ''
@@ -170,6 +170,11 @@ export function usePurchaseOrderDocument(props) {
     if (!item.productId || !canOpenProductDropdown(item)) return null
     const product = productIndex.value.selected(item)
     return product && productMatchesItem(product, item) ? product : null
+  }
+  const variantsForItem = item => purchaseVariants(productIndex.value.selected(item))
+  const onVariantChange = item => {
+    selectPurchaseVariant(item, productIndex.value.selected(item), item.variantId)
+    calculateRow(item)
   }
   const activeProductRow = computed(() => form.value.items[focusedRow.value] || null)
   // Warehouse/category eligibility does not change while typing the search keyword.
@@ -313,7 +318,7 @@ export function usePurchaseOrderDocument(props) {
     supplierPage.value = Math.min(Math.max(1, page), supplierTotalPages.value)
   }
   const clearProductSelection = item => Object.assign(item, {
-    productId: '', productCode: '', goodsName: '', specification: '', unit: '', productType: '', price: '', precisePrice: '', priceBasis: 'exclusive', amount: '', taxIncludedPrice: ''
+    productId: '', productCode: '', goodsName: '', variantId: '', variantRequired: false, specification: '', unit: '', productType: '', price: '', precisePrice: '', priceBasis: 'exclusive', amount: '', taxIncludedPrice: ''
   })
   const auditMode = computed(() => props.action === 'audit' && form.value.status === 'pending')
   const lockRequestedItems = computed(() => auditMode.value || warehouseInboundMode.value ||
@@ -437,7 +442,7 @@ export function usePurchaseOrderDocument(props) {
     item.productCode = product.code || ''
     item.goodsName = product.name || ''
     item.productType = product.productType
-    item.specification = product.specification || ''
+    selectPurchaseVariant(item, product)
     item.unit = getUnitName(product.unitId) || product.unit || ''
     calculateRow(item)
   }
@@ -458,7 +463,7 @@ export function usePurchaseOrderDocument(props) {
     item.productType = product.productType || ''
     item.productCode = product.code || ''
     item.goodsName = product.name || ''
-    item.specification = product.specification || ''
+    selectPurchaseVariant(item, product)
     item.unit = getUnitName(product.unitId) || product.unit || ''
     calculateRow(item)
     closeProductDropdown()
@@ -556,6 +561,8 @@ export function usePurchaseOrderDocument(props) {
       items: (data.items || []).map(item => ({
         ...blankItem(), orderItemId: item.orderItemId || item.id, inboundItemId: item.inboundItemId || null,
         productId: item.productId ? String(item.productId) : '', productCode: item.productCode || '',
+        variantId: item.variantId ? String(item.variantId) : '',
+        variantRequired: variantsForItem(item).length > 0,
         goodsName: item.productName || '', specification: item.specification || '', unit: item.unit || '',
         productType: item.productType === 'finished-product' ? 'finished-product' : '',
         categoryId: item.categoryId ? String(item.categoryId) : '', categoryName: item.categoryName || '',
@@ -591,6 +598,7 @@ export function usePurchaseOrderDocument(props) {
     // Older drafts stored transient dropdown state on each line.
     form.value.items = form.value.items.map(({ showDropdown, filteredProducts, ...item }) => ({
       productType: '', categoryId: '', categoryName: '', warehouseId: '', warehouseName: '', ...item,
+      variantRequired: variantsForItem(item).length > 0,
       precisePrice: item.precisePrice ?? '',
       taxRate: item.taxRate ?? 13
     }))
@@ -643,6 +651,7 @@ export function usePurchaseOrderDocument(props) {
           actualPurchaseQty: Number(item.actualQuantity),
           receivedQty: Number(item.quantity),
           productId: Number(item.productId),
+          variantId: item.variantId ? Number(item.variantId) : 0,
           productType: item.productType || 'raw-material',
           warehouseId: item.warehouseId ? Number(item.warehouseId) : null,
           batchNo: item.batchNo || '',
@@ -804,7 +813,7 @@ export function usePurchaseOrderDocument(props) {
     stores, selectedStoreName, suppliers, filteredWarehouses, products, savedDocumentId, notice, totalQuantity, totalActualQuantity, totalAmount, totalTaxAmount, totalTaxIncludedAmount,
     currentCreatorName, creatorNameStyle, purchasePeople, personnelUnavailable, storeBankAccounts,
     supplierPayable, purchaseOrderPayable, currentPayable,
-    selectedProduct, filteredProducts, categoriesForItem, addRow, removeRow, onProductChange, onProductInput, selectProduct,
+    selectedProduct, variantsForItem, onVariantChange, filteredProducts, categoriesForItem, addRow, removeRow, onProductChange, onProductInput, selectProduct,
     showProductDropdown, hideProductDropdown, closeProductDropdown, activeProductRow, focusedRow,
     productDropdownRef, productDropdownStyle, setProductInputRef, setProductDropdownRef,
     getUnitName, getProductStock,
