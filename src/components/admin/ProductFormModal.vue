@@ -25,6 +25,8 @@
           {{ section }}
           <span v-if="index === 1 && formData.enableAttributes" class="section-count">{{ selectedAttributes.length }}组</span>
           <span v-if="index === 2 && formData.enableAttributes" class="section-count">{{ selectedAttributeCombinations.length }}条</span>
+          <span v-if="index === 3 && formData.enableAttributes && variantUnitConversionEnabled" class="section-count">{{ variantUnitConversionRows.length }}项</span>
+          <span v-if="index === 4 && formData.enableAttributes && variantBarcodeEnabled" class="section-count">{{ variantBarcodeRows.length }}项</span>
         </button>
       </nav>
 
@@ -312,7 +314,7 @@
 
                     <div class="attribute-summary">
                       <span>已生成 {{ selectedAttributeCombinations.length }} 个规格组合</span>
-                      <button type="button" class="btn-add-conversion" :disabled="selectedAttributeCombinations.length === 0" @click="navigateToSection(2)">设置价格与条码</button>
+                      <button type="button" class="btn-add-conversion" :disabled="selectedAttributeCombinations.length === 0" @click="navigateToSection(2)">设置价格</button>
                     </div>
                   </div>
                 </div>
@@ -321,107 +323,118 @@
           </section>
         </div>
 
-        <!-- 价格与条码 -->
+        <!-- 价格设置 -->
         <div id="product-section-2" class="form-section" role="region" aria-labelledby="product-prices-title" data-product-section="2">
-          <section class="form-card prices-card" aria-label="价格与条码">
+          <section class="form-card prices-card" aria-label="价格设置">
             <div class="card-section-heading">
-              <h4 id="product-prices-title" class="form-section-title">规格价格、条码和单位换算</h4>
+              <h4 id="product-prices-title" class="form-section-title">价格设置</h4>
               <button type="button" class="btn-text-link-add" @click="navigateToSection(1)">编辑属性</button>
             </div>
-            <p v-if="!formData.enableAttributes" class="attribute-empty">启用属性后，可为不同规格分别设置价格、条码和单位换算。</p>
+            <p v-if="!formData.enableAttributes" class="attribute-empty">启用属性后，可为不同规格分别设置价格。</p>
             <p v-else-if="selectedAttributeCombinations.length === 0" class="attribute-empty">请先在“属性与规格”中选择属性和选项，生成规格组合。</p>
             <div v-else class="price-table-scroll" role="region" aria-label="规格价格表，可横向滚动" tabindex="0">
               <table class="attribute-price-table">
                 <thead>
                   <tr>
-                    <th style="min-width: 150px;">属性名称</th>
-                    <th style="min-width: 120px;">
-                      进货价
-                      <button type="button" class="btn-batch-link">批量</button>
-                    </th>
-                    <th style="min-width: 120px;">
-                      批发价
-                      <button type="button" class="btn-batch-link">批量</button>
-                    </th>
-                    <th style="min-width: 120px;">
-                      零售价
-                      <button type="button" class="btn-batch-link">批量</button>
-                    </th>
-                    <th style="min-width: 120px;">
-                      条形码
-                      <button type="button" class="btn-batch-link">批量</button>
-                    </th>
-                    <th style="min-width: 260px;">单位换算（相对基本单位）</th>
+                    <th style="min-width: 180px;">属性名称</th>
+                    <th style="min-width: 140px;">进货价 <button type="button" class="btn-batch-link">批量</button></th>
+                    <th style="min-width: 140px;">批发价 <button type="button" class="btn-batch-link">批量</button></th>
+                    <th style="min-width: 140px;">零售价 <button type="button" class="btn-batch-link">批量</button></th>
                     <th style="width: 80px;">启用</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-for="combo in selectedAttributeCombinations" :key="combo.id" :data-combination-id="combo.id">
                     <td>{{ combo.name }}</td>
+                    <td><input v-model="combo.purchasePrice" type="number" step="0.01" placeholder="进货价" :aria-label="`${combo.name}进货价`" class="table-input" /></td>
+                    <td><input v-model="combo.wholesalePrice" type="number" step="0.01" placeholder="批发价" :aria-label="`${combo.name}批发价`" class="table-input" /></td>
+                    <td><input v-model="combo.retailPrice" type="number" step="0.01" placeholder="零售价" :aria-label="`${combo.name}零售价`" class="table-input" /></td>
+                    <td style="text-align: center;"><input type="checkbox" v-model="combo.enabled" class="checkbox-green" :aria-label="`启用${combo.name}规格`" /></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <!-- 属性单位换算 -->
+        <div id="product-section-3" class="form-section" role="region" aria-labelledby="product-conversions-title" data-product-section="3">
+          <section class="form-card variant-settings-card" aria-label="属性单位换算">
+            <div class="card-section-heading variant-settings-heading">
+              <h4 id="product-conversions-title" class="form-section-title">属性单位换算</h4>
+              <label class="attribute-enable-toggle">
+                <input type="checkbox" v-model="variantUnitConversionEnabled" class="checkbox-green" :disabled="!formData.enableAttributes" @change="setVariantUnitConversionEnabled(variantUnitConversionEnabled)" />
+                <span>启用单位换算</span>
+              </label>
+              <button type="button" class="btn-text-link-add" :disabled="!formData.enableAttributes || !variantUnitConversionEnabled || variantUnitConversionRows.length >= selectedAttributeCombinations.length" @click="addVariantUnitConversionRow">+ 添加属性</button>
+            </div>
+            <p v-if="!formData.enableAttributes" class="attribute-empty">启用属性后，可为指定属性设置单位换算。</p>
+            <p v-else-if="!variantUnitConversionEnabled" class="attribute-empty">开启后可按属性设置单位换算。</p>
+            <p v-else-if="variantUnitConversionRows.length === 0" class="attribute-empty">点击“添加属性”，选择一个属性并设置单位换算。</p>
+            <div v-else class="variant-settings-table-wrap" role="region" aria-label="属性单位换算表，可横向滚动" tabindex="0">
+              <table class="variant-settings-table variant-conversions-table">
+                <thead><tr><th>属性名称</th><th>单位换算（相对基本单位）</th><th class="operation-column">操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="(row, rowIndex) in variantUnitConversionRows" :key="`conversion-row-${rowIndex}-${row.comboId || 'empty'}`" :data-variant-row-index="rowIndex">
                     <td>
-                      <input
-                        v-model="combo.purchasePrice"
-                        type="number"
-                        step="0.01"
-                        placeholder="进货价"
-                        :aria-label="`${combo.name}进货价`"
-                        class="table-input"
-                      />
+                      <select class="form-select variant-attribute-select" :value="row.comboId || ''" :aria-label="`第${rowIndex + 1}行单位换算属性`" @change="selectVariantUnitConversion(rowIndex, $event.target.value)">
+                        <option value="">请选择属性</option>
+                        <option v-for="combo in selectedAttributeCombinations" :key="combo.id" :value="combo.id" :disabled="isVariantUnitConversionUsed(combo.id, rowIndex)">{{ combo.name }}</option>
+                      </select>
                     </td>
                     <td>
-                      <input
-                        v-model="combo.wholesalePrice"
-                        type="number"
-                        step="0.01"
-                        placeholder="批发价"
-                        :aria-label="`${combo.name}批发价`"
-                        class="table-input"
-                      />
-                    </td>
-                    <td>
-                      <input
-                        v-model="combo.retailPrice"
-                        type="number"
-                        step="0.01"
-                        placeholder="零售价"
-                        :aria-label="`${combo.name}零售价`"
-                        class="table-input"
-                      />
-                    </td>
-                    <td>
-                      <input
-                        v-model="combo.barcode"
-                        type="text"
-                        placeholder="条形码"
-                        :aria-label="`${combo.name}条形码`"
-                        class="table-input"
-                      />
-                    </td>
-                    <td>
-                      <div class="variant-conversions">
-                        <div
-                          v-for="(conversion, conversionIndex) in combo.unitConversions"
-                          :key="`${combo.id}-${conversionIndex}`"
-                          class="variant-conversion-row"
-                          :data-conversion-index="conversionIndex"
-                        >
+                      <div v-if="row.combo" class="variant-conversions">
+                        <div v-for="(conversion, conversionIndex) in row.combo.unitConversions" :key="`${row.combo.id}-${conversionIndex}`" class="variant-conversion-row" :data-conversion-index="conversionIndex">
                           <span>1</span>
-                          <select v-model.number="conversion.fromUnitId" class="form-select variant-conversion-unit" :aria-label="`${combo.name}换算单位`">
+                          <select v-model.number="conversion.fromUnitId" class="form-select variant-conversion-unit" :aria-label="`${row.combo.name}换算单位`">
                             <option value="">单位</option>
                             <option v-for="unit in conversionUnits" :key="unit.id" :value="unit.id">{{ unit.name }}</option>
                           </select>
                           <span>=</span>
-                          <input v-model="conversion.value" type="number" min="0" step="0.01" class="form-input variant-conversion-value" :aria-label="`${combo.name}换算数量`" />
+                          <input v-model="conversion.value" type="number" min="0" step="0.01" class="form-input variant-conversion-value" :aria-label="`${row.combo.name}换算数量`" />
                           <span>{{ getUnitName(formData.unitId) }}</span>
-                          <button type="button" class="btn-delete-conversion" :aria-label="`删除${combo.name}的单位换算`" @click="removeVariantUnitConversion(combo, conversionIndex)"><Trash2 :size="14" /></button>
+                          <button type="button" class="btn-delete-conversion" :aria-label="`删除${row.combo.name}的单位换算`" @click="removeVariantUnitConversion(row.combo, conversionIndex)"><Trash2 :size="14" /></button>
                         </div>
-                        <button type="button" class="variant-conversion-add" @click="addVariantUnitConversion(combo)"><Plus :size="13" /> 添加换算</button>
-                        <span v-if="combo.unitConversions.length === 0" class="variant-conversion-hint">继承商品默认换算，添加后可单独设置</span>
+                        <button type="button" class="variant-conversion-add" @click="addVariantUnitConversion(row.combo)"><Plus :size="13" /> 添加换算</button>
+                        <span v-if="row.combo.unitConversions.length === 0" class="variant-conversion-hint">请添加一条换算关系</span>
                       </div>
+                      <span v-else class="variant-settings-placeholder">请选择属性后设置单位换算</span>
                     </td>
-                    <td style="text-align: center;">
-                      <input type="checkbox" v-model="combo.enabled" class="checkbox-green" :aria-label="`启用${combo.name}规格`" />
+                    <td class="operation-column"><button type="button" class="variant-row-delete" @click="removeVariantUnitConversionRow(rowIndex)"><Trash2 :size="15" /> 删除</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <!-- 属性条码 -->
+        <div id="product-section-4" class="form-section" role="region" aria-labelledby="product-barcodes-title" data-product-section="4">
+          <section class="form-card variant-settings-card" aria-label="属性条码">
+            <div class="card-section-heading variant-settings-heading">
+              <h4 id="product-barcodes-title" class="form-section-title">属性条码</h4>
+              <label class="attribute-enable-toggle">
+                <input type="checkbox" v-model="variantBarcodeEnabled" class="checkbox-green" :disabled="!formData.enableAttributes" @change="setVariantBarcodeEnabled(variantBarcodeEnabled)" />
+                <span>启用条码</span>
+              </label>
+              <button type="button" class="btn-text-link-add" :disabled="!formData.enableAttributes || !variantBarcodeEnabled || variantBarcodeRows.length >= selectedAttributeCombinations.length" @click="addVariantBarcodeRow">+ 添加属性</button>
+            </div>
+            <p v-if="!formData.enableAttributes" class="attribute-empty">启用属性后，可为指定属性设置条码。</p>
+            <p v-else-if="!variantBarcodeEnabled" class="attribute-empty">开启后可按属性设置条码。</p>
+            <p v-else-if="variantBarcodeRows.length === 0" class="attribute-empty">点击“添加属性”，选择一个属性并录入条码。</p>
+            <div v-else class="variant-settings-table-wrap" role="region" aria-label="属性条码表，可横向滚动" tabindex="0">
+              <table class="variant-settings-table variant-barcodes-table">
+                <thead><tr><th>属性名称</th><th>条码</th><th class="operation-column">操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="(row, rowIndex) in variantBarcodeRows" :key="`barcode-row-${rowIndex}-${row.comboId || 'empty'}`" :data-variant-row-index="rowIndex">
+                    <td>
+                      <select class="form-select variant-attribute-select" :value="row.comboId || ''" :aria-label="`第${rowIndex + 1}行条码属性`" @change="selectVariantBarcode(rowIndex, $event.target.value)">
+                        <option value="">请选择属性</option>
+                        <option v-for="combo in selectedAttributeCombinations" :key="combo.id" :value="combo.id" :disabled="isVariantBarcodeUsed(combo.id, rowIndex)">{{ combo.name }}</option>
+                      </select>
                     </td>
+                    <td><input v-if="row.combo" v-model="row.combo.barcode" type="text" class="table-input" placeholder="请输入条码" :aria-label="`${row.combo.name}条码`" /><span v-else class="variant-settings-placeholder">请选择属性后录入条码</span></td>
+                    <td class="operation-column"><button type="button" class="variant-row-delete" @click="removeVariantBarcodeRow(rowIndex)"><Trash2 :size="15" /> 删除</button></td>
                   </tr>
                 </tbody>
               </table>
@@ -430,7 +443,7 @@
         </div>
 
         <!-- 仓库与库存 -->
-        <div id="product-section-3" class="form-section form-card" role="region" aria-labelledby="product-stock-title" data-product-section="3">
+        <div id="product-section-5" class="form-section form-card" role="region" aria-labelledby="product-stock-title" data-product-section="5">
           <div class="warehouse-section">
             <div class="section-header">
               <div>
@@ -536,6 +549,12 @@ import { X, Plus, Trash2 } from '@lucide/vue'
 import request from '@/api/request'
 import CustomModal from '@/components/CustomModal.vue'
 import { getMeasurementUnits } from '@/utils/unitHelper'
+import {
+  hasVariantUnitConversionConfig,
+  hasVariantBarcodeConfig,
+  restoreProductVariantSettings,
+  serializeProductVariantSettings
+} from '@/utils/productVariantSettings'
 
 const props = defineProps({
   mode: {
@@ -551,7 +570,11 @@ const modalBody = ref(null)
 const sectionNavigation = ref(null)
 const activeSection = ref(0)
 const validationField = ref('')
-const sections = ['基本信息', '属性与规格', '价格&条码', '仓库与库存']
+const variantUnitConversionEnabled = ref(false)
+const variantBarcodeEnabled = ref(false)
+const variantUnitConversionCombinationIds = ref([])
+const variantBarcodeCombinationIds = ref([])
+const sections = ['基本信息', '属性与规格', '价格设置', '单位换算', '条码设置', '仓库与库存']
 let navigationTarget = null
 let navigationTimer = null
 let sectionResizeObserver = null
@@ -825,7 +848,9 @@ watch(selectedAttributeCombinationNames, names => {
       retailPrice: '',
       barcode: '',
       enabled: true,
-      unitConversions: []
+      unitConversions: [],
+      unitConversionsEnabled: false,
+      barcodeEnabled: false
     }
     current.push(newCombo)
     existingByName.set(name, newCombo)
@@ -840,6 +865,154 @@ const selectedAttributeCombinations = computed(() => {
   const byName = new Map(formData.attributeCombinations.map(combo => [combo.name, combo]))
   return selectedAttributeCombinationNames.value.map(name => byName.get(name)).filter(Boolean)
 })
+
+const findSelectedCombination = combinationId => selectedAttributeCombinations.value.find(
+  combo => String(combo.id) === String(combinationId)
+)
+
+// 独立的单位换算和条码区域只保存属性组合 ID，实际编辑仍直接作用于同一份组合对象。
+const variantUnitConversionRows = computed(() => variantUnitConversionCombinationIds.value.map(comboId => ({
+  comboId,
+  combo: findSelectedCombination(comboId)
+})))
+const variantBarcodeRows = computed(() => variantBarcodeCombinationIds.value.map(comboId => ({
+  comboId,
+  combo: findSelectedCombination(comboId)
+})))
+
+watch(selectedAttributeCombinations, combinations => {
+  const availableIds = new Set(combinations.map(combo => String(combo.id)))
+  const unitIds = variantUnitConversionCombinationIds.value.filter(
+    id => id === '' || availableIds.has(String(id))
+  )
+  const barcodeIds = variantBarcodeCombinationIds.value.filter(
+    id => id === '' || availableIds.has(String(id))
+  )
+  combinations.forEach(combo => {
+    if (hasVariantUnitConversionConfig(combo) && !unitIds.some(id => String(id) === String(combo.id))) {
+      unitIds.push(combo.id)
+    }
+    if (hasVariantBarcodeConfig(combo) && !barcodeIds.some(id => String(id) === String(combo.id))) {
+      barcodeIds.push(combo.id)
+    }
+  })
+  variantUnitConversionCombinationIds.value = unitIds
+  variantBarcodeCombinationIds.value = barcodeIds
+}, { flush: 'post' })
+
+const restoreVariantSectionState = combinations => {
+  const state = restoreProductVariantSettings(combinations)
+  variantUnitConversionEnabled.value = state.unitConversionEnabled
+  variantBarcodeEnabled.value = state.barcodeEnabled
+  variantUnitConversionCombinationIds.value = state.unitCombinationIds
+  variantBarcodeCombinationIds.value = state.barcodeCombinationIds
+  formData.attributeCombinations = state.combinations
+}
+
+const setVariantUnitConversionEnabled = enabled => {
+  variantUnitConversionEnabled.value = Boolean(enabled)
+  if (!variantUnitConversionEnabled.value) {
+    formData.attributeCombinations.forEach(combo => { combo.unitConversionsEnabled = false })
+  } else {
+    variantUnitConversionCombinationIds.value.forEach(comboId => {
+      const combo = findSelectedCombination(comboId)
+      if (combo) combo.unitConversionsEnabled = true
+    })
+  }
+}
+
+const setVariantBarcodeEnabled = enabled => {
+  variantBarcodeEnabled.value = Boolean(enabled)
+  if (!variantBarcodeEnabled.value) {
+    formData.attributeCombinations.forEach(combo => { combo.barcodeEnabled = false })
+  } else {
+    variantBarcodeCombinationIds.value.forEach(comboId => {
+      const combo = findSelectedCombination(comboId)
+      if (combo) combo.barcodeEnabled = true
+    })
+  }
+}
+
+const isVariantUnitConversionUsed = (comboId, rowIndex) => variantUnitConversionCombinationIds.value.some(
+  (id, index) => index !== rowIndex && String(id) === String(comboId)
+)
+
+const isVariantBarcodeUsed = (comboId, rowIndex) => variantBarcodeCombinationIds.value.some(
+  (id, index) => index !== rowIndex && String(id) === String(comboId)
+)
+
+const addVariantUnitConversionRow = () => {
+  if (!formData.enableAttributes || variantUnitConversionCombinationIds.value.length >= selectedAttributeCombinations.value.length) return
+  setVariantUnitConversionEnabled(true)
+  variantUnitConversionCombinationIds.value.push('')
+}
+
+const selectVariantUnitConversion = (rowIndex, combinationId) => {
+  if (combinationId && isVariantUnitConversionUsed(combinationId, rowIndex)) {
+    showAlert('同一个属性只能添加一次单位换算')
+    return
+  }
+  const previousId = variantUnitConversionCombinationIds.value[rowIndex]
+  if (String(previousId) !== String(combinationId || '')) {
+    const previousCombo = findSelectedCombination(previousId)
+    if (previousCombo) {
+      previousCombo.unitConversions = []
+      previousCombo.unitConversionsEnabled = false
+      delete previousCombo.unitConversionsDraft
+    }
+  }
+  variantUnitConversionCombinationIds.value[rowIndex] = combinationId ? Number(combinationId) : ''
+  const combo = findSelectedCombination(combinationId)
+  if (combo) {
+    combo.unitConversionsEnabled = true
+    if (combo.unitConversions.length === 0) addVariantUnitConversion(combo)
+  }
+}
+
+const removeVariantUnitConversionRow = rowIndex => {
+  const combo = findSelectedCombination(variantUnitConversionCombinationIds.value[rowIndex])
+  if (combo) {
+    combo.unitConversions = []
+    combo.unitConversionsEnabled = false
+    delete combo.unitConversionsDraft
+  }
+  variantUnitConversionCombinationIds.value.splice(rowIndex, 1)
+}
+
+const addVariantBarcodeRow = () => {
+  if (!formData.enableAttributes || variantBarcodeCombinationIds.value.length >= selectedAttributeCombinations.value.length) return
+  setVariantBarcodeEnabled(true)
+  variantBarcodeCombinationIds.value.push('')
+}
+
+const selectVariantBarcode = (rowIndex, combinationId) => {
+  if (combinationId && isVariantBarcodeUsed(combinationId, rowIndex)) {
+    showAlert('同一个属性只能添加一次条码')
+    return
+  }
+  const previousId = variantBarcodeCombinationIds.value[rowIndex]
+  if (String(previousId) !== String(combinationId || '')) {
+    const previousCombo = findSelectedCombination(previousId)
+    if (previousCombo) {
+      previousCombo.barcode = ''
+      previousCombo.barcodeEnabled = false
+      delete previousCombo.barcodeDraft
+    }
+  }
+  variantBarcodeCombinationIds.value[rowIndex] = combinationId ? Number(combinationId) : ''
+  const combo = findSelectedCombination(combinationId)
+  if (combo) combo.barcodeEnabled = true
+}
+
+const removeVariantBarcodeRow = rowIndex => {
+  const combo = findSelectedCombination(variantBarcodeCombinationIds.value[rowIndex])
+  if (combo) {
+    combo.barcode = ''
+    combo.barcodeEnabled = false
+    delete combo.barcodeDraft
+  }
+  variantBarcodeCombinationIds.value.splice(rowIndex, 1)
+}
 
 // 笛卡尔积辅助函数
 const cartesianProduct = (arrays) => {
@@ -1204,6 +1377,7 @@ const open = (product = null) => {
     formData.unitId = product.unitId || null
     formData.enableMultiUnit = Boolean(product.enableMultiUnit)
     formData.attributeCombinations = JSON.parse(JSON.stringify(product.attributeCombinations || []))
+    restoreVariantSectionState(formData.attributeCombinations)
     if (attributesLoaded.value) {
       restoreAttributeSelections(formData.attributeCombinations)
     }
@@ -1290,6 +1464,10 @@ const resetForm = () => {
     enableAttributes: false,
     attributeCombinations: []
   })
+  variantUnitConversionEnabled.value = false
+  variantBarcodeEnabled.value = false
+  variantUnitConversionCombinationIds.value = []
+  variantBarcodeCombinationIds.value = []
   // 清除属性选择状态
   clearAttributeSelections()
 }
@@ -1412,14 +1590,40 @@ const validateUnitConversions = () => {
     showValidationError('请至少选择一个属性及属性选项', 1, '.attribute-editor input[type="checkbox"], .attribute-heading .btn-text-link-add')
     return false
   }
+  if (formData.enableAttributes && variantUnitConversionEnabled.value) {
+    const emptyRowIndex = variantUnitConversionRows.value.findIndex(row => !row.combo)
+    if (emptyRowIndex >= 0) {
+      showValidationError('请选择单位换算对应的属性', 3, `.variant-conversions-table [data-variant-row-index="${emptyRowIndex}"] select`)
+      return false
+    }
+    const missingConversionIndex = variantUnitConversionRows.value.findIndex(row => row.combo.unitConversions.length === 0)
+    if (missingConversionIndex >= 0) {
+      showValidationError('请添加单位换算关系，或删除该属性行', 3, `.variant-conversions-table [data-variant-row-index="${missingConversionIndex}"] .variant-conversion-add`)
+      return false
+    }
+  }
+  if (formData.enableAttributes && variantBarcodeEnabled.value) {
+    const emptyRowIndex = variantBarcodeRows.value.findIndex(row => !row.combo)
+    if (emptyRowIndex >= 0) {
+      showValidationError('请选择条码对应的属性', 4, `.variant-barcodes-table [data-variant-row-index="${emptyRowIndex}"] select`)
+      return false
+    }
+    const missingBarcodeIndex = variantBarcodeRows.value.findIndex(row => !String(row.combo.barcode || '').trim())
+    if (missingBarcodeIndex >= 0) {
+      showValidationError('请输入条码，或删除该属性行', 4, `.variant-barcodes-table [data-variant-row-index="${missingBarcodeIndex}"] input`)
+      return false
+    }
+  }
   const groups = [{ name: '商品默认换算', rows: formData.unitConversions, sectionIndex: 0, selector: '.conversion-list' }]
-  if (formData.enableAttributes) {
-    selectedAttributeCombinations.value.forEach(combo => {
+  if (formData.enableAttributes && variantUnitConversionEnabled.value) {
+    variantUnitConversionRows.value.forEach((row, rowIndex) => {
+      const combo = row.combo
+      if (!combo) return
       groups.push({
         name: `规格“${combo.name}”`,
         rows: combo.unitConversions || [],
-        sectionIndex: 2,
-        selector: `[data-combination-id="${combo.id}"]`
+        sectionIndex: 3,
+        selector: `.variant-conversions-table [data-variant-row-index="${rowIndex}"]`
       })
     })
   }
@@ -1480,6 +1684,18 @@ const validateForm = () => {
   return validateUnitConversions()
 }
 
+const getAttributeCombinationsForSubmit = () => {
+  const source = formData.enableAttributes
+    ? selectedAttributeCombinations.value
+    : formData.attributeCombinations
+  return serializeProductVariantSettings(source, {
+    unitConversionEnabled: variantUnitConversionEnabled.value,
+    barcodeEnabled: variantBarcodeEnabled.value,
+    unitCombinationIds: variantUnitConversionCombinationIds.value,
+    barcodeCombinationIds: variantBarcodeCombinationIds.value
+  })
+}
+
 // 保存
 const handleSave = async () => {
   if (!validateForm()) return
@@ -1499,9 +1715,7 @@ const handleSave = async () => {
       warehouseCategories: formData.warehouseCategories,
       unitConversions: formData.unitConversions,
       enableAttributes: formData.enableAttributes,
-      attributeCombinations: formData.enableAttributes
-        ? selectedAttributeCombinations.value
-        : formData.attributeCombinations,
+      attributeCombinations: getAttributeCombinationsForSubmit(),
       enabled: formData.enabled
     }
 
@@ -1546,9 +1760,7 @@ const handleSaveAndContinue = async () => {
       warehouseCategories: formData.warehouseCategories,
       unitConversions: formData.unitConversions,
       enableAttributes: formData.enableAttributes,
-      attributeCombinations: formData.enableAttributes
-        ? selectedAttributeCombinations.value
-        : formData.attributeCombinations,
+      attributeCombinations: getAttributeCombinationsForSubmit(),
       enabled: formData.enabled
     }
 
@@ -2919,6 +3131,112 @@ defineExpose({
 
 .attribute-price-table tbody tr:hover {
   background: #f9fafb;
+}
+
+.variant-settings-card {
+  min-width: 0;
+}
+
+.variant-settings-heading {
+  flex-wrap: wrap;
+}
+
+.variant-settings-heading .attribute-enable-toggle {
+  margin-left: auto;
+  margin-right: 0;
+}
+
+.variant-settings-heading .btn-text-link-add:disabled {
+  color: #aab6c8;
+  cursor: not-allowed;
+}
+
+.variant-settings-table-wrap {
+  margin-top: 16px;
+  overflow-x: auto;
+  border: 1px solid var(--product-border);
+  border-radius: 8px;
+}
+
+.variant-settings-table {
+  width: 100%;
+  min-width: 700px;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: white;
+}
+
+.variant-settings-table th,
+.variant-settings-table td {
+  padding: 12px;
+  border-right: 1px solid var(--product-border);
+  border-bottom: 1px solid var(--product-border);
+  color: #374151;
+  font-size: 13px;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.variant-settings-table th {
+  background: #f7f9fc;
+  color: #52627f;
+  font-weight: 600;
+}
+
+.variant-settings-table th:last-child,
+.variant-settings-table td:last-child {
+  border-right: none;
+}
+
+.variant-settings-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.variant-settings-table tbody tr:hover {
+  background: #fbfdfd;
+}
+
+.variant-settings-table .variant-attribute-select {
+  width: 100%;
+  min-width: 180px;
+}
+
+.variant-settings-table .variant-conversions {
+  min-width: 330px;
+}
+
+.variant-settings-table .table-input {
+  min-width: 220px;
+}
+
+.operation-column {
+  width: 100px;
+  min-width: 100px;
+  text-align: center !important;
+}
+
+.variant-row-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border: 1px solid #f0c7ce;
+  border-radius: 6px;
+  background: #fff7f8;
+  color: #d34c61;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.variant-row-delete:hover {
+  border-color: #df7b8b;
+  background: #fff0f2;
+}
+
+.variant-settings-placeholder {
+  color: #9aa8bc;
+  font-size: 13px;
 }
 
 .table-input {
