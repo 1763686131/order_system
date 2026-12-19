@@ -10,28 +10,39 @@
         <button type="button" class="btn-close" :aria-label="`关闭${entityLabel}弹窗`" @click="handleClose"><X :size="18" /></button>
       </div>
 
-      <!-- Tab 选项卡 -->
-      <div class="modal-tabs" role="tablist" :aria-label="`${entityLabel}信息`">
+      <!-- 固定分区导航：只滚动内容区，不切换或隐藏表单 -->
+      <nav ref="sectionNavigation" class="modal-navigation" :aria-label="`${entityLabel}表单分区导航`">
         <button
-          v-for="(tab, index) in tabs"
+          v-for="(section, index) in sections"
           :key="index"
-          :id="`product-tab-${index}`"
+          :data-section-link="index"
           type="button"
-          role="tab"
-          :aria-selected="currentTab === index"
-          :aria-controls="`product-panel-${index}`"
-          :class="['tab-item', { active: currentTab === index }]"
-          @click="currentTab = index"
+          :aria-current="activeSection === index ? 'location' : undefined"
+          :aria-controls="`product-section-${index}`"
+          :class="['section-link', { active: activeSection === index }]"
+          @click="navigateToSection(index)"
         >
-          {{ tab }}
+          {{ section }}
+          <span v-if="index === 1 && formData.enableAttributes" class="section-count">{{ selectedAttributes.length }}组</span>
+          <span v-if="index === 2 && formData.enableAttributes" class="section-count">{{ selectedAttributeCombinations.length }}条</span>
         </button>
-      </div>
+      </nav>
 
       <!-- 弹窗内容 -->
-      <div class="modal-body">
-        <!-- Tab 0: 基本信息 -->
-        <div v-show="currentTab === 0" id="product-panel-0" class="tab-content" role="tabpanel" aria-labelledby="product-tab-0">
+      <div
+        ref="modalBody"
+        class="modal-body"
+        @scroll.passive="syncActiveSection"
+        @scrollend="finishSectionNavigation"
+        @wheel.passive="finishSectionNavigation"
+        @touchstart.passive="finishSectionNavigation"
+        @pointerdown="finishSectionNavigation"
+        @keydown="handleScrollKeydown"
+      >
+        <!-- 基本信息与单位设置 -->
+        <div id="product-section-0" class="form-section" role="region" aria-labelledby="product-basic-title" data-product-section="0">
           <section class="form-card basic-info-card" aria-label="基本信息">
+          <h4 id="product-basic-title" class="form-section-title">基本信息</h4>
           <div class="store-status-row">
             <div class="store-field" :data-tutorial-target="!isEdit ? 'product-stores' : undefined">
               <span id="product-stores-label" class="field-label required">门店</span>
@@ -141,6 +152,7 @@
           </section>
 
           <section class="form-card units-card" aria-label="单位设置">
+            <h4 class="form-section-title">单位设置</h4>
             <div class="base-unit-section" :data-tutorial-target="!isEdit ? 'product-unit' : undefined">
               <div class="card-section-heading">
                 <h4 id="product-unit-label" class="card-section-title required">基本单位</h4>
@@ -177,6 +189,7 @@
                   v-for="(conversion, index) in formData.unitConversions"
                   :key="index"
                   class="conversion-card"
+                  :data-conversion-index="index"
                 >
                   <div class="conversion-row">
                     <span class="conversion-one">1</span>
@@ -204,41 +217,28 @@
             </div>
           </section>
 
-          <!-- 属性展开区域 -->
-          <div class="form-row form-card attributes-card">
+        </div>
+
+        <!-- 属性与规格 -->
+        <div id="product-section-1" class="form-section" role="region" aria-labelledby="product-attributes-title" data-product-section="1">
+          <section class="form-card attributes-card" aria-label="属性设置">
             <div class="form-group full">
               <div class="attributes-section">
-                <!-- 展开/收起按钮 -->
-                <button type="button" class="attributes-toggle" :aria-expanded="attributesExpanded" @click="toggleAttributes">
-                  <span>属性设置</span>
-                  <ChevronDown :size="16" :class="{ expanded: attributesExpanded }" />
-                </button>
+                <div class="card-section-heading attribute-heading">
+                  <h4 id="product-attributes-title" class="form-section-title">属性设置</h4>
+                  <label class="attribute-enable-toggle">
+                    <input id="enableAttr" type="checkbox" v-model="formData.enableAttributes" class="checkbox-green" />
+                    <span>启用属性</span>
+                  </label>
+                  <button v-if="formData.enableAttributes" type="button" class="btn-text-link-add" @click="addNewAttribute">
+                    + 新增属性
+                  </button>
+                </div>
 
-                <!-- 属性内容区（可展开） -->
-                <div v-if="attributesExpanded" class="attributes-content">
-                  <!-- 顶部标题栏 -->
-                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-                    <div style="display: flex; align-items: center; gap: 12px;">
-                      <span style="font-size: 15px; font-weight: 600; color: #374151;">属性</span>
-                      <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                        <input type="checkbox" v-model="formData.enableAttributes" class="checkbox-green" id="enableAttr" />
-                        <span style="font-size: 14px; color: #10b981;">启用属性</span>
-                      </label>
-                      <span
-                        style="color: #9ca3af; font-size: 14px; cursor: help;"
-                        :title="`启用属性后可以设置${entityLabel}的不同规格`"
-                      >?</span>
-                    </div>
-                    <div style="display: flex; gap: 16px;">
-                      <button type="button" class="btn-text-link-add" @click="addNewAttribute">
-                        + 新增属性
-                      </button>
-                    </div>
-                  </div>
-
-                  <!-- 属性配置区域（只有启用后才显示） -->
-                  <div v-if="formData.enableAttributes">
-                    <div style="display: grid; grid-template-columns: 220px 1fr; gap: 30px; margin-bottom: 20px;">
+                <div class="attributes-content">
+                  <p v-if="!formData.enableAttributes" class="attribute-empty">启用属性后，可配置不同属性选项及对应的规格价格、条码和单位换算。</p>
+                  <div v-else>
+                    <div class="attribute-editor">
                       <!-- 左侧：属性名称 -->
                       <div>
                         <div style="font-size: 13px; color: #6b7280; font-weight: 600; margin-bottom: 12px;">
@@ -250,7 +250,7 @@
                             :key="attr.id"
                             :class="['attribute-checkbox-item', { checked: attr.selected }]"
                           >
-                            <input type="checkbox" v-model="attr.selected" class="checkbox-green" />
+                            <input type="checkbox" v-model="attr.selected" class="checkbox-green" :aria-label="`选择${attr.name}属性`" />
                             <span
                               @dblclick="editAttributeName(attr)"
                               style="flex: 1; cursor: text;"
@@ -310,125 +310,131 @@
                       </div>
                     </div>
 
-                    <!-- 价格&条码表格 -->
-                    <div v-if="selectedAttributeCombinations.length > 0" style="margin-top: 30px; border-top: 1px solid #e5e7eb; padding-top: 20px;">
-                      <div style="font-size: 15px; font-weight: 600; color: #374151; margin-bottom: 16px;">规格价格、条码和单位换算</div>
-
-                      <div style="overflow-x: auto;">
-                        <table class="attribute-price-table">
-                          <thead>
-                            <tr>
-                              <th style="min-width: 150px;">属性名称</th>
-                              <th style="min-width: 120px;">
-                                进货价
-                                <button type="button" class="btn-batch-link">批量</button>
-                              </th>
-                              <th style="min-width: 120px;">
-                                批发价
-                                <button type="button" class="btn-batch-link">批量</button>
-                              </th>
-                              <th style="min-width: 120px;">
-                                零售价
-                                <button type="button" class="btn-batch-link">批量</button>
-                              </th>
-                              <th style="min-width: 120px;">
-                                条形码
-                                <button type="button" class="btn-batch-link">批量</button>
-                              </th>
-                              <th style="min-width: 260px;">单位换算（相对基本单位）</th>
-                              <th style="width: 80px;">启用</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            <tr v-for="(combo, index) in selectedAttributeCombinations" :key="index">
-                              <td>{{ combo.name }}</td>
-                              <td>
-                                <input
-                                  v-model="combo.purchasePrice"
-                                  type="number"
-                                  step="0.01"
-                                  placeholder="进货价"
-                                  class="table-input"
-                                />
-                              </td>
-                              <td>
-                                <input
-                                  v-model="combo.wholesalePrice"
-                                  type="number"
-                                  step="0.01"
-                                  placeholder="批发价"
-                                  class="table-input"
-                                />
-                              </td>
-                              <td>
-                                <input
-                                  v-model="combo.retailPrice"
-                                  type="number"
-                                  step="0.01"
-                                  placeholder="零售价"
-                                  class="table-input"
-                                />
-                              </td>
-                              <td>
-                                <input
-                                  v-model="combo.barcode"
-                                  type="text"
-                                  placeholder="条形码"
-                                  class="table-input"
-                                />
-                              </td>
-                              <td>
-                                <div class="variant-conversions">
-                                  <div
-                                    v-for="(conversion, conversionIndex) in combo.unitConversions"
-                                    :key="`${combo.id}-${conversionIndex}`"
-                                    class="variant-conversion-row"
-                                  >
-                                    <span>1</span>
-                                    <select v-model.number="conversion.fromUnitId" class="form-select variant-conversion-unit" :aria-label="`${combo.name}换算单位`">
-                                      <option value="">单位</option>
-                                      <option v-for="unit in conversionUnits" :key="unit.id" :value="unit.id">{{ unit.name }}</option>
-                                    </select>
-                                    <span>=</span>
-                                    <input v-model="conversion.value" type="number" min="0" step="0.01" class="form-input variant-conversion-value" :aria-label="`${combo.name}换算数量`" />
-                                    <span>{{ getUnitName(formData.unitId) }}</span>
-                                    <button type="button" class="btn-delete-conversion" :aria-label="`删除${combo.name}的单位换算`" @click="removeVariantUnitConversion(combo, conversionIndex)"><Trash2 :size="14" /></button>
-                                  </div>
-                                  <button type="button" class="variant-conversion-add" @click="addVariantUnitConversion(combo)"><Plus :size="13" /> 添加换算</button>
-                                  <span v-if="combo.unitConversions.length === 0" class="variant-conversion-hint">继承商品默认换算，添加后可单独设置</span>
-                                </div>
-                              </td>
-                              <td style="text-align: center;">
-                                <input type="checkbox" v-model="combo.enabled" class="checkbox-green" />
-                              </td>
-                            </tr>
-                          </tbody>
-                        </table>
-                      </div>
+                    <div class="attribute-summary">
+                      <span>已生成 {{ selectedAttributeCombinations.length }} 个规格组合</span>
+                      <button type="button" class="btn-add-conversion" :disabled="selectedAttributeCombinations.length === 0" @click="navigateToSection(2)">设置价格与条码</button>
                     </div>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
+          </section>
         </div>
 
-        <!-- Tab 1: 属性 -->
-        <div v-show="currentTab === 1" id="product-panel-1" class="tab-content form-card" role="tabpanel" aria-labelledby="product-tab-1">
-          <p class="empty-tip">属性设置</p>
+        <!-- 价格与条码 -->
+        <div id="product-section-2" class="form-section" role="region" aria-labelledby="product-prices-title" data-product-section="2">
+          <section class="form-card prices-card" aria-label="价格与条码">
+            <div class="card-section-heading">
+              <h4 id="product-prices-title" class="form-section-title">规格价格、条码和单位换算</h4>
+              <button type="button" class="btn-text-link-add" @click="navigateToSection(1)">编辑属性</button>
+            </div>
+            <p v-if="!formData.enableAttributes" class="attribute-empty">启用属性后，可为不同规格分别设置价格、条码和单位换算。</p>
+            <p v-else-if="selectedAttributeCombinations.length === 0" class="attribute-empty">请先在“属性与规格”中选择属性和选项，生成规格组合。</p>
+            <div v-else class="price-table-scroll" role="region" aria-label="规格价格表，可横向滚动" tabindex="0">
+              <table class="attribute-price-table">
+                <thead>
+                  <tr>
+                    <th style="min-width: 150px;">属性名称</th>
+                    <th style="min-width: 120px;">
+                      进货价
+                      <button type="button" class="btn-batch-link">批量</button>
+                    </th>
+                    <th style="min-width: 120px;">
+                      批发价
+                      <button type="button" class="btn-batch-link">批量</button>
+                    </th>
+                    <th style="min-width: 120px;">
+                      零售价
+                      <button type="button" class="btn-batch-link">批量</button>
+                    </th>
+                    <th style="min-width: 120px;">
+                      条形码
+                      <button type="button" class="btn-batch-link">批量</button>
+                    </th>
+                    <th style="min-width: 260px;">单位换算（相对基本单位）</th>
+                    <th style="width: 80px;">启用</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="combo in selectedAttributeCombinations" :key="combo.id" :data-combination-id="combo.id">
+                    <td>{{ combo.name }}</td>
+                    <td>
+                      <input
+                        v-model="combo.purchasePrice"
+                        type="number"
+                        step="0.01"
+                        placeholder="进货价"
+                        :aria-label="`${combo.name}进货价`"
+                        class="table-input"
+                      />
+                    </td>
+                    <td>
+                      <input
+                        v-model="combo.wholesalePrice"
+                        type="number"
+                        step="0.01"
+                        placeholder="批发价"
+                        :aria-label="`${combo.name}批发价`"
+                        class="table-input"
+                      />
+                    </td>
+                    <td>
+                      <input
+                        v-model="combo.retailPrice"
+                        type="number"
+                        step="0.01"
+                        placeholder="零售价"
+                        :aria-label="`${combo.name}零售价`"
+                        class="table-input"
+                      />
+                    </td>
+                    <td>
+                      <input
+                        v-model="combo.barcode"
+                        type="text"
+                        placeholder="条形码"
+                        :aria-label="`${combo.name}条形码`"
+                        class="table-input"
+                      />
+                    </td>
+                    <td>
+                      <div class="variant-conversions">
+                        <div
+                          v-for="(conversion, conversionIndex) in combo.unitConversions"
+                          :key="`${combo.id}-${conversionIndex}`"
+                          class="variant-conversion-row"
+                          :data-conversion-index="conversionIndex"
+                        >
+                          <span>1</span>
+                          <select v-model.number="conversion.fromUnitId" class="form-select variant-conversion-unit" :aria-label="`${combo.name}换算单位`">
+                            <option value="">单位</option>
+                            <option v-for="unit in conversionUnits" :key="unit.id" :value="unit.id">{{ unit.name }}</option>
+                          </select>
+                          <span>=</span>
+                          <input v-model="conversion.value" type="number" min="0" step="0.01" class="form-input variant-conversion-value" :aria-label="`${combo.name}换算数量`" />
+                          <span>{{ getUnitName(formData.unitId) }}</span>
+                          <button type="button" class="btn-delete-conversion" :aria-label="`删除${combo.name}的单位换算`" @click="removeVariantUnitConversion(combo, conversionIndex)"><Trash2 :size="14" /></button>
+                        </div>
+                        <button type="button" class="variant-conversion-add" @click="addVariantUnitConversion(combo)"><Plus :size="13" /> 添加换算</button>
+                        <span v-if="combo.unitConversions.length === 0" class="variant-conversion-hint">继承商品默认换算，添加后可单独设置</span>
+                      </div>
+                    </td>
+                    <td style="text-align: center;">
+                      <input type="checkbox" v-model="combo.enabled" class="checkbox-green" :aria-label="`启用${combo.name}规格`" />
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
         </div>
 
-        <!-- Tab 2: 价格&条码 -->
-        <div v-show="currentTab === 2" id="product-panel-2" class="tab-content form-card" role="tabpanel" aria-labelledby="product-tab-2">
-          <p class="empty-tip">价格和条码设置</p>
-        </div>
-
-        <!-- Tab 3: 库存设置 -->
-        <div v-show="currentTab === 3" id="product-panel-3" class="tab-content form-card" role="tabpanel" aria-labelledby="product-tab-3">
+        <!-- 仓库与库存 -->
+        <div id="product-section-3" class="form-section form-card" role="region" aria-labelledby="product-stock-title" data-product-section="3">
           <div class="warehouse-section">
             <div class="section-header">
               <div>
-                <h4 class="section-title">仓库管理</h4>
+                <h4 id="product-stock-title" class="section-title">仓库与库存</h4>
                 <p class="section-desc">管理仓库及其分类，为商品选择所属仓库及分类</p>
               </div>
               <button class="btn-add-warehouse" @click="handleAddWarehouse">
@@ -503,7 +509,7 @@
 
       <!-- 弹窗底部 -->
       <div class="modal-footer">
-        <span :class="['form-completion', { complete: requiredFieldsComplete }]" role="status">{{ requiredFieldsComplete ? '已填写全部必填项' : '请完善必填信息' }}</span>
+        <span :class="['form-completion', { complete: requiredFieldsComplete }]" role="status">{{ requiredFieldsComplete ? '基础必填项已填写' : '请完善基础必填信息' }}</span>
         <div class="footer-actions">
         <button class="btn-cancel" @click="handleClose">取消</button>
         <button class="btn-save-continue" @click="handleSaveAndContinue">保存并继续新增</button>
@@ -518,15 +524,15 @@
     :title="feedback?.title || '提示'"
     :message="feedback?.message || ''"
     :show-cancel="false"
-    @confirm="feedback = null"
-    @cancel="feedback = null"
+    @confirm="dismissFeedback"
+    @cancel="dismissFeedback"
   />
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, computed, watch } from 'vue'
+import { ref, reactive, onMounted, onBeforeUnmount, computed, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
-import { X, Plus, Trash2, ChevronDown } from '@lucide/vue'
+import { X, Plus, Trash2 } from '@lucide/vue'
 import request from '@/api/request'
 import CustomModal from '@/components/CustomModal.vue'
 import { getMeasurementUnits } from '@/utils/unitHelper'
@@ -541,20 +547,166 @@ const props = defineProps({
 const route = useRoute()
 const visible = ref(false)
 const feedback = ref(null)
+const modalBody = ref(null)
+const sectionNavigation = ref(null)
+const activeSection = ref(0)
+const validationField = ref('')
+const sections = ['基本信息', '属性与规格', '价格&条码', '仓库与库存']
+let navigationTarget = null
+let navigationTimer = null
+let sectionResizeObserver = null
+
+const finishSectionNavigation = () => {
+  navigationTarget = null
+  clearTimeout(navigationTimer)
+  navigationTimer = null
+}
+
+const handleScrollKeydown = (event) => {
+  if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {
+    finishSectionNavigation()
+  }
+}
+
+// 只计算弹窗内容区内的位置，避免锚点或 scrollIntoView 带动背景页面。
+const getSectionScrollTop = (body, section) => Math.max(0, Math.min(
+  body.scrollTop + section.getBoundingClientRect().top - body.getBoundingClientRect().top - 16,
+  body.scrollHeight - body.clientHeight
+))
+
+const navigateToSection = async (index, { behavior = 'smooth' } = {}) => {
+  if (!Number.isInteger(index) || index < 0 || index >= sections.length) return
+  await nextTick()
+  const body = modalBody.value
+  const section = body?.querySelector(`#product-section-${index}`)
+  if (!visible.value || !section) return
+
+  finishSectionNavigation()
+  activeSection.value = index
+  // 平滑滚动经过其它区域时，导航保持在用户点击的目标；手动滚动可随时接管。
+  navigationTarget = index
+  navigationTimer = setTimeout(finishSectionNavigation, 1200)
+  body.scrollTo({
+    top: getSectionScrollTop(body, section),
+    behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : behavior
+  })
+}
+
+const syncActiveSection = () => {
+  const body = modalBody.value
+  if (!visible.value || !body || navigationTarget !== null) return
+
+  const maxScrollTop = body.scrollHeight - body.clientHeight
+  if (maxScrollTop <= 2 || body.scrollTop <= 2) {
+    activeSection.value = 0
+    return
+  }
+  // 最后一个区域可能不够高，无法滚到顶部；到底时仍正确选中最后一项。
+  if (body.scrollTop >= maxScrollTop - 2) {
+    activeSection.value = sections.length - 1
+    return
+  }
+  const threshold = body.getBoundingClientRect().top + 32
+  let index = 0
+  body.querySelectorAll('[data-product-section]').forEach(section => {
+    if (section.getBoundingClientRect().top <= threshold) {
+      index = Number(section.dataset.productSection)
+    }
+  })
+  activeSection.value = index
+}
+
+const resetSectionNavigation = async () => {
+  finishSectionNavigation()
+  activeSection.value = 0
+  await nextTick()
+  modalBody.value?.scrollTo({ top: 0, behavior: 'instant' })
+  sectionNavigation.value?.scrollTo({ left: 0, behavior: 'instant' })
+}
+
+watch(activeSection, async index => {
+  await nextTick()
+  const navigation = sectionNavigation.value
+  const link = navigation?.querySelector(`[data-section-link="${index}"]`)
+  if (!link) return
+
+  const bounds = navigation.getBoundingClientRect()
+  const linkBounds = link.getBoundingClientRect()
+  if (linkBounds.left < bounds.left) {
+    navigation.scrollTo({ left: navigation.scrollLeft + linkBounds.left - bounds.left, behavior: 'instant' })
+  } else if (linkBounds.right > bounds.right) {
+    navigation.scrollTo({ left: navigation.scrollLeft + linkBounds.right - bounds.right, behavior: 'instant' })
+  }
+})
+
+// 属性启停、组合生成和仓库分类展开都会改变高度，因此实时观察布局而不缓存 offset。
+watch(modalBody, body => {
+  finishSectionNavigation()
+  sectionResizeObserver?.disconnect()
+  sectionResizeObserver = null
+  if (!body) return
+
+  if (typeof ResizeObserver !== 'undefined') {
+    sectionResizeObserver = new ResizeObserver(syncActiveSection)
+    sectionResizeObserver.observe(body)
+    body.querySelectorAll('[data-product-section]').forEach(section => sectionResizeObserver.observe(section))
+  }
+  syncActiveSection()
+}, { flush: 'post' })
+
+onBeforeUnmount(() => {
+  finishSectionNavigation()
+  sectionResizeObserver?.disconnect()
+})
+
 const showAlert = (message, type = 'warning') => {
+  validationField.value = ''
   feedback.value = {
     message,
     type,
     title: type === 'success' ? '操作成功' : type === 'error' ? '操作失败' : '提示'
   }
 }
+const showValidationError = (message, sectionIndex, selector) => {
+  navigateToSection(sectionIndex, { behavior: 'instant' })
+  showAlert(message)
+  validationField.value = selector
+}
+const dismissFeedback = async () => {
+  feedback.value = null
+  if (!validationField.value) return
+
+  await nextTick()
+  const body = modalBody.value
+  const field = body?.querySelector(validationField.value)
+  validationField.value = ''
+  if (!field) return
+
+  const fieldBounds = field.getBoundingClientRect()
+  body.scrollTo({
+    top: Math.max(0, body.scrollTop + fieldBounds.top - body.getBoundingClientRect().top - (body.clientHeight - fieldBounds.height) / 2),
+    behavior: 'instant'
+  })
+  // 规格换算位于宽表格右侧，定位时也要避开左侧固定的属性列。
+  const tableViewport = field.closest('.price-table-scroll')
+  if (tableViewport) {
+    const viewportBounds = tableViewport.getBoundingClientRect()
+    const fixedColumnWidth = tableViewport.querySelector('tbody td:first-child')?.getBoundingClientRect().width || 0
+    const left = viewportBounds.left + fixedColumnWidth + 8
+    const right = viewportBounds.right - 8
+    if (fieldBounds.left < left) {
+      tableViewport.scrollLeft += fieldBounds.left - left
+    } else if (fieldBounds.right > right) {
+      tableViewport.scrollLeft += fieldBounds.right - right
+    }
+  }
+  field.focus({ preventScroll: true })
+}
 const isEdit = ref(false)
-const currentTab = ref(0)
 const stores = ref([])
 const allWarehouses = ref([]) // 所有仓库数据
 const units = ref([]) // 单位列表
 const packagingUnits = ref([]) // 包装单位列表
-const attributesExpanded = ref(false) // 属性区域是否展开
 const attributesList = ref([]) // 属性列表（从数据库加载）
 const attributesLoaded = ref(false)
 
@@ -567,8 +719,6 @@ const isRawMaterial = computed(() => (
 const entityLabel = computed(() => isRawMaterial.value ? '原材料' : '商品')
 const apiPrefix = computed(() => isRawMaterial.value ? '/raw-material-products' : '/products')
 const conversionUnits = computed(() => [...units.value, ...packagingUnits.value])
-
-const tabs = ['基本信息', '仓库', '价格&条码', '库存设置']
 
 const formData = reactive({
   code: '',
@@ -617,7 +767,7 @@ const filteredCategories = computed(() => {
   return selectedWarehouse?.categories || []
 })
 
-// 用于"库存设置" Tab 的仓库列表（和以前一样）
+// 仓库与库存页使用当前门店下的仓库列表。
 const warehouses = computed(() => filteredWarehouses.value)
 
 // 已选中的属性
@@ -803,7 +953,7 @@ const loadAttributes = async () => {
         }))
       }))
       attributesLoaded.value = true
-      if (restoreSavedCombinations && formData.enableAttributes) {
+      if (restoreSavedCombinations) {
         restoreAttributeSelections(formData.attributeCombinations)
       }
     }
@@ -862,11 +1012,6 @@ const addVariantUnitConversion = (combo) => {
 
 const removeVariantUnitConversion = (combo, index) => {
   combo.unitConversions?.splice(index, 1)
-}
-
-// 切换属性展开状态
-const toggleAttributes = () => {
-  attributesExpanded.value = !attributesExpanded.value
 }
 
 // 清空所有属性选择
@@ -1036,8 +1181,9 @@ onMounted(() => {
 // 打开弹窗
 const open = (product = null) => {
   feedback.value = null
+  validationField.value = ''
   visible.value = true
-  currentTab.value = 0
+  resetSectionNavigation()
   resetForm()
 
   if (product) {
@@ -1058,7 +1204,7 @@ const open = (product = null) => {
     formData.unitId = product.unitId || null
     formData.enableMultiUnit = Boolean(product.enableMultiUnit)
     formData.attributeCombinations = JSON.parse(JSON.stringify(product.attributeCombinations || []))
-    if (formData.enableAttributes && attributesLoaded.value) {
+    if (attributesLoaded.value) {
       restoreAttributeSelections(formData.attributeCombinations)
     }
 
@@ -1113,6 +1259,7 @@ const restoreAttributeSelections = (combinations) => {
 
 // 关闭弹窗
 const handleClose = () => {
+  finishSectionNavigation()
   visible.value = false
   // 清除属性选择状态
   clearAttributeSelections()
@@ -1258,38 +1405,44 @@ const handleDeleteCategory = (warehouseId, categoryId) => {
 
 const validateUnitConversions = () => {
   if (formData.enableAttributes && !attributesLoaded.value) {
-    showAlert('属性数据尚未加载完成，请稍后保存')
+    showValidationError('属性数据尚未加载完成，请稍后保存', 1, '#enableAttr')
     return false
   }
   if (formData.enableAttributes && selectedAttributeCombinations.value.length === 0) {
-    showAlert('请至少选择一个属性及属性选项')
+    showValidationError('请至少选择一个属性及属性选项', 1, '.attribute-editor input[type="checkbox"], .attribute-heading .btn-text-link-add')
     return false
   }
-  const groups = [{ name: '商品默认换算', rows: formData.unitConversions }]
+  const groups = [{ name: '商品默认换算', rows: formData.unitConversions, sectionIndex: 0, selector: '.conversion-list' }]
   if (formData.enableAttributes) {
     selectedAttributeCombinations.value.forEach(combo => {
-      groups.push({ name: `规格“${combo.name}”`, rows: combo.unitConversions || [] })
+      groups.push({
+        name: `规格“${combo.name}”`,
+        rows: combo.unitConversions || [],
+        sectionIndex: 2,
+        selector: `[data-combination-id="${combo.id}"]`
+      })
     })
   }
   for (const group of groups) {
     const usedUnits = new Set()
-    for (const conversion of group.rows) {
+    for (const [index, conversion] of group.rows.entries()) {
+      const rowSelector = `${group.selector} [data-conversion-index="${index}"]`
       const unitId = Number(conversion.fromUnitId)
       const value = Number(conversion.value)
       if (!conversionUnits.value.some(unit => Number(unit.id) === unitId)) {
-        showAlert(`${group.name}：请选择换算单位`)
+        showValidationError(`${group.name}：请选择换算单位`, group.sectionIndex, `${rowSelector} select`)
         return false
       }
       if (unitId === Number(formData.unitId)) {
-        showAlert(`${group.name}：换算单位不能与基本单位相同`)
+        showValidationError(`${group.name}：换算单位不能与基本单位相同`, group.sectionIndex, `${rowSelector} select`)
         return false
       }
       if (!Number.isFinite(value) || value <= 0) {
-        showAlert(`${group.name}：换算数量必须大于 0`)
+        showValidationError(`${group.name}：换算数量必须大于 0`, group.sectionIndex, `${rowSelector} input[type="number"]`)
         return false
       }
       if (usedUnits.has(unitId)) {
-        showAlert(`${group.name}：同一单位只能设置一次换算`)
+        showValidationError(`${group.name}：同一单位只能设置一次换算`, group.sectionIndex, `${rowSelector} select`)
         return false
       }
       usedUnits.add(unitId)
@@ -1298,35 +1451,38 @@ const validateUnitConversions = () => {
   return true
 }
 
-// 保存
-const handleSave = async () => {
-  // 验证必填项
+const validateForm = () => {
   if (!formData.storeIds || formData.storeIds.length === 0) {
-    showAlert('请至少选择一个门店')
-    return
+    showValidationError('请至少选择一个门店', 0, '.store-field input')
+    return false
   }
 
   if (!formData.warehouse) {
-    showAlert('请选择仓库')
-    return
+    showValidationError('请选择仓库', 0, '#product-warehouse')
+    return false
   }
 
   if (!formData.category) {
-    showAlert('请选择分类')
-    return
+    showValidationError('请选择分类', 0, '#product-category')
+    return false
   }
 
-  if (!formData.name) {
-    showAlert(`请输入${entityLabel.value}名称`)
-    return
+  if (!formData.name.trim()) {
+    showValidationError(`请输入${entityLabel.value}名称`, 0, '#product-name')
+    return false
   }
 
   if (!formData.unitId) {
-    showAlert('请选择单位')
-    return
+    showValidationError('请选择单位', 0, '.unit-options button')
+    return false
   }
 
-  if (!validateUnitConversions()) return
+  return validateUnitConversions()
+}
+
+// 保存
+const handleSave = async () => {
+  if (!validateForm()) return
 
   try {
     // 准备提交数据
@@ -1343,12 +1499,10 @@ const handleSave = async () => {
       warehouseCategories: formData.warehouseCategories,
       unitConversions: formData.unitConversions,
       enableAttributes: formData.enableAttributes,
+      attributeCombinations: formData.enableAttributes
+        ? selectedAttributeCombinations.value
+        : formData.attributeCombinations,
       enabled: formData.enabled
-    }
-
-    // 如果启用了属性，添加属性组合数据
-    if (formData.enableAttributes && selectedAttributeCombinations.value.length > 0) {
-      submitData.attributeCombinations = selectedAttributeCombinations.value
     }
 
     // 调用API保存
@@ -1375,33 +1529,7 @@ const handleSave = async () => {
 
 // 保存并继续新增
 const handleSaveAndContinue = async () => {
-  // 验证必填项
-  if (!formData.storeIds || formData.storeIds.length === 0) {
-    showAlert('请至少选择一个门店')
-    return
-  }
-
-  if (!formData.warehouse) {
-    showAlert('请选择仓库')
-    return
-  }
-
-  if (!formData.category) {
-    showAlert('请选择分类')
-    return
-  }
-
-  if (!formData.name) {
-    showAlert(`请输入${entityLabel.value}名称`)
-    return
-  }
-
-  if (!formData.unitId) {
-    showAlert('请选择单位')
-    return
-  }
-
-  if (!validateUnitConversions()) return
+  if (!validateForm()) return
 
   try {
     // 准备提交数据
@@ -1418,12 +1546,10 @@ const handleSaveAndContinue = async () => {
       warehouseCategories: formData.warehouseCategories,
       unitConversions: formData.unitConversions,
       enableAttributes: formData.enableAttributes,
+      attributeCombinations: formData.enableAttributes
+        ? selectedAttributeCombinations.value
+        : formData.attributeCombinations,
       enabled: formData.enabled
-    }
-
-    // 如果启用了属性，添加属性组合数据
-    if (formData.enableAttributes && selectedAttributeCombinations.value.length > 0) {
-      submitData.attributeCombinations = selectedAttributeCombinations.value
     }
 
     // 调用API保存
@@ -1437,6 +1563,8 @@ const handleSaveAndContinue = async () => {
       showAlert('添加成功', 'success')
       emit('save', response.product || response.rawMaterialProduct)
       resetForm()
+      isEdit.value = false
+      await resetSectionNavigation()
     }
   } catch (error) {
     showAlert('保存失败：' + (error.response?.data?.message || error.message), 'error')
@@ -1468,8 +1596,8 @@ defineExpose({
   --product-mint: #e5f7f1;
   --product-border: #e1e8f3;
   --product-muted: #7183a2;
-  width: min(808px, calc(100vw - 40px));
-  height: min(820px, calc(100dvh - 48px));
+  width: min(1180px, calc(100vw - 48px));
+  height: min(960px, calc(100dvh - 48px));
   max-height: calc(100dvh - 48px);
   background: #f4f6f9;
   border-radius: 20px;
@@ -1556,22 +1684,29 @@ defineExpose({
   color: #1f2937;
 }
 
-/* Tab 选项卡 */
-.modal-tabs {
+/* 固定分区导航，表单滚动时始终可见 */
+.modal-navigation {
   display: flex;
+  align-self: flex-start;
   flex-shrink: 0;
+  max-width: calc(100% - 32px);
   gap: 4px;
   margin: 0 16px 16px;
   padding: 4px;
   border: 1px solid #e6ebf3;
   border-radius: 24px;
   background: #edf2f7;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 
-.tab-item {
-  flex: 1;
-  min-width: 0;
-  padding: 7px 12px;
+.section-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 8px 16px;
   text-align: center;
   font-size: 14px;
   line-height: 18px;
@@ -1584,16 +1719,25 @@ defineExpose({
   transition: background 0.2s, color 0.2s, box-shadow 0.2s;
 }
 
-.tab-item:hover {
+.section-link:hover {
   color: var(--product-accent-dark);
   background: rgba(255, 255, 255, 0.6);
 }
 
-.tab-item.active {
+.section-link.active {
   color: #202c43;
   font-weight: 500;
   background: white;
   box-shadow: 0 2px 5px rgba(43, 63, 92, 0.08);
+}
+
+.section-count {
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--product-mint);
+  color: var(--product-accent-dark);
+  font-size: 11px;
+  line-height: 18px;
 }
 
 /* 内容区 */
@@ -1603,18 +1747,38 @@ defineExpose({
   padding: 20px 16px;
   border-top: 1px solid #e5ebf3;
   overflow-y: auto;
+  overflow-anchor: none;
+  scroll-padding-block: 16px;
   scrollbar-width: thin;
   scrollbar-color: #d2dbe7 transparent;
   overscroll-behavior: contain;
 }
 
-.tab-content {
+.form-section {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  scroll-margin-top: 16px;
+}
+
+.form-section + .form-section {
+  margin-top: 18px;
+}
+
+.form-section-title {
+  margin: 0 0 16px;
+  color: #24324a;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.card-section-heading > .form-section-title {
+  margin: 0;
 }
 
 .form-card {
+  min-width: 0;
   padding: 20px;
   border: 1px solid rgba(36, 52, 77, 0.06);
   border-radius: 18px;
@@ -2479,31 +2643,18 @@ defineExpose({
   width: 100%;
 }
 
-.attributes-toggle {
-  display: flex;
+.attribute-heading {
+  flex-wrap: wrap;
+}
+
+.attribute-enable-toggle {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: 0;
-  background: transparent;
-  border: none;
-  color: #52627f;
+  gap: 6px;
+  margin-right: auto;
+  color: var(--product-accent-dark);
   font-size: 13px;
   cursor: pointer;
-  transition: all 0.3s;
-  user-select: none;
-}
-
-.attributes-toggle:hover {
-  color: var(--product-accent-dark);
-}
-
-.attributes-toggle svg {
-  transition: transform 0.2s;
-}
-
-.attributes-toggle .expanded {
-  transform: rotate(180deg);
 }
 
 .attributes-content {
@@ -2511,7 +2662,41 @@ defineExpose({
   padding: 20px 0 0;
   background: white;
   border-top: 1px solid var(--product-border);
-  overflow-x: auto;
+}
+
+.attribute-editor {
+  display: grid;
+  grid-template-columns: minmax(150px, 190px) minmax(0, 1fr);
+  gap: 24px;
+  margin-bottom: 20px;
+}
+
+.attribute-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--product-border);
+  color: var(--product-muted);
+  font-size: 13px;
+}
+
+.attribute-empty {
+  margin: 0;
+  padding: 28px 18px;
+  border: 1px dashed var(--product-border);
+  border-radius: 10px;
+  background: #f8fafc;
+  color: var(--product-muted);
+  font-size: 13px;
+  line-height: 1.7;
+  text-align: center;
+}
+
+.prices-card > .attribute-empty {
+  margin-top: 16px;
 }
 
 .checkbox-green {
@@ -2672,13 +2857,20 @@ defineExpose({
 }
 
 /* 价格表格样式 */
+.price-table-scroll {
+  margin-top: 16px;
+  overflow-x: auto;
+  border-radius: 8px;
+  scrollbar-width: thin;
+}
+
 .attribute-price-table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   background: white;
-  border: 1px solid #e5e7eb;
-  border-radius: 6px;
-  overflow: hidden;
+  border: 1px solid var(--product-border);
+  border-radius: 8px;
 }
 
 .attribute-price-table thead {
@@ -2692,6 +2884,7 @@ defineExpose({
   font-weight: 600;
   color: #374151;
   border-bottom: 1px solid #e5e7eb;
+  border-right: 1px solid var(--product-border);
 }
 
 .attribute-price-table td {
@@ -2699,6 +2892,29 @@ defineExpose({
   border-bottom: 1px solid #f3f4f6;
   font-size: 13px;
   color: #374151;
+  border-right: 1px solid var(--product-border);
+}
+
+.attribute-price-table th:first-child,
+.attribute-price-table td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: white;
+  overflow-wrap: anywhere;
+}
+
+.attribute-price-table th:first-child {
+  background: #f9fafb;
+}
+
+.attribute-price-table th:last-child,
+.attribute-price-table td:last-child {
+  border-right: none;
+}
+
+.attribute-price-table tbody tr:last-child td {
+  border-bottom: none;
 }
 
 .attribute-price-table tbody tr:hover {
@@ -2873,13 +3089,14 @@ defineExpose({
     max-width: 100px;
   }
 
-  .modal-tabs {
+  .modal-navigation {
+    max-width: calc(100% - 24px);
     margin: 0 12px 12px;
     gap: 0;
   }
 
-  .tab-item {
-    padding: 7px 4px;
+  .section-link {
+    padding: 7px 10px;
     font-size: 12px;
   }
 
@@ -2890,6 +3107,11 @@ defineExpose({
   .form-card {
     padding: 16px;
     border-radius: 14px;
+  }
+
+  .attribute-editor {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
   }
 
   .store-status-row {
