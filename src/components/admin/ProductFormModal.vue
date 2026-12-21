@@ -533,9 +533,9 @@
           <span>{{ requiredFieldsComplete ? '基础必填项已完善' : '请完善基础必填信息' }}</span>
         </span>
         <div class="footer-actions">
-        <button class="btn-cancel" @click="handleClose">取消</button>
-        <button class="btn-save-continue" @click="handleSaveAndContinue">保存并继续新增</button>
-        <button class="btn-save" :data-tutorial-target="!isEdit ? 'product-save' : undefined" @click="handleSave">保存</button>
+          <button class="btn-cancel" @click="handleClose">取消</button>
+          <button class="btn-save-continue" :disabled="!requiredFieldsComplete" @click="handleSaveAndContinue">保存并继续新增</button>
+          <button class="btn-save" :disabled="!requiredFieldsComplete" :data-tutorial-target="!isEdit ? 'product-save' : undefined" @click="handleSave">保存</button>
         </div>
       </div>
     </div>
@@ -3030,6 +3030,16 @@ defineExpose({
 .btn-save-continue:hover {
   background: var(--product-mint-strong);
   border-color: #86efac;
+}
+
+.btn-save:disabled,
+.btn-save-continue:disabled {
+  border-color: #e2e8f0;
+  background: #e2e8f0;
+  color: #94a3b8;
+  box-shadow: none;
+  cursor: not-allowed;
+  transform: none;
 }
 
 /* 单位标签样式 */
