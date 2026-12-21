@@ -184,7 +184,6 @@
                   @click="addUnitConversion"
                   :disabled="!formData.unitId"
                 ><Plus :size="14" /> 继续添加单位</button>
-                <button type="button" class="btn-add-conversion" @click="handleAddUnit('packaging')"><Plus :size="14" /> 新增包装单位</button>
               </div>
               <div class="conversion-list">
                 <div
@@ -232,9 +231,6 @@
                     <input id="enableAttr" type="checkbox" v-model="formData.enableAttributes" class="checkbox-green" />
                     <span>启用属性</span>
                   </label>
-                  <button v-if="formData.enableAttributes" type="button" class="btn-text-link-add" @click="addNewAttribute">
-                    + 新增属性
-                  </button>
                 </div>
 
                 <div class="attributes-content">
@@ -246,7 +242,7 @@
                         <div style="font-size: 13px; color: #6b7280; font-weight: 600; margin-bottom: 12px;">
                           属性名称
                         </div>
-                        <div style="display: flex; flex-direction: column; gap: 8px;">
+                        <div class="attribute-name-list">
                           <div
                             v-for="attr in attributesList"
                             :key="attr.id"
@@ -265,16 +261,16 @@
                               title="删除属性"
                             >×</button>
                           </div>
+                          <button type="button" class="attribute-action-tag attribute-name-add-tag" @click="addNewAttribute">
+                            <Plus :size="16" /> 新增属性
+                          </button>
                         </div>
                       </div>
 
                       <!-- 右侧：属性选项 -->
                       <div>
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-                          <span style="font-size: 13px; color: #6b7280; font-weight: 600;">属性选项</span>
-                          <button type="button" class="btn-text-link-cancel" @click="addAttributeOption">
-                            + 新增属性选项
-                          </button>
+                        <div class="attribute-options-heading">
+                          <span>属性选项</span>
                         </div>
 
                         <!-- 显示已选属性的选项 -->
@@ -288,7 +284,7 @@
                             style="display: flex; flex-direction: column; gap: 8px;"
                           >
                             <div style="font-size: 13px; font-weight: 600; color: #374151;">{{ attr.name }}</div>
-                            <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+                            <div class="attribute-option-list">
                               <label
                                 v-for="option in attr.options"
                                 :key="option.id"
@@ -306,6 +302,9 @@
                                   title="删除选项"
                                 >×</button>
                               </label>
+                              <button type="button" class="attribute-action-tag" @click="addAttributeOption(attr)">
+                                <Plus :size="13" /> 新增
+                              </button>
                             </div>
                           </div>
                         </div>
@@ -328,18 +327,26 @@
           <section class="form-card prices-card" aria-label="价格设置">
             <div class="card-section-heading">
               <h4 id="product-prices-title" class="form-section-title">价格设置</h4>
-              <button type="button" class="btn-text-link-add" @click="navigateToSection(1)">编辑属性</button>
+              <button
+                v-if="formData.enableAttributes && selectedAttributeCombinations.length > 0"
+                type="button"
+                class="btn-text-link-add"
+                :aria-expanded="!priceListCollapsed"
+                aria-controls="product-price-list"
+                @click="priceListCollapsed = !priceListCollapsed"
+              >{{ priceListCollapsed ? '展开列表' : '折叠列表' }}</button>
             </div>
             <p v-if="!formData.enableAttributes" class="attribute-empty">启用属性后，可为不同规格分别设置价格。</p>
             <p v-else-if="selectedAttributeCombinations.length === 0" class="attribute-empty">请先在“属性与规格”中选择属性和选项，生成规格组合。</p>
-            <div v-else class="price-table-scroll" role="region" aria-label="规格价格表，可横向滚动" tabindex="0">
+            <p v-else-if="priceListCollapsed" class="price-list-collapsed">价格列表已折叠，点击“展开列表”查看。</p>
+            <div v-else id="product-price-list" class="price-table-scroll" role="region" aria-label="规格价格表，可横向滚动" tabindex="0">
               <table class="attribute-price-table">
                 <thead>
                   <tr>
                     <th style="min-width: 180px;">属性名称</th>
-                    <th style="min-width: 140px;">进货价 <button type="button" class="btn-batch-link">批量</button></th>
-                    <th style="min-width: 140px;">批发价 <button type="button" class="btn-batch-link">批量</button></th>
-                    <th style="min-width: 140px;">零售价 <button type="button" class="btn-batch-link">批量</button></th>
+                    <th style="min-width: 140px;">进货价 <button type="button" class="btn-batch-link" @click="openBatchPriceDialog('purchasePrice', '进货价')">批量</button></th>
+                    <th style="min-width: 140px;">批发价 <button type="button" class="btn-batch-link" @click="openBatchPriceDialog('wholesalePrice', '批发价')">批量</button></th>
+                    <th style="min-width: 140px;">零售价 <button type="button" class="btn-batch-link" @click="openBatchPriceDialog('retailPrice', '零售价')">批量</button></th>
                     <th style="width: 80px;">启用</th>
                   </tr>
                 </thead>
@@ -442,82 +449,6 @@
           </section>
         </div>
 
-        <!-- 仓库与库存 -->
-        <div id="product-section-5" class="form-section form-card" role="region" aria-labelledby="product-stock-title" data-product-section="5">
-          <div class="warehouse-section">
-            <div class="section-header">
-              <div>
-                <h4 id="product-stock-title" class="section-title">仓库与库存</h4>
-                <p class="section-desc">管理仓库及其分类，为商品选择所属仓库及分类</p>
-              </div>
-              <button class="btn-add-warehouse" @click="handleAddWarehouse">
-                <span>+</span> 新增仓库
-              </button>
-            </div>
-
-            <div class="warehouse-list">
-              <div v-for="warehouse in warehouses" :key="warehouse.id" class="warehouse-item">
-                <div class="warehouse-header">
-                  <label class="warehouse-checkbox">
-                    <input
-                      type="checkbox"
-                      :value="warehouse.id"
-                      @change="handleWarehouseChange(warehouse.id, $event.target.checked)"
-                      :checked="isWarehouseSelected(warehouse.id)"
-                    />
-                    <span class="warehouse-name">{{ warehouse.name }}</span>
-                  </label>
-                  <div class="warehouse-actions">
-                    <button class="btn-icon" @click="handleEditWarehouse(warehouse)" title="修改仓库">
-                      <span>✏️</span>
-                    </button>
-                    <button class="btn-icon btn-danger" @click="handleDeleteWarehouse(warehouse.id)" title="删除仓库">
-                      <span>🗑️</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div v-if="isWarehouseSelected(warehouse.id)" class="category-section">
-                  <div class="category-header">
-                    <span class="category-title">分类列表</span>
-                    <button class="btn-add-category" @click="handleAddCategory(warehouse.id)">
-                      <span>+</span> 新增分类
-                    </button>
-                  </div>
-
-                  <div class="category-list">
-                    <div
-                      v-for="category in warehouse.categories"
-                      :key="category.id"
-                      class="category-item"
-                    >
-                      <label class="category-checkbox">
-                        <input
-                          type="checkbox"
-                          :value="category.id"
-                          v-model="formData.warehouseCategories[warehouse.id]"
-                        />
-                        <span class="category-label">{{ category.name }}</span>
-                      </label>
-                      <div class="category-actions">
-                        <button class="btn-icon-sm" @click="handleEditCategory(warehouse.id, category)" title="修改分类">
-                          ✏️
-                        </button>
-                        <button class="btn-icon-sm btn-danger" @click="handleDeleteCategory(warehouse.id, category.id)" title="删除分类">
-                          ×
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div v-if="warehouses.length === 0" class="empty-tip">
-                暂无仓库，请点击"新增仓库"添加
-              </div>
-            </div>
-          </div>
-        </div>
       </div>
 
       <!-- 弹窗底部 -->
@@ -540,6 +471,35 @@
     @confirm="dismissFeedback"
     @cancel="dismissFeedback"
   />
+  <CustomModal
+    :visible="batchPriceDialogVisible"
+    :title="`批量设置${batchPriceLabel}`"
+    :message="''"
+    confirm-text="填充"
+    cancel-text="取消"
+    :show-cancel="true"
+    @confirm="applyBatchPrice"
+    @cancel="closeBatchPriceDialog"
+  >
+    <template #content>
+      <div class="batch-price-dialog">
+        <label for="batch-price-value">请输入统一的{{ batchPriceLabel }}</label>
+        <input
+          id="batch-price-value"
+          v-model="batchPriceValue"
+          class="batch-price-input"
+          type="number"
+          min="0"
+          step="0.01"
+          inputmode="decimal"
+          autofocus
+          @keydown.enter.prevent="applyBatchPrice"
+        />
+        <p>将填充当前 {{ selectedAttributeCombinations.length }} 个属性规格。</p>
+        <span v-if="batchPriceError" class="batch-price-error" role="alert">{{ batchPriceError }}</span>
+      </div>
+    </template>
+  </CustomModal>
 </template>
 
 <script setup>
@@ -570,11 +530,17 @@ const modalBody = ref(null)
 const sectionNavigation = ref(null)
 const activeSection = ref(0)
 const validationField = ref('')
+const priceListCollapsed = ref(false)
+const batchPriceDialogVisible = ref(false)
+const batchPriceField = ref('')
+const batchPriceLabel = ref('')
+const batchPriceValue = ref('')
+const batchPriceError = ref('')
 const variantUnitConversionEnabled = ref(false)
 const variantBarcodeEnabled = ref(false)
 const variantUnitConversionCombinationIds = ref([])
 const variantBarcodeCombinationIds = ref([])
-const sections = ['基本信息', '属性与规格', '价格设置', '单位换算', '条码设置', '仓库与库存']
+const sections = ['基本信息', '属性与规格', '价格设置', '单位换算', '条码设置']
 let navigationTarget = null
 let navigationTimer = null
 let sectionResizeObserver = null
@@ -690,6 +656,41 @@ const showAlert = (message, type = 'warning') => {
     title: type === 'success' ? '操作成功' : type === 'error' ? '操作失败' : '提示'
   }
 }
+
+const openBatchPriceDialog = (field, label) => {
+  if (!['purchasePrice', 'wholesalePrice', 'retailPrice'].includes(field)) return
+  batchPriceField.value = field
+  batchPriceLabel.value = label
+  batchPriceValue.value = ''
+  batchPriceError.value = ''
+  batchPriceDialogVisible.value = true
+}
+
+const closeBatchPriceDialog = () => {
+  batchPriceDialogVisible.value = false
+  batchPriceError.value = ''
+}
+
+const applyBatchPrice = () => {
+  const text = String(batchPriceValue.value ?? '').trim()
+  const value = Number(text)
+  if (!text || !Number.isFinite(value) || value < 0) {
+    batchPriceError.value = '请输入不小于 0 的有效数字'
+    return
+  }
+
+  const combinations = selectedAttributeCombinations.value
+  if (!combinations.length) {
+    batchPriceError.value = '当前没有可填充的属性规格'
+    return
+  }
+
+  combinations.forEach(combo => {
+    combo[batchPriceField.value] = value
+  })
+  closeBatchPriceDialog()
+}
+
 const showValidationError = (message, sectionIndex, selector) => {
   navigateToSection(sectionIndex, { behavior: 'instant' })
   showAlert(message)
@@ -790,7 +791,7 @@ const filteredCategories = computed(() => {
   return selectedWarehouse?.categories || []
 })
 
-// 仓库与库存页使用当前门店下的仓库列表。
+// 保留已有仓库数据映射，兼容表单中保存的仓库分类配置。
 const warehouses = computed(() => filteredWarehouses.value)
 
 // 已选中的属性
@@ -1294,18 +1295,11 @@ const deleteAttribute = async () => {
 }
 
 // 新增属性选项
-const addAttributeOption = async () => {
-  const selected = selectedAttributes.value
-  if (selected.length === 0) {
+const addAttributeOption = async (attr) => {
+  if (!attr || !selectedAttributes.value.some(item => String(item.id) === String(attr.id))) {
     showAlert('请先选择一个属性')
     return
   }
-  if (selected.length > 1) {
-    showAlert('请只选择一个属性来添加选项')
-    return
-  }
-
-  const attr = selected[0]
   const optionName = prompt(`为"${attr.name}"添加新选项：`)
   if (!optionName || !optionName.trim()) return
 
@@ -1468,6 +1462,8 @@ const resetForm = () => {
   variantBarcodeEnabled.value = false
   variantUnitConversionCombinationIds.value = []
   variantBarcodeCombinationIds.value = []
+  priceListCollapsed.value = false
+  closeBatchPriceDialog()
   // 清除属性选择状态
   clearAttributeSelections()
 }
@@ -1587,7 +1583,7 @@ const validateUnitConversions = () => {
     return false
   }
   if (formData.enableAttributes && selectedAttributeCombinations.value.length === 0) {
-    showValidationError('请至少选择一个属性及属性选项', 1, '.attribute-editor input[type="checkbox"], .attribute-heading .btn-text-link-add')
+    showValidationError('请至少选择一个属性及属性选项', 1, '.attribute-editor input[type="checkbox"], .attribute-name-list .attribute-action-tag')
     return false
   }
   if (formData.enableAttributes && variantUnitConversionEnabled.value) {
@@ -2883,6 +2879,61 @@ defineExpose({
   margin-bottom: 20px;
 }
 
+.attribute-name-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.attribute-name-list > .attribute-checkbox-item {
+  width: 100%;
+}
+
+.attribute-name-add-tag {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+
+.attribute-options-heading {
+  margin-bottom: 12px;
+  color: #6b7280;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.attribute-option-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.attribute-action-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 14px;
+  border: 1px dashed #a8daca;
+  border-radius: 6px;
+  background: #f3fbf7;
+  color: var(--product-accent-dark);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s, color 0.2s;
+}
+
+.attribute-action-tag:hover {
+  border-color: var(--product-accent);
+  background: var(--product-mint);
+  color: var(--product-accent-dark);
+}
+
 .attribute-summary {
   display: flex;
   flex-wrap: wrap;
@@ -2909,6 +2960,55 @@ defineExpose({
 
 .prices-card > .attribute-empty {
   margin-top: 16px;
+}
+
+.price-list-collapsed {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px dashed var(--product-border);
+  border-radius: 8px;
+  background: #f8fafc;
+  color: var(--product-muted);
+  font-size: 13px;
+}
+
+.batch-price-dialog {
+  text-align: left;
+}
+
+.batch-price-dialog > label {
+  display: block;
+  color: #374151;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.batch-price-input {
+  width: 100%;
+  height: 40px;
+  margin-top: 10px;
+  padding: 0 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: white;
+  color: #24324a;
+  font-size: 15px;
+}
+
+.batch-price-input:focus {
+  border-color: var(--product-accent);
+  outline: 2px solid rgba(42, 171, 143, 0.16);
+}
+
+.batch-price-dialog > p {
+  margin-top: 10px;
+}
+
+.batch-price-dialog > .batch-price-error {
+  display: block;
+  margin-top: 8px;
+  color: #c83d51;
+  font-size: 13px;
 }
 
 .checkbox-green {
@@ -3051,20 +3151,6 @@ defineExpose({
 }
 
 .btn-text-link-add:hover {
-  color: #2563eb;
-}
-
-.btn-text-link-cancel {
-  padding: 0;
-  border: none;
-  background: none;
-  color: #3b82f6;
-  font-size: 13px;
-  cursor: pointer;
-  transition: all 0.3s;
-}
-
-.btn-text-link-cancel:hover {
   color: #2563eb;
 }
 
