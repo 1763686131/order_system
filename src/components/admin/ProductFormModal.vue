@@ -4,161 +4,221 @@
       <!-- 弹窗头部 -->
       <div class="modal-header">
         <div class="modal-heading">
-          <h3 id="product-form-title" class="modal-title">{{ isEdit ? `编辑${entityLabel}` : `新增${entityLabel}` }}</h3>
-          <span v-if="formData.code" class="product-code">{{ formData.code }}</span>
+          <span class="modal-icon-badge" aria-hidden="true"><Package :size="20" /></span>
+          <div class="modal-title-group">
+            <div class="modal-title-row">
+              <h3 id="product-form-title" class="modal-title">{{ isEdit ? `编辑${entityLabel}` : `新增${entityLabel}` }}</h3>
+              <span v-if="formData.code" class="product-code">{{ formData.code }}</span>
+            </div>
+            <p class="modal-subtitle">左侧快速定位分区，右侧实时联动规格、价格与单位换算</p>
+          </div>
         </div>
         <button type="button" class="btn-close" :aria-label="`关闭${entityLabel}弹窗`" @click="handleClose"><X :size="18" /></button>
       </div>
 
-      <!-- 固定分区导航：只滚动内容区，不切换或隐藏表单 -->
-      <nav ref="sectionNavigation" class="modal-navigation" :aria-label="`${entityLabel}表单分区导航`">
-        <button
-          v-for="(section, index) in sections"
-          :key="index"
-          :data-section-link="index"
-          type="button"
-          :aria-current="activeSection === index ? 'location' : undefined"
-          :aria-controls="`product-section-${index}`"
-          :class="['section-link', { active: activeSection === index }]"
-          @click="navigateToSection(index)"
-        >
-          {{ section }}
-          <span v-if="index === 1 && formData.enableAttributes" class="section-count">{{ selectedAttributes.length }}组</span>
-          <span v-if="index === 2 && formData.enableAttributes" class="section-count">{{ selectedAttributeCombinations.length }}条</span>
-          <span v-if="index === 3 && formData.enableAttributes && variantUnitConversionEnabled" class="section-count">{{ variantUnitConversionRows.length }}项</span>
-          <span v-if="index === 4 && formData.enableAttributes && variantBarcodeEnabled" class="section-count">{{ variantBarcodeRows.length }}项</span>
-        </button>
-      </nav>
+      <div class="modal-workspace">
+        <aside class="modal-sidebar">
+          <!-- 固定分区导航：只滚动内容区，不切换或隐藏表单 -->
+          <nav ref="sectionNavigation" class="modal-navigation" :aria-label="`${entityLabel}表单分区导航`">
+            <button
+              v-for="(section, index) in sections"
+              :key="index"
+              :data-section-link="index"
+              type="button"
+              :aria-current="activeSection === index ? 'location' : undefined"
+              :aria-controls="`product-section-${index}`"
+              :class="['section-link', { active: activeSection === index }]"
+              @click="navigateToSection(index)"
+            >
+              <span class="section-link-icon" aria-hidden="true"><component :is="sectionIcons[index]" :size="15" /></span>
+              <span class="section-link-label">{{ section }}</span>
+              <span
+                v-if="index === 0"
+                :class="['section-dot', { done: requiredFieldsComplete }]"
+                :title="requiredFieldsComplete ? '必填已完成' : '待完善必填'"
+              ></span>
+              <span v-if="index === 1 && formData.enableAttributes" class="section-count">{{ selectedAttributes.length }}组</span>
+              <span v-if="index === 2 && formData.enableAttributes" class="section-count">{{ selectedAttributeCombinations.length }}条</span>
+              <span v-if="index === 3 && formData.enableAttributes && variantUnitConversionEnabled" class="section-count">{{ variantUnitConversionRows.length }}项</span>
+              <span v-if="index === 4 && formData.enableAttributes && variantBarcodeEnabled" class="section-count">{{ variantBarcodeRows.length }}项</span>
+            </button>
+          </nav>
 
-      <!-- 弹窗内容 -->
-      <div
-        ref="modalBody"
-        class="modal-body"
-        @scroll.passive="syncActiveSection"
-        @scrollend="finishSectionNavigation"
-        @wheel.passive="finishSectionNavigation"
-        @touchstart.passive="finishSectionNavigation"
-        @pointerdown="finishSectionNavigation"
-        @keydown="handleScrollKeydown"
-      >
+          <div class="sidebar-summary" aria-label="表单填写摘要">
+            <div class="summary-title">
+              <span>必填完成度</span>
+              <span class="summary-progress-value">{{ completionProgress }}%</span>
+            </div>
+            <div class="summary-progress-bar" aria-hidden="true">
+              <div class="summary-progress-fill" :style="{ width: `${completionProgress}%` }"></div>
+            </div>
+            <div class="summary-metrics">
+              <div class="summary-metric">
+                <div class="summary-metric-label">适用门店</div>
+                <div class="summary-metric-value">{{ formData.storeIds.length }} 家</div>
+              </div>
+              <div class="summary-metric">
+                <div class="summary-metric-label">基本单位</div>
+                <div class="summary-metric-value">{{ getUnitName(formData.unitId) || '未选' }}</div>
+              </div>
+              <div class="summary-metric">
+                <div class="summary-metric-label">规格组合</div>
+                <div class="summary-metric-value">{{ formData.enableAttributes ? `${selectedAttributeCombinations.length} 条` : '单规格' }}</div>
+              </div>
+              <div class="summary-metric">
+                <div class="summary-metric-label">启用状态</div>
+                <div class="summary-metric-value" :class="{ 'summary-value-active': formData.enabled }">{{ formData.enabled ? '启用中' : '已停用' }}</div>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- 弹窗内容 -->
+        <div
+          ref="modalBody"
+          class="modal-body"
+          @scroll.passive="syncActiveSection"
+          @scrollend="finishSectionNavigation"
+          @wheel.passive="finishSectionNavigation"
+          @touchstart.passive="finishSectionNavigation"
+          @pointerdown="finishSectionNavigation"
+          @keydown="handleScrollKeydown"
+        >
         <!-- 基本信息与单位设置 -->
         <div id="product-section-0" class="form-section" role="region" aria-labelledby="product-basic-title" data-product-section="0">
           <section class="form-card basic-info-card" aria-label="基本信息">
-          <h4 id="product-basic-title" class="form-section-title">基本信息</h4>
-          <div class="store-status-row">
-            <div class="store-field" :data-tutorial-target="!isEdit ? 'product-stores' : undefined">
-              <span id="product-stores-label" class="field-label required">门店</span>
-              <div class="checkbox-group" role="group" aria-labelledby="product-stores-label">
-                <label v-for="store in stores" :key="store.id" :class="['checkbox-item', { selected: formData.storeIds.includes(store.id) }]">
-                  <input
-                    type="checkbox"
-                    :value="store.id"
-                    v-model="formData.storeIds"
-                  />
-                  <span class="checkbox-label">{{ store.name }}</span>
-                </label>
+            <div class="card-header">
+              <div class="card-header-left">
+                <span class="card-title-accent" aria-hidden="true"></span>
+                <h4 id="product-basic-title" class="form-section-title">基本信息</h4>
+              </div>
+              <span class="card-header-desc">带 * 为保存必填项</span>
+            </div>
+            <div class="store-status-row">
+              <div class="store-field" :data-tutorial-target="!isEdit ? 'product-stores' : undefined">
+                <div class="store-field-header">
+                  <span id="product-stores-label" class="field-label required">适用门店</span>
+                  <button type="button" class="quick-link-btn" @click="toggleAllStores">{{ allStoresSelected ? '清空' : '全选' }}</button>
+                </div>
+                <div class="checkbox-group" role="group" aria-labelledby="product-stores-label">
+                  <label v-for="store in stores" :key="store.id" :class="['checkbox-item', { selected: formData.storeIds.includes(store.id) }]">
+                    <input
+                      type="checkbox"
+                      :value="store.id"
+                      v-model="formData.storeIds"
+                      @change="syncWarehouseSelection"
+                    />
+                    <span class="check-circle" aria-hidden="true"><Check v-if="formData.storeIds.includes(store.id)" :size="11" :stroke-width="3" /></span>
+                    <span>{{ store.name }}</span>
+                  </label>
+                </div>
+              </div>
+              <div class="status-field">
+                <span class="field-label">状态</span>
+                <button
+                  type="button"
+                  :class="['ui-switch', { checked: formData.enabled }]"
+                  role="switch"
+                  :aria-checked="formData.enabled"
+                  :aria-label="`${entityLabel}状态`"
+                  @click="formData.enabled = !formData.enabled"
+                ><span class="ui-switch-thumb"></span></button>
+                <span :class="['status-pill', { active: formData.enabled }]">{{ formData.enabled ? '启用中' : '已停用' }}</span>
               </div>
             </div>
-            <div :class="['status-field', { enabled: formData.enabled }]">
-              <span class="field-label">状态</span>
-              <button
-                type="button"
-                class="product-status-switch"
-                role="switch"
-                :aria-checked="formData.enabled"
-                :aria-label="`${entityLabel}状态`"
-                @click="formData.enabled = !formData.enabled"
-              ><span></span></button>
-              <span class="status-badge">{{ formData.enabled ? '启用中' : '已停用' }}</span>
-            </div>
-          </div>
 
-          <div class="basic-fields">
-          <div class="form-row" :data-tutorial-target="!isEdit ? 'product-name' : undefined">
-            <div class="form-group half">
-              <label for="product-name" class="required">{{ entityLabel }}名称</label>
-              <input
-                id="product-name"
-                v-model="formData.name"
-                type="text"
-                :placeholder="`请输入${entityLabel}名称`"
-                class="form-input"
-              />
-            </div>
-            <div class="form-group half">
-              <label for="product-code">编号</label>
-              <input id="product-code" v-model="formData.code" type="text" placeholder="请输入编号" class="form-input" />
-            </div>
-          </div>
+            <div class="basic-fields">
+              <div class="form-row" :data-tutorial-target="!isEdit ? 'product-name' : undefined">
+                <div class="form-group half">
+                  <label for="product-name" class="required">{{ entityLabel }}名称</label>
+                  <input
+                    id="product-name"
+                    v-model="formData.name"
+                    type="text"
+                    :placeholder="`请输入${entityLabel}名称`"
+                    class="form-input"
+                  />
+                </div>
+                <div class="form-group half">
+                  <label for="product-code">编号</label>
+                  <input id="product-code" v-model="formData.code" type="text" placeholder="请输入编号" class="form-input" />
+                </div>
+              </div>
 
-          <div class="form-row" :data-tutorial-target="!isEdit ? 'product-warehouse' : undefined">
-            <div class="form-group half">
-              <label for="product-warehouse" class="required">仓库</label>
-              <select
-                id="product-warehouse"
-                v-model="formData.warehouse"
-                class="form-select"
-                :disabled="!formData.storeIds || formData.storeIds.length === 0"
-              >
-                <option
-                  v-for="warehouse in filteredWarehouses"
-                  :key="warehouse.id"
-                  :value="warehouse.id"
-                >
-                  {{ warehouse.name }}
-                </option>
-              </select>
-            </div>
-            <div class="form-group half">
-              <label for="product-category" class="required">分类</label>
-              <select
-                id="product-category"
-                v-model="formData.category"
-                class="form-select"
-                :disabled="!formData.warehouse"
-              >
-                <option
-                  v-for="category in filteredCategories"
-                  :key="category.id"
-                  :value="category.id"
-                >
-                  {{ category.name }}
-                </option>
-              </select>
-            </div>
-          </div>
+              <div class="form-row" :data-tutorial-target="!isEdit ? 'product-warehouse' : undefined">
+                <div class="form-group half">
+                  <label for="product-warehouse" class="required">所属仓库</label>
+                  <select
+                    id="product-warehouse"
+                    v-model="formData.warehouse"
+                    class="form-select"
+                    :disabled="!formData.storeIds || formData.storeIds.length === 0"
+                  >
+                    <option
+                      v-for="warehouse in filteredWarehouses"
+                      :key="warehouse.id"
+                      :value="warehouse.id"
+                    >
+                      {{ warehouse.name }}
+                    </option>
+                  </select>
+                </div>
+                <div class="form-group half">
+                  <label for="product-category" class="required">{{ entityLabel }}分类</label>
+                  <select
+                    id="product-category"
+                    v-model="formData.category"
+                    class="form-select"
+                    :disabled="!formData.warehouse"
+                  >
+                    <option
+                      v-for="category in filteredCategories"
+                      :key="category.id"
+                      :value="category.id"
+                    >
+                      {{ category.name }}
+                    </option>
+                  </select>
+                </div>
+              </div>
 
-          <div class="form-row">
-            <div class="form-group half">
-              <label for="product-specification">规格型号</label>
-              <input
-                id="product-specification"
-                v-model="formData.specification"
-                type="text"
-                placeholder="请输入规格型号"
-                class="form-input"
-              />
+              <div class="form-row">
+                <div class="form-group half">
+                  <label for="product-specification">规格型号</label>
+                  <input
+                    id="product-specification"
+                    v-model="formData.specification"
+                    type="text"
+                    placeholder="请输入规格型号"
+                    class="form-input"
+                  />
+                </div>
+                <div class="form-group half">
+                  <label for="product-notes">备注</label>
+                  <input
+                    id="product-notes"
+                    v-model="formData.notes"
+                    type="text"
+                    placeholder="请输入备注"
+                    class="form-input"
+                  />
+                </div>
+              </div>
             </div>
-            <div class="form-group half">
-              <label for="product-notes">备注</label>
-              <input
-                id="product-notes"
-                v-model="formData.notes"
-                type="text"
-                placeholder="请输入备注"
-                class="form-input"
-              />
-            </div>
-          </div>
-          </div>
           </section>
 
           <section class="form-card units-card" aria-label="单位设置">
-            <h4 class="form-section-title">单位设置</h4>
+            <div class="card-header">
+              <div class="card-header-left">
+                <span class="card-title-accent" aria-hidden="true"></span>
+                <h4 class="form-section-title">单位设置</h4>
+              </div>
+              <span v-if="formData.unitId" class="base-unit-badge">当前基准：{{ getUnitName(formData.unitId) }}</span>
+              <span v-else class="card-header-desc">选择最小计量单位</span>
+            </div>
             <div class="base-unit-section" :data-tutorial-target="!isEdit ? 'product-unit' : undefined">
-              <div class="card-section-heading">
-                <h4 id="product-unit-label" class="card-section-title required">基本单位</h4>
-                <span v-if="formData.unitId" class="base-unit-badge">当前基准：{{ getUnitName(formData.unitId) }}</span>
+              <div class="sub-section-header">
+                <h5 id="product-unit-label" class="sub-section-title required">基本单位</h5>
               </div>
               <div class="unit-options" role="group" aria-labelledby="product-unit-label">
                 <button
@@ -169,21 +229,22 @@
                   :class="['unit-tag', { active: formData.unitId === unit.id }]"
                   @click="formData.unitId = unit.id"
                 >
+                  <Check v-if="formData.unitId === unit.id" :size="13" :stroke-width="2.5" />
                   {{ unit.name }}
                 </button>
-                <button type="button" class="btn-add-unit" @click="handleAddUnit()"><Plus :size="14" /> 新增</button>
+                <button type="button" class="btn-add-unit" @click="handleAddUnit()"><Plus :size="14" /> 新增单位</button>
               </div>
             </div>
 
-            <div class="conversion-section">
-              <div class="card-section-heading">
-                <h4 class="card-section-title">多单位换算</h4>
+            <div class="conversion-section divider-section">
+              <div class="sub-section-header">
+                <h5 class="sub-section-title">多单位换算</h5>
                 <button
                   type="button"
-                  class="btn-add-conversion"
+                  class="btn-soft-accent"
                   @click="addUnitConversion"
                   :disabled="!formData.unitId"
-                ><Plus :size="14" /> 继续添加单位</button>
+                ><Plus :size="14" /> 添加换算关系</button>
               </div>
               <div class="conversion-list">
                 <div
@@ -223,100 +284,88 @@
         <!-- 属性与规格 -->
         <div id="product-section-1" class="form-section" role="region" aria-labelledby="product-attributes-title" data-product-section="1">
           <section class="form-card attributes-card" aria-label="属性设置">
-            <div class="form-group full">
-              <div class="attributes-section">
-                <div class="card-section-heading attribute-heading">
-                  <h4 id="product-attributes-title" class="form-section-title">属性设置</h4>
-                  <label class="attribute-enable-toggle">
-                    <input id="enableAttr" type="checkbox" v-model="formData.enableAttributes" class="checkbox-green" />
-                    <span>启用属性</span>
-                  </label>
+            <div class="card-header">
+              <div class="card-header-left">
+                <span class="card-title-accent" aria-hidden="true"></span>
+                <h4 id="product-attributes-title" class="form-section-title">属性与规格</h4>
+              </div>
+              <div class="card-header-actions">
+                <label class="switch-toggle-group">
+                  <button
+                    id="enableAttr"
+                    type="button"
+                    :class="['ui-switch', { checked: formData.enableAttributes }]"
+                    role="switch"
+                    :aria-checked="formData.enableAttributes"
+                    aria-label="启用多规格属性"
+                    @click="formData.enableAttributes = !formData.enableAttributes"
+                  ><span class="ui-switch-thumb"></span></button>
+                  <span>启用多规格属性</span>
+                </label>
+              </div>
+            </div>
+
+            <div v-if="!formData.enableAttributes" class="empty-state">
+              <div class="empty-state-icon"><Layers :size="17" /></div>
+              <div>开启后可配置多维度属性（如烘焙度、净含量），自动生成规格组合并分别设置价格、条码与单位换算</div>
+              <button type="button" class="btn-soft-accent" @click="formData.enableAttributes = true">立即启用属性</button>
+            </div>
+            <div v-else>
+              <div class="attribute-editor">
+                <div class="attr-panel">
+                  <div class="attr-panel-title">
+                    <span>属性维度</span>
+                    <span>{{ selectedAttributes.length }} / {{ attributesList.length }}</span>
+                  </div>
+                  <div class="attr-name-list">
+                    <label v-for="attr in attributesList" :key="attr.id" :class="['attr-item', { checked: attr.selected }]">
+                      <input v-model="attr.selected" type="checkbox" class="visually-hidden-checkbox" :aria-label="`选择${attr.name}属性`" />
+                      <span class="attr-item-check"><Check v-if="attr.selected" :size="12" :stroke-width="2.5" /></span>
+                      <span class="attr-item-name" :title="'双击编辑'" @dblclick="editAttributeName(attr)">{{ attr.name }}</span>
+                      <span class="attr-item-actions">
+                        <button type="button" class="micro-btn danger" :aria-label="`删除${attr.name}属性`" title="删除属性" @click.prevent="deleteAttributeById(attr.id)"><X :size="13" /></button>
+                      </span>
+                    </label>
+                    <button type="button" class="btn-dashed-add attr-add-button" @click="addNewAttribute"><Plus :size="14" /> 新增属性</button>
+                  </div>
                 </div>
 
-                <div class="attributes-content">
-                  <p v-if="!formData.enableAttributes" class="attribute-empty">启用属性后，可配置不同属性选项及对应的规格价格、条码和单位换算。</p>
-                  <div v-else>
-                    <div class="attribute-editor">
-                      <!-- 左侧：属性名称 -->
-                      <div>
-                        <div style="font-size: 13px; color: #6b7280; font-weight: 600; margin-bottom: 12px;">
-                          属性名称
-                        </div>
-                        <div class="attribute-name-list">
-                          <div
-                            v-for="attr in attributesList"
-                            :key="attr.id"
-                            :class="['attribute-checkbox-item', { checked: attr.selected }]"
-                          >
-                            <input type="checkbox" v-model="attr.selected" class="checkbox-green" :aria-label="`选择${attr.name}属性`" />
-                            <span
-                              @dblclick="editAttributeName(attr)"
-                              style="flex: 1; cursor: text;"
-                              :title="'双击编辑'"
-                            >{{ attr.name }}</span>
-                            <button
-                              type="button"
-                              class="btn-delete-attr"
-                              @click="deleteAttributeById(attr.id)"
-                              title="删除属性"
-                            >×</button>
-                          </div>
-                          <button type="button" class="attribute-action-tag attribute-name-add-tag" @click="addNewAttribute">
-                            <Plus :size="16" /> 新增属性
-                          </button>
-                        </div>
+                <div class="attr-panel">
+                  <div class="attr-panel-title">
+                    <span>属性选项</span>
+                    <span>点击标签选中或取消</span>
+                  </div>
+                  <div v-if="selectedAttributes.length === 0" class="empty-state attr-empty-state">
+                    请在左侧勾选至少一个属性维度
+                  </div>
+                  <div v-else class="attr-option-groups">
+                    <div v-for="attr in selectedAttributes" :key="attr.id" class="attr-group-card">
+                      <div class="attr-group-header">
+                        <span>{{ attr.name }}</span>
+                        <span class="attr-group-count">已选 {{ attr.options.filter(option => option.selected).length }} / {{ attr.options.length }}</span>
                       </div>
-
-                      <!-- 右侧：属性选项 -->
-                      <div>
-                        <div class="attribute-options-heading">
-                          <span>属性选项</span>
-                        </div>
-
-                        <!-- 显示已选属性的选项 -->
-                        <div v-if="selectedAttributes.length === 0" style="color: #9ca3af; font-size: 13px; padding: 40px 20px; text-align: center; background: #f9fafb; border: 1px dashed #d1d5db; border-radius: 6px;">
-                          请先在左侧选择属性名称
-                        </div>
-                        <div v-else style="display: flex; flex-direction: column; gap: 16px;">
-                          <div
-                            v-for="attr in selectedAttributes"
-                            :key="attr.id"
-                            style="display: flex; flex-direction: column; gap: 8px;"
-                          >
-                            <div style="font-size: 13px; font-weight: 600; color: #374151;">{{ attr.name }}</div>
-                            <div class="attribute-option-list">
-                              <label
-                                v-for="option in attr.options"
-                                :key="option.id"
-                                :class="['option-checkbox-tag', { checked: option.selected }]"
-                              >
-                                <input type="checkbox" v-model="option.selected" style="display: none;" />
-                                <span
-                                  @dblclick="editAttributeOption(attr, option)"
-                                  :title="'双击编辑'"
-                                >{{ option.name }}</span>
-                                <button
-                                  type="button"
-                                  class="btn-delete-option"
-                                  @click.stop="deleteAttributeOption(attr.id, option.id)"
-                                  title="删除选项"
-                                >×</button>
-                              </label>
-                              <button type="button" class="attribute-action-tag" @click="addAttributeOption(attr)">
-                                <Plus :size="13" /> 新增
-                              </button>
-                            </div>
-                          </div>
-                        </div>
+                      <div class="option-list">
+                        <label v-for="option in attr.options" :key="option.id" :class="['option-tag', { checked: option.selected }]">
+                          <input v-model="option.selected" type="checkbox" class="visually-hidden-checkbox" :aria-label="`选择${attr.name}${option.name}`" />
+                          <Check v-if="option.selected" :size="13" :stroke-width="2.7" />
+                          <span :title="'双击编辑'" @dblclick="editAttributeOption(attr, option)">{{ option.name }}</span>
+                          <button type="button" class="option-del-btn" :aria-label="`删除${option.name}`" title="删除选项" @click.prevent="deleteAttributeOption(attr.id, option.id)">×</button>
+                        </label>
+                        <button type="button" class="btn-dashed-add option-add-button" @click="addAttributeOption(attr)"><Plus :size="13" /> 新增选项</button>
                       </div>
-                    </div>
-
-                    <div class="attribute-summary">
-                      <span>已生成 {{ selectedAttributeCombinations.length }} 个规格组合</span>
-                      <button type="button" class="btn-add-conversion" :disabled="selectedAttributeCombinations.length === 0" @click="navigateToSection(2)">设置价格</button>
                     </div>
                   </div>
                 </div>
+              </div>
+
+              <div class="attribute-summary-bar">
+                <div class="summary-bar-text">
+                  <Sparkles :size="15" />
+                  <span>当前已自动生成 <strong>{{ selectedAttributeCombinations.length }}</strong> 个规格组合</span>
+                </div>
+                <button type="button" class="btn-soft-accent" :disabled="selectedAttributeCombinations.length === 0" @click="navigateToSection(2)">
+                  前往设置价格 <ArrowRight :size="14" />
+                </button>
               </div>
             </div>
           </section>
@@ -325,38 +374,57 @@
         <!-- 价格设置 -->
         <div id="product-section-2" class="form-section" role="region" aria-labelledby="product-prices-title" data-product-section="2">
           <section class="form-card prices-card" aria-label="价格设置">
-            <div class="card-section-heading">
-              <h4 id="product-prices-title" class="form-section-title">价格设置</h4>
+            <div class="card-header">
+              <div class="card-header-left">
+                <span class="card-title-accent" aria-hidden="true"></span>
+                <h4 id="product-prices-title" class="form-section-title">价格设置</h4>
+                <span v-if="formData.enableAttributes && selectedAttributeCombinations.length" class="section-count">{{ selectedAttributeCombinations.length }} 个规格</span>
+              </div>
               <button
                 v-if="formData.enableAttributes && selectedAttributeCombinations.length > 0"
                 type="button"
-                class="btn-text-link-add"
+                class="btn-ghost-sm"
                 :aria-expanded="!priceListCollapsed"
                 aria-controls="product-price-list"
                 @click="priceListCollapsed = !priceListCollapsed"
-              >{{ priceListCollapsed ? '展开列表' : '折叠列表' }}</button>
+              >
+                <component :is="priceListCollapsed ? ChevronDown : ChevronUp" :size="14" />
+                {{ priceListCollapsed ? '展开列表' : '折叠列表' }}
+              </button>
             </div>
-            <p v-if="!formData.enableAttributes" class="attribute-empty">启用属性后，可为不同规格分别设置价格。</p>
-            <p v-else-if="selectedAttributeCombinations.length === 0" class="attribute-empty">请先在“属性与规格”中选择属性和选项，生成规格组合。</p>
-            <p v-else-if="priceListCollapsed" class="price-list-collapsed">价格列表已折叠，点击“展开列表”查看。</p>
-            <div v-else id="product-price-list" class="price-table-scroll" role="region" aria-label="规格价格表，可横向滚动" tabindex="0">
-              <table class="attribute-price-table">
+            <div v-if="!formData.enableAttributes" class="empty-state">
+              <div class="empty-state-icon"><Tag :size="16" /></div>
+              <div>启用多规格属性后，可按规格分别配置进货价、批发价与零售价</div>
+            </div>
+            <div v-else-if="selectedAttributeCombinations.length === 0" class="empty-state">
+              <div class="empty-state-icon"><Tag :size="16" /></div>
+              <div>请先在“属性与规格”中勾选属性与选项以生成规格组合</div>
+            </div>
+            <div v-else-if="priceListCollapsed" class="empty-state price-list-collapsed">
+              价格表已折叠（共 {{ selectedAttributeCombinations.length }} 条规格），点击右上角“展开列表”查看与编辑
+            </div>
+            <div v-else id="product-price-list" class="table-scroll" role="region" aria-label="规格价格表，可横向滚动" tabindex="0">
+              <table class="data-table">
                 <thead>
                   <tr>
-                    <th style="min-width: 180px;">属性名称</th>
-                    <th style="min-width: 140px;">进货价 <button type="button" class="btn-batch-link" @click="openBatchPriceDialog('purchasePrice', '进货价')">批量</button></th>
-                    <th style="min-width: 140px;">批发价 <button type="button" class="btn-batch-link" @click="openBatchPriceDialog('wholesalePrice', '批发价')">批量</button></th>
-                    <th style="min-width: 140px;">零售价 <button type="button" class="btn-batch-link" @click="openBatchPriceDialog('retailPrice', '零售价')">批量</button></th>
-                    <th style="width: 80px;">启用</th>
+                    <th class="sticky-col" style="min-width: 170px;">规格组合</th>
+                    <th style="min-width: 145px;">进货价 <button type="button" class="btn-batch-pill" @click="openBatchPriceDialog('purchasePrice', '进货价')">批量</button></th>
+                    <th style="min-width: 145px;">批发价 <button type="button" class="btn-batch-pill" @click="openBatchPriceDialog('wholesalePrice', '批发价')">批量</button></th>
+                    <th style="min-width: 145px;">零售价 <button type="button" class="btn-batch-pill" @click="openBatchPriceDialog('retailPrice', '零售价')">批量</button></th>
+                    <th style="width: 80px; text-align: center;">启用</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="combo in selectedAttributeCombinations" :key="combo.id" :data-combination-id="combo.id">
-                    <td>{{ combo.name }}</td>
-                    <td><input v-model="combo.purchasePrice" type="number" step="0.01" placeholder="进货价" :aria-label="`${combo.name}进货价`" class="table-input" /></td>
-                    <td><input v-model="combo.wholesalePrice" type="number" step="0.01" placeholder="批发价" :aria-label="`${combo.name}批发价`" class="table-input" /></td>
-                    <td><input v-model="combo.retailPrice" type="number" step="0.01" placeholder="零售价" :aria-label="`${combo.name}零售价`" class="table-input" /></td>
-                    <td style="text-align: center;"><input type="checkbox" v-model="combo.enabled" class="checkbox-green" :aria-label="`启用${combo.name}规格`" /></td>
+                  <tr v-for="combo in selectedAttributeCombinations" :key="combo.id" :class="{ 'row-disabled': !combo.enabled }" :data-combination-id="combo.id">
+                    <td class="sticky-col"><span class="sku-name-chip"><span class="sku-dot"></span>{{ combo.name }}</span></td>
+                    <td><div class="currency-input-wrap"><span class="currency-prefix">¥</span><input v-model="combo.purchasePrice" type="number" min="0" step="0.01" placeholder="0.00" :aria-label="`${combo.name}进货价`" class="table-input" /></div></td>
+                    <td><div class="currency-input-wrap"><span class="currency-prefix">¥</span><input v-model="combo.wholesalePrice" type="number" min="0" step="0.01" placeholder="0.00" :aria-label="`${combo.name}批发价`" class="table-input" /></div></td>
+                    <td><div class="currency-input-wrap"><span class="currency-prefix">¥</span><input v-model="combo.retailPrice" type="number" min="0" step="0.01" placeholder="0.00" :aria-label="`${combo.name}零售价`" class="table-input" /></div></td>
+                    <td class="table-switch-cell">
+                      <button type="button" :class="['ui-switch', 'ui-switch-sm', { checked: combo.enabled }]" role="switch" :aria-checked="combo.enabled" :aria-label="`启用${combo.name}规格`" @click="combo.enabled = !combo.enabled">
+                        <span class="ui-switch-thumb"></span>
+                      </button>
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -367,47 +435,50 @@
         <!-- 属性单位换算 -->
         <div id="product-section-3" class="form-section" role="region" aria-labelledby="product-conversions-title" data-product-section="3">
           <section class="form-card variant-settings-card" aria-label="属性单位换算">
-            <div class="card-section-heading variant-settings-heading">
-              <h4 id="product-conversions-title" class="form-section-title">属性单位换算</h4>
-              <label class="attribute-enable-toggle">
-                <input type="checkbox" v-model="variantUnitConversionEnabled" class="checkbox-green" :disabled="!formData.enableAttributes" @change="setVariantUnitConversionEnabled(variantUnitConversionEnabled)" />
-                <span>启用单位换算</span>
-              </label>
-              <button type="button" class="btn-text-link-add" :disabled="!formData.enableAttributes || !variantUnitConversionEnabled || variantUnitConversionRows.length >= selectedAttributeCombinations.length" @click="addVariantUnitConversionRow">+ 添加属性</button>
+            <div class="card-header">
+              <div class="card-header-left">
+                <span class="card-title-accent" aria-hidden="true"></span>
+                <h4 id="product-conversions-title" class="form-section-title">属性单位换算</h4>
+              </div>
+              <div class="card-header-actions">
+                <label class="switch-toggle-group">
+                  <button type="button" :class="['ui-switch', { checked: variantUnitConversionEnabled }]" :disabled="!formData.enableAttributes" role="switch" :aria-checked="variantUnitConversionEnabled" aria-label="按属性单独换算" @click="setVariantUnitConversionEnabled(!variantUnitConversionEnabled)"><span class="ui-switch-thumb"></span></button>
+                  <span>按属性单独换算</span>
+                </label>
+                <button type="button" class="btn-soft-accent" :disabled="!formData.enableAttributes || !variantUnitConversionEnabled || variantUnitConversionRows.length >= selectedAttributeCombinations.length" @click="addVariantUnitConversionRow"><Plus :size="14" /> 添加属性</button>
+              </div>
             </div>
-            <p v-if="!formData.enableAttributes" class="attribute-empty">启用属性后，可为指定属性设置单位换算。</p>
-            <p v-else-if="!variantUnitConversionEnabled" class="attribute-empty">开启后可按属性设置单位换算。</p>
-            <p v-else-if="variantUnitConversionRows.length === 0" class="attribute-empty">点击“添加属性”，选择一个属性并设置单位换算。</p>
-            <div v-else class="variant-settings-table-wrap" role="region" aria-label="属性单位换算表，可横向滚动" tabindex="0">
-              <table class="variant-settings-table variant-conversions-table">
-                <thead><tr><th>属性名称</th><th>单位换算（相对基本单位）</th><th class="operation-column">操作</th></tr></thead>
+            <div v-if="!formData.enableAttributes" class="empty-state">启用属性后，可为指定规格设置专属的单位换算</div>
+            <div v-else-if="!variantUnitConversionEnabled" class="empty-state">未开启时，所有规格默认继承上方“单位设置”中的换算关系</div>
+            <div v-else-if="variantUnitConversionRows.length === 0" class="empty-state">点击右上角“添加属性”，为特定规格设置独立换算</div>
+            <div v-else class="table-scroll" role="region" aria-label="属性单位换算表，可横向滚动" tabindex="0">
+              <table class="data-table variant-data-table">
+                <thead><tr><th style="width: 220px;">规格组合</th><th>换算关系（相对基本单位：{{ getUnitName(formData.unitId) || '基本单位' }}）</th><th class="operation-column">操作</th></tr></thead>
                 <tbody>
                   <tr v-for="(row, rowIndex) in variantUnitConversionRows" :key="`conversion-row-${rowIndex}-${row.comboId || 'empty'}`" :data-variant-row-index="rowIndex">
-                    <td>
-                      <select class="form-select variant-attribute-select" :value="row.comboId || ''" :aria-label="`第${rowIndex + 1}行单位换算属性`" @change="selectVariantUnitConversion(rowIndex, $event.target.value)">
-                        <option value="">请选择属性</option>
-                        <option v-for="combo in selectedAttributeCombinations" :key="combo.id" :value="combo.id" :disabled="isVariantUnitConversionUsed(combo.id, rowIndex)">{{ combo.name }}</option>
-                      </select>
-                    </td>
+                    <td><select class="form-select variant-attribute-select" :value="row.comboId || ''" :aria-label="`第${rowIndex + 1}行单位换算属性`" @change="selectVariantUnitConversion(rowIndex, $event.target.value)">
+                      <option value="">请选择规格</option>
+                      <option v-for="combo in selectedAttributeCombinations" :key="combo.id" :value="combo.id" :disabled="isVariantUnitConversionUsed(combo.id, rowIndex)">{{ combo.name }}</option>
+                    </select></td>
                     <td>
                       <div v-if="row.combo" class="variant-conversions">
                         <div v-for="(conversion, conversionIndex) in row.combo.unitConversions" :key="`${row.combo.id}-${conversionIndex}`" class="variant-conversion-row" :data-conversion-index="conversionIndex">
-                          <span>1</span>
+                          <span class="eq-badge">1</span>
                           <select v-model.number="conversion.fromUnitId" class="form-select variant-conversion-unit" :aria-label="`${row.combo.name}换算单位`">
                             <option value="">单位</option>
                             <option v-for="unit in conversionUnits" :key="unit.id" :value="unit.id">{{ unit.name }}</option>
                           </select>
-                          <span>=</span>
+                          <span class="eq-symbol">=</span>
                           <input v-model="conversion.value" type="number" min="0" step="0.01" class="form-input variant-conversion-value" :aria-label="`${row.combo.name}换算数量`" />
-                          <span>{{ getUnitName(formData.unitId) }}</span>
-                          <button type="button" class="btn-delete-conversion" :aria-label="`删除${row.combo.name}的单位换算`" @click="removeVariantUnitConversion(row.combo, conversionIndex)"><Trash2 :size="14" /></button>
+                          <span class="conversion-base-unit">{{ getUnitName(formData.unitId) || '基本单位' }}</span>
+                          <button type="button" class="btn-icon-danger" :aria-label="`删除${row.combo.name}的单位换算`" title="删除换算" @click="removeVariantUnitConversion(row.combo, conversionIndex)"><Trash2 :size="14" /></button>
                         </div>
-                        <button type="button" class="variant-conversion-add" @click="addVariantUnitConversion(row.combo)"><Plus :size="13" /> 添加换算</button>
-                        <span v-if="row.combo.unitConversions.length === 0" class="variant-conversion-hint">请添加一条换算关系</span>
+                        <button type="button" class="quick-link-btn" @click="addVariantUnitConversion(row.combo)"><Plus :size="13" /> 添加换算</button>
+                        <span v-if="row.combo.unitConversions.length === 0" class="variant-settings-placeholder">请添加一条换算关系</span>
                       </div>
                       <span v-else class="variant-settings-placeholder">请选择属性后设置单位换算</span>
                     </td>
-                    <td class="operation-column"><button type="button" class="variant-row-delete" @click="removeVariantUnitConversionRow(rowIndex)"><Trash2 :size="15" /> 删除</button></td>
+                    <td class="operation-column"><button type="button" class="btn-row-delete" @click="removeVariantUnitConversionRow(rowIndex)"><Trash2 :size="14" /> 删除</button></td>
                   </tr>
                 </tbody>
               </table>
@@ -418,30 +489,33 @@
         <!-- 属性条码 -->
         <div id="product-section-4" class="form-section" role="region" aria-labelledby="product-barcodes-title" data-product-section="4">
           <section class="form-card variant-settings-card" aria-label="属性条码">
-            <div class="card-section-heading variant-settings-heading">
-              <h4 id="product-barcodes-title" class="form-section-title">属性条码</h4>
-              <label class="attribute-enable-toggle">
-                <input type="checkbox" v-model="variantBarcodeEnabled" class="checkbox-green" :disabled="!formData.enableAttributes" @change="setVariantBarcodeEnabled(variantBarcodeEnabled)" />
-                <span>启用条码</span>
-              </label>
-              <button type="button" class="btn-text-link-add" :disabled="!formData.enableAttributes || !variantBarcodeEnabled || variantBarcodeRows.length >= selectedAttributeCombinations.length" @click="addVariantBarcodeRow">+ 添加属性</button>
+            <div class="card-header">
+              <div class="card-header-left">
+                <span class="card-title-accent" aria-hidden="true"></span>
+                <h4 id="product-barcodes-title" class="form-section-title">属性条码</h4>
+              </div>
+              <div class="card-header-actions">
+                <label class="switch-toggle-group">
+                  <button type="button" :class="['ui-switch', { checked: variantBarcodeEnabled }]" :disabled="!formData.enableAttributes" role="switch" :aria-checked="variantBarcodeEnabled" aria-label="按属性设置条码" @click="setVariantBarcodeEnabled(!variantBarcodeEnabled)"><span class="ui-switch-thumb"></span></button>
+                  <span>按属性设置条码</span>
+                </label>
+                <button type="button" class="btn-soft-accent" :disabled="!formData.enableAttributes || !variantBarcodeEnabled || variantBarcodeRows.length >= selectedAttributeCombinations.length" @click="addVariantBarcodeRow"><Plus :size="14" /> 添加属性</button>
+              </div>
             </div>
-            <p v-if="!formData.enableAttributes" class="attribute-empty">启用属性后，可为指定属性设置条码。</p>
-            <p v-else-if="!variantBarcodeEnabled" class="attribute-empty">开启后可按属性设置条码。</p>
-            <p v-else-if="variantBarcodeRows.length === 0" class="attribute-empty">点击“添加属性”，选择一个属性并录入条码。</p>
-            <div v-else class="variant-settings-table-wrap" role="region" aria-label="属性条码表，可横向滚动" tabindex="0">
-              <table class="variant-settings-table variant-barcodes-table">
-                <thead><tr><th>属性名称</th><th>条码</th><th class="operation-column">操作</th></tr></thead>
+            <div v-if="!formData.enableAttributes" class="empty-state">启用属性后，可为不同规格分别录入独立商品条码</div>
+            <div v-else-if="!variantBarcodeEnabled" class="empty-state">开启后可按规格录入条码，便于扫码入库与收银识别</div>
+            <div v-else-if="variantBarcodeRows.length === 0" class="empty-state">点击右上角“添加属性”，选择规格并录入条码</div>
+            <div v-else class="table-scroll" role="region" aria-label="属性条码表，可横向滚动" tabindex="0">
+              <table class="data-table variant-data-table">
+                <thead><tr><th style="width: 220px;">规格组合</th><th>条码</th><th class="operation-column">操作</th></tr></thead>
                 <tbody>
                   <tr v-for="(row, rowIndex) in variantBarcodeRows" :key="`barcode-row-${rowIndex}-${row.comboId || 'empty'}`" :data-variant-row-index="rowIndex">
-                    <td>
-                      <select class="form-select variant-attribute-select" :value="row.comboId || ''" :aria-label="`第${rowIndex + 1}行条码属性`" @change="selectVariantBarcode(rowIndex, $event.target.value)">
-                        <option value="">请选择属性</option>
-                        <option v-for="combo in selectedAttributeCombinations" :key="combo.id" :value="combo.id" :disabled="isVariantBarcodeUsed(combo.id, rowIndex)">{{ combo.name }}</option>
-                      </select>
-                    </td>
-                    <td><input v-if="row.combo" v-model="row.combo.barcode" type="text" class="table-input" placeholder="请输入条码" :aria-label="`${row.combo.name}条码`" /><span v-else class="variant-settings-placeholder">请选择属性后录入条码</span></td>
-                    <td class="operation-column"><button type="button" class="variant-row-delete" @click="removeVariantBarcodeRow(rowIndex)"><Trash2 :size="15" /> 删除</button></td>
+                    <td><select class="form-select variant-attribute-select" :value="row.comboId || ''" :aria-label="`第${rowIndex + 1}行条码属性`" @change="selectVariantBarcode(rowIndex, $event.target.value)">
+                      <option value="">请选择规格</option>
+                      <option v-for="combo in selectedAttributeCombinations" :key="combo.id" :value="combo.id" :disabled="isVariantBarcodeUsed(combo.id, rowIndex)">{{ combo.name }}</option>
+                    </select></td>
+                    <td><input v-if="row.combo" v-model="row.combo.barcode" type="text" class="table-input" placeholder="请输入或扫码录入条码" :aria-label="`${row.combo.name}条码`" /><span v-else class="variant-settings-placeholder">请选择规格后录入条码</span></td>
+                    <td class="operation-column"><button type="button" class="btn-row-delete" @click="removeVariantBarcodeRow(rowIndex)"><Trash2 :size="14" /> 删除</button></td>
                   </tr>
                 </tbody>
               </table>
@@ -449,11 +523,15 @@
           </section>
         </div>
 
+        </div>
       </div>
 
       <!-- 弹窗底部 -->
       <div class="modal-footer">
-        <span :class="['form-completion', { complete: requiredFieldsComplete }]" role="status">{{ requiredFieldsComplete ? '基础必填项已填写' : '请完善基础必填信息' }}</span>
+        <span :class="['form-completion', { complete: requiredFieldsComplete }]" role="status">
+          <Check v-if="requiredFieldsComplete" :size="14" :stroke-width="2.5" />
+          <span>{{ requiredFieldsComplete ? '基础必填项已完善' : '请完善基础必填信息' }}</span>
+        </span>
         <div class="footer-actions">
         <button class="btn-cancel" @click="handleClose">取消</button>
         <button class="btn-save-continue" @click="handleSaveAndContinue">保存并继续新增</button>
@@ -505,7 +583,7 @@
 <script setup>
 import { ref, reactive, onMounted, onBeforeUnmount, computed, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
-import { X, Plus, Trash2 } from '@lucide/vue'
+import { X, Plus, Trash2, Package, FileText, Layers, Tag, Scale, Barcode, Check, Sparkles, ArrowRight, ChevronUp, ChevronDown } from '@lucide/vue'
 import request from '@/api/request'
 import CustomModal from '@/components/CustomModal.vue'
 import { getMeasurementUnits } from '@/utils/unitHelper'
@@ -541,6 +619,7 @@ const variantBarcodeEnabled = ref(false)
 const variantUnitConversionCombinationIds = ref([])
 const variantBarcodeCombinationIds = ref([])
 const sections = ['基本信息', '属性与规格', '价格设置', '单位换算', '条码设置']
+const sectionIcons = [FileText, Layers, Tag, Scale, Barcode]
 let navigationTarget = null
 let navigationTimer = null
 let sectionResizeObserver = null
@@ -610,7 +689,7 @@ const resetSectionNavigation = async () => {
   activeSection.value = 0
   await nextTick()
   modalBody.value?.scrollTo({ top: 0, behavior: 'instant' })
-  sectionNavigation.value?.scrollTo({ left: 0, behavior: 'instant' })
+  sectionNavigation.value?.scrollTo({ top: 0, left: 0, behavior: 'instant' })
 }
 
 watch(activeSection, async index => {
@@ -621,7 +700,14 @@ watch(activeSection, async index => {
 
   const bounds = navigation.getBoundingClientRect()
   const linkBounds = link.getBoundingClientRect()
-  if (linkBounds.left < bounds.left) {
+  const isVertical = navigation.scrollHeight > navigation.clientHeight && navigation.scrollWidth <= navigation.clientWidth + 1
+  if (isVertical) {
+    if (linkBounds.top < bounds.top) {
+      navigation.scrollTo({ top: navigation.scrollTop + linkBounds.top - bounds.top, behavior: 'instant' })
+    } else if (linkBounds.bottom > bounds.bottom) {
+      navigation.scrollTo({ top: navigation.scrollTop + linkBounds.bottom - bounds.bottom, behavior: 'instant' })
+    }
+  } else if (linkBounds.left < bounds.left) {
     navigation.scrollTo({ left: navigation.scrollLeft + linkBounds.left - bounds.left, behavior: 'instant' })
   } else if (linkBounds.right > bounds.right) {
     navigation.scrollTo({ left: navigation.scrollLeft + linkBounds.right - bounds.right, behavior: 'instant' })
@@ -767,6 +853,51 @@ const emit = defineEmits(['save', 'refresh'])
 const requiredFieldsComplete = computed(() => Boolean(
   formData.storeIds.length && formData.warehouse && formData.category && formData.name.trim() && formData.unitId
 ))
+
+const completionProgress = computed(() => {
+  const completed = [
+    formData.storeIds.length > 0,
+    Boolean(formData.name.trim()),
+    Boolean(formData.warehouse),
+    Boolean(formData.category),
+    Boolean(formData.unitId)
+  ].filter(Boolean).length
+
+  return Math.round((completed / 5) * 100)
+})
+
+const allStoresSelected = computed(() => stores.value.length > 0 && stores.value.every(
+  store => formData.storeIds.includes(store.id)
+))
+
+const toggleAllStores = () => {
+  if (allStoresSelected.value) {
+    formData.storeIds = []
+    formData.warehouse = ''
+    formData.category = ''
+    return
+  }
+
+  formData.storeIds = stores.value.map(store => store.id)
+  const availableWarehouses = filteredWarehouses.value
+  if (!availableWarehouses.some(warehouse => String(warehouse.id) === String(formData.warehouse))) {
+    formData.warehouse = availableWarehouses[0]?.id || ''
+    formData.category = availableWarehouses[0]?.categories?.[0]?.id || ''
+  }
+}
+
+const syncWarehouseSelection = () => {
+  const availableWarehouses = filteredWarehouses.value
+  if (!availableWarehouses.some(warehouse => String(warehouse.id) === String(formData.warehouse))) {
+    formData.warehouse = availableWarehouses[0]?.id || ''
+    formData.category = availableWarehouses[0]?.categories?.[0]?.id || ''
+    return
+  }
+
+  if (!filteredCategories.value.some(category => String(category.id) === String(formData.category))) {
+    formData.category = filteredCategories.value[0]?.id || ''
+  }
+}
 
 // 根据选择的门店筛选仓库
 const filteredWarehouses = computed(() => {
@@ -1787,35 +1918,39 @@ defineExpose({
 <style scoped>
 .modal-overlay {
   position: fixed;
-  top: 0;
-  left: 0;
-  width: 100vw;
-  height: 100vh;
-  background: rgba(25, 37, 56, 0.38);
+  inset: 0;
+  padding: 0;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 1000;
+  animation: product-modal-fade-in 0.24s ease-out;
 }
 
 .modal-container {
-  --product-accent: #2aab8f;
-  --product-accent-dark: #147c69;
-  --product-mint: #e5f7f1;
-  --product-border: #e1e8f3;
-  --product-muted: #7183a2;
-  width: min(1180px, calc(100vw - 48px));
-  height: min(960px, calc(100dvh - 48px));
-  max-height: calc(100dvh - 48px);
-  background: #f4f6f9;
-  border-radius: 20px;
-  box-shadow: 0 24px 80px rgba(23, 38, 58, 0.24);
+  --product-accent: #0f9f84;
+  --product-accent-dark: #0b6e5b;
+  --product-mint: #ecfdf7;
+  --product-mint-strong: #d1fae5;
+  --product-border: #e2e8f0;
+  --product-border-strong: #cbd5e1;
+  --product-muted: #64748b;
+  --product-text: #0f172a;
+  width: min(1160px, 100%);
+  height: min(860px, 100dvh);
+  max-height: 100dvh;
+  background: #f1f5f9;
+  border-radius: 0;
+  box-shadow: 0 28px 80px -12px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(15, 23, 42, 0.06);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  color: #24324a;
+  color: var(--product-text);
   font-size: 14px;
   text-align: left;
+  animation: product-modal-slide-in 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .modal-container,
@@ -1841,7 +1976,10 @@ defineExpose({
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 16px;
+  gap: 16px;
+  padding: 12px 18px;
+  background: #ffffff;
+  border-bottom: 1px solid var(--product-border);
   flex-shrink: 0;
 }
 
@@ -1852,21 +1990,56 @@ defineExpose({
   min-width: 0;
 }
 
+.modal-icon-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #10b981 0%, #0f9f84 100%);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 6px 14px rgba(15, 159, 132, 0.25);
+}
+
+.modal-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.modal-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .modal-title {
-  font-size: 18px;
-  font-weight: 650;
-  color: #172033;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--product-text);
+  letter-spacing: -0.01em;
   margin: 0;
 }
 
+.modal-subtitle {
+  margin: 0;
+  color: var(--product-muted);
+  font-size: 12px;
+}
+
 .product-code {
-  max-width: 200px;
-  padding: 3px 11px;
-  border: 1px solid #b9e8db;
+  max-width: 180px;
+  padding: 2px 10px;
+  border: 1px solid var(--product-mint-strong);
   border-radius: 999px;
   background: var(--product-mint);
-  color: #177a66;
+  color: var(--product-accent-dark);
   font-size: 12px;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1874,99 +2047,241 @@ defineExpose({
 
 .btn-close {
   color: var(--product-muted);
-  background: none;
-  border: none;
+  background: #f8fafc;
+  border: 1px solid transparent;
   cursor: pointer;
   padding: 0;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
-  transition: background 0.2s, color 0.2s;
+  border-radius: 10px;
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .btn-close:hover {
-  background: #f3f4f6;
-  color: #1f2937;
+  background: #fee2e2;
+  color: #e11d48;
+  transform: rotate(90deg);
 }
 
-/* 固定分区导航，表单滚动时始终可见 */
+/* 双栏工作区：左侧导航固定，右侧表单独立滚动 */
+.modal-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.modal-sidebar {
+  width: 220px;
+  flex-shrink: 0;
+  padding: 16px 8px;
+  background: #ffffff;
+  border-right: 1px solid var(--product-border);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  overflow-y: auto;
+}
+
 .modal-navigation {
   display: flex;
-  align-self: flex-start;
-  flex-shrink: 0;
-  max-width: calc(100% - 32px);
+  flex-direction: column;
   gap: 4px;
-  margin: 0 16px 16px;
-  padding: 4px;
-  border: 1px solid #e6ebf3;
-  border-radius: 24px;
-  background: #edf2f7;
-  overflow-x: auto;
-  scrollbar-width: thin;
 }
 
 .section-link {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  flex: 0 0 auto;
-  padding: 8px 16px;
-  text-align: center;
-  font-size: 14px;
-  line-height: 18px;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 13.5px;
+  line-height: 20px;
   color: var(--product-muted);
   cursor: pointer;
   border: none;
-  border-radius: 18px;
+  border-radius: 12px;
   background: transparent;
   white-space: nowrap;
-  transition: background 0.2s, color 0.2s, box-shadow 0.2s;
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .section-link:hover {
-  color: var(--product-accent-dark);
-  background: rgba(255, 255, 255, 0.6);
+  color: var(--product-text);
+  background: #f8fafc;
 }
 
 .section-link.active {
-  color: #202c43;
-  font-weight: 500;
-  background: white;
-  box-shadow: 0 2px 5px rgba(43, 63, 92, 0.08);
+  color: var(--product-accent-dark);
+  font-weight: 600;
+  background: var(--product-mint);
+}
+
+.section-link.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 3.5px;
+  border-radius: 0 4px 4px 0;
+  background: var(--product-accent);
+}
+
+.section-link-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: var(--product-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.section-link.active .section-link-icon {
+  background: #ffffff;
+  color: var(--product-accent);
+  box-shadow: 0 2px 6px rgba(15, 159, 132, 0.16);
+}
+
+.section-link-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .section-count {
-  padding: 0 5px;
-  border-radius: 5px;
-  background: var(--product-mint);
-  color: var(--product-accent-dark);
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
   font-size: 11px;
+  font-weight: 600;
   line-height: 18px;
+  flex-shrink: 0;
+}
+
+.section-link.active .section-count {
+  background: var(--product-accent);
+  color: #ffffff;
+}
+
+.section-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #cbd5e1;
+}
+
+.section-dot.done {
+  background: var(--product-accent);
+  box-shadow: 0 0 0 3px var(--product-mint-strong);
+}
+
+.sidebar-summary {
+  padding: 14px;
+  border-radius: 14px;
+  background: linear-gradient(160deg, #f8fafc 0%, #f1f5f9 100%);
+  border: 1px solid var(--product-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.summary-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--product-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.summary-progress-value {
+  color: var(--product-accent-dark);
+}
+
+.summary-progress-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.summary-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #10b981, #0f9f84);
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.summary-metrics {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.summary-metric {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(226, 232, 240, 0.8);
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.summary-metric-label {
+  margin-bottom: 2px;
+  color: var(--product-muted);
+  font-size: 11px;
+}
+
+.summary-metric-value {
+  overflow: hidden;
+  color: var(--product-text);
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-value-active {
+  color: var(--product-accent-dark);
 }
 
 /* 内容区 */
 .modal-body {
   flex: 1;
+  min-width: 0;
   min-height: 0;
-  padding: 20px 16px;
-  border-top: 1px solid #e5ebf3;
+  padding: 22px 24px 36px;
   overflow-y: auto;
   overflow-anchor: none;
-  scroll-padding-block: 16px;
+  scroll-padding-block: 20px;
   scrollbar-width: thin;
-  scrollbar-color: #d2dbe7 transparent;
+  scrollbar-color: #cbd5e1 transparent;
   overscroll-behavior: contain;
 }
 
 .form-section {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  scroll-margin-top: 16px;
+  gap: 16px;
+  scroll-margin-top: 20px;
 }
 
 .form-section + .form-section {
@@ -1974,24 +2289,75 @@ defineExpose({
 }
 
 .form-section-title {
-  margin: 0 0 16px;
-  color: #24324a;
+  margin: 0;
+  color: var(--product-text);
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 700;
   line-height: 22px;
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.card-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.card-title-accent {
+  width: 4px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--product-accent);
+}
+
+.card-header-desc {
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.card-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .card-section-heading > .form-section-title {
   margin: 0;
 }
 
+.card-section-heading > .form-section-title::before {
+  content: '';
+  display: inline-block;
+  width: 4px;
+  height: 16px;
+  margin-right: 10px;
+  border-radius: 999px;
+  background: var(--product-accent);
+  vertical-align: -2px;
+}
+
 .form-card {
   min-width: 0;
-  padding: 20px;
-  border: 1px solid rgba(36, 52, 77, 0.06);
-  border-radius: 18px;
-  background: white;
-  box-shadow: 0 2px 6px rgba(28, 45, 71, 0.035);
+  padding: 22px 24px;
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 14px rgba(15, 23, 42, 0.025);
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.form-card:hover {
+  border-color: var(--product-border-strong);
 }
 
 .store-status-row,
@@ -2003,59 +2369,95 @@ defineExpose({
 }
 
 .store-status-row {
+  align-items: flex-start;
   justify-content: space-between;
-  padding-bottom: 16px;
-  border-bottom: 1px dashed var(--product-border);
+  gap: 16px;
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  border: 1px solid var(--product-border);
+  border-radius: 12px;
+  background: #f8fafc;
 }
 
 .store-field {
   min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.store-field-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .field-label {
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 600;
   line-height: 20px;
-  color: var(--product-muted);
+  color: #334155;
+}
+
+.quick-link-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--product-accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.quick-link-btn:hover {
+  color: var(--product-accent-dark);
+  text-decoration: underline;
 }
 
 .status-field {
   flex-shrink: 0;
   gap: 10px;
+  padding: 6px 10px 6px 12px;
+  border: 1px solid var(--product-border);
+  border-radius: 999px;
+  background: #ffffff;
 }
 
-.product-status-switch {
+.ui-switch {
   position: relative;
-  width: 44px;
-  height: 24px;
+  width: 40px;
+  height: 22px;
   padding: 0;
   border: none;
-  border-radius: 24px;
+  border-radius: 999px;
   background: #cbd5e1;
   cursor: pointer;
-  transition: background 0.2s;
+  transition: background 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  flex-shrink: 0;
 }
 
-.enabled .product-status-switch {
+.ui-switch.checked {
   background: var(--product-accent);
 }
 
-.product-status-switch span {
+.ui-switch-thumb {
   position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 18px;
-  height: 18px;
+  top: 2.5px;
+  left: 2.5px;
+  width: 17px;
+  height: 17px;
   border-radius: 50%;
-  background: white;
-  transition: transform 0.2s;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-.enabled .product-status-switch span {
-  transform: translateX(20px);
+.ui-switch.checked .ui-switch-thumb {
+  transform: translateX(18px);
 }
 
-.status-badge,
 .base-unit-badge {
   display: inline-flex;
   align-items: center;
@@ -2067,14 +2469,17 @@ defineExpose({
   white-space: nowrap;
 }
 
-.status-badge {
-  background: #edf1f6;
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--product-muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
-.status-badge::before,
-.base-unit-badge::before,
-.form-completion::before {
+.status-pill::before {
   content: '';
   width: 6px;
   height: 6px;
@@ -2083,16 +2488,15 @@ defineExpose({
   background: currentColor;
 }
 
-.status-field.enabled .status-badge {
-  background: #d5f0e6;
-  color: #199a7e;
+.status-pill.active {
+  color: var(--product-accent-dark);
 }
 
 .basic-fields {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding-top: 16px;
+  padding-top: 0;
 }
 
 .form-row {
@@ -2118,16 +2522,20 @@ defineExpose({
 }
 
 .form-group > label {
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
   line-height: 18px;
-  color: var(--product-muted);
+  color: #334155;
   text-align: left;
 }
 
-.required::before {
+.required::after {
   content: '*';
-  color: #fa6c85;
-  margin-right: 2px;
+  color: #e11d48;
+  font-weight: 700;
 }
 
 .form-input,
@@ -2136,42 +2544,50 @@ defineExpose({
   width: 100%;
   min-width: 0;
   height: 40px;
-  padding: 8px 14px;
+  padding: 0 13px;
   border: 1px solid var(--product-border);
-  border-radius: 11px;
-  background: #f6f8fb;
-  color: #24324a;
-  font-size: 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: var(--product-text);
+  font-size: 13.5px;
   outline: none;
   transition: border-color 0.2s, box-shadow 0.2s;
   font-family: inherit;
+}
+
+.form-input:hover:not(:disabled),
+.form-select:hover:not(:disabled) {
+  border-color: var(--product-border-strong);
+  background: #ffffff;
 }
 
 .form-input:focus,
 .form-select:focus,
 .form-textarea:focus {
   border-color: var(--product-accent);
-  box-shadow: 0 0 0 3px rgba(42, 171, 143, 0.09);
+  background: #ffffff;
+  box-shadow: 0 0 0 3.5px rgba(15, 159, 132, 0.16);
 }
 
 .form-input::placeholder,
 .form-textarea::placeholder {
-  color: #9aa8bb;
+  color: #94a3b8;
 }
 
 .form-select {
   appearance: none;
   padding-right: 34px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238596af' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E");
-  background-position: right 12px center;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 11px center;
   background-repeat: no-repeat;
   cursor: pointer;
 }
 
 .form-select:disabled {
-  color: #9aa8bb;
+  color: #94a3b8;
   cursor: not-allowed;
-  opacity: 0.7;
+  opacity: 0.6;
+  background-color: #f1f5f9;
 }
 
 .form-textarea {
@@ -2187,61 +2603,61 @@ defineExpose({
 }
 
 .checkbox-item {
-  display: flex;
-  position: relative;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
-  min-height: 32px;
+  gap: 7px;
+  padding: 6px 13px;
   border: 1px solid var(--product-border);
   border-radius: 999px;
-  background: #f7f9fc;
+  background: #ffffff;
   cursor: pointer;
   font-size: 13px;
-  color: #50617f;
+  font-weight: 500;
+  color: #334155;
   user-select: none;
-  transition: background 0.2s, border-color 0.2s;
+  transition: all 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .checkbox-item input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  cursor: pointer;
-  appearance: none;
-  margin: 0;
-  border: 1px solid #c8d5e6;
-  border-radius: 50%;
-  background: white;
-  display: grid;
-  place-content: center;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-.checkbox-item input:checked {
-  background: var(--product-accent);
+.checkbox-item:hover {
   border-color: var(--product-accent);
-}
-
-.checkbox-item input:checked::after {
-  content: '';
-  width: 7px;
-  height: 4px;
-  border-left: 1.5px solid white;
-  border-bottom: 1.5px solid white;
-  transform: translateY(-1px) rotate(-45deg);
+  color: var(--product-accent-dark);
+  transform: translateY(-1px);
 }
 
 .checkbox-item.selected {
-  border-color: #62ccb1;
-  background: #d9f2e9;
-  color: #147c69;
-}
-
-.checkbox-label {
-  cursor: pointer;
-}
-
-.checkbox-item:hover .checkbox-label {
+  border-color: var(--product-accent);
+  background: var(--product-mint);
   color: var(--product-accent-dark);
+  box-shadow: 0 2px 6px rgba(15, 159, 132, 0.12);
+}
+
+.check-circle {
+  width: 15px;
+  height: 15px;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 50%;
+  background: #ffffff;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.checkbox-item.selected .check-circle {
+  border-color: var(--product-accent);
+  background: var(--product-accent);
 }
 
 .input-with-link {
@@ -2537,22 +2953,28 @@ defineExpose({
   justify-content: space-between;
   flex-shrink: 0;
   gap: 16px;
-  padding: 16px;
-  border-top: 1px solid #e5ebf3;
-  background: #f4f6f9;
+  padding: 14px 18px 6px;
+  border-top: 1px solid var(--product-border);
+  background: #ffffff;
 }
 
 .form-completion {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  color: var(--product-muted);
-  font-size: 13px;
-  line-height: 20px;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: #fffbeb;
+  color: #d97706;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 15px;
+  white-space: nowrap;
 }
 
-.form-completion.complete::before {
-  background: var(--product-accent);
+.form-completion.complete {
+  background: var(--product-mint);
+  color: var(--product-accent-dark);
 }
 
 .footer-actions {
@@ -2564,47 +2986,50 @@ defineExpose({
 .btn-cancel,
 .btn-save,
 .btn-save-continue {
-  min-height: 36px;
-  padding: 8px 20px;
+  height: 38px;
+  padding: 0 18px;
   border: 1px solid transparent;
-  border-radius: 999px;
-  font-size: 14px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.2s, border-color 0.2s;
 }
 
 .btn-cancel {
-  background: white;
-  color: #52627f;
-  border-color: var(--product-border);
+  background: #ffffff;
+  color: #334155;
+  border-color: var(--product-border-strong);
 }
 
 .btn-cancel:hover {
-  background: #f3f4f6;
-  border-color: #c6d2e3;
+  background: #f8fafc;
+  color: var(--product-text);
 }
 
 .btn-save {
-  min-width: 74px;
-  background: var(--product-accent);
+  min-width: 92px;
+  background: linear-gradient(135deg, #10b981 0%, #0f9f84 100%);
   color: white;
-  box-shadow: 0 3px 8px rgba(42, 171, 143, 0.2);
+  box-shadow: 0 4px 12px rgba(15, 159, 132, 0.28);
 }
 
 .btn-save:hover {
-  background: #239a80;
+  background: linear-gradient(135deg, #10b981 0%, #0c8870 100%);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(15, 159, 132, 0.36);
 }
 
 .btn-save-continue {
-  border-color: #b8e9db;
+  border-color: var(--product-mint-strong);
   background: var(--product-mint);
-  color: #229d82;
+  color: var(--product-accent-dark);
 }
 
 .btn-save-continue:hover {
-  background: #d6f2e8;
-  border-color: #80d5bd;
+  background: var(--product-mint-strong);
+  border-color: #86efac;
 }
 
 /* 单位标签样式 */
@@ -2625,18 +3050,31 @@ defineExpose({
 }
 
 .base-unit-badge {
-  border: 1px solid #d0efe4;
   background: var(--product-mint);
   color: var(--product-accent-dark);
+  border: 1px solid var(--product-mint-strong);
+  font-weight: 600;
 }
 
-.base-unit-badge::before {
-  background: var(--product-accent);
+.sub-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.sub-section-title {
+  margin: 0;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .unit-options {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 
@@ -2644,30 +3082,34 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 32px;
-  padding: 6px 14px;
+  gap: 5px;
+  min-height: 34px;
+  padding: 6px 15px;
   border: 1px solid var(--product-border);
-  border-radius: 999px;
+  border-radius: 10px;
   font-size: 13px;
   line-height: 18px;
-  color: #50617f;
-  background: #f6f8fc;
+  font-weight: 500;
+  color: #334155;
+  background: #f8fafc;
   cursor: pointer;
-  transition: border-color 0.2s, background 0.2s, color 0.2s;
+  transition: all 0.18s cubic-bezier(0.22, 1, 0.36, 1);
   user-select: none;
 }
 
 .unit-tag:hover {
-  border-color: #77cfb9;
+  border-color: var(--product-accent);
   color: var(--product-accent-dark);
-  background: #effaf6;
+  background: #ffffff;
+  transform: translateY(-1px);
 }
 
 .unit-tag.active {
-  border-color: #4ec6a7;
-  background: #d7f0e6;
-  color: #13785f;
+  border-color: var(--product-accent);
+  background: var(--product-accent);
+  color: #ffffff;
   font-weight: 600;
+  box-shadow: 0 4px 10px rgba(15, 159, 132, 0.24);
 }
 
 .btn-add-unit {
@@ -2675,28 +3117,30 @@ defineExpose({
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-height: 32px;
-  padding: 6px 12px;
-  border: 1px dashed #c6d4e6;
-  border-radius: 999px;
-  background: white;
+  min-height: 34px;
+  padding: 6px 13px;
+  border: 1.5px dashed var(--product-border-strong);
+  border-radius: 10px;
+  background: transparent;
   color: var(--product-muted);
   font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
-  transition: all 0.3s;
+  transition: all 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .btn-add-unit:hover {
   border-color: var(--product-accent);
   color: var(--product-accent-dark);
-  background: #effaf6;
+  background: var(--product-mint);
 }
 
 /* 多单位换算样式 */
-.conversion-section {
+.conversion-section,
+.divider-section {
   margin-top: 20px;
   padding-top: 20px;
-  border-top: 1px solid #edf1f6;
+  border-top: 1px dashed var(--product-border);
 }
 
 .conversion-list {
@@ -2706,10 +3150,20 @@ defineExpose({
 }
 
 .conversion-card {
-  padding: 16px;
-  border: 1px solid #e4ecf7;
-  border-radius: 16px;
-  background: #f7f9fc;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--product-border);
+  border-radius: 12px;
+  background: #f8fafc;
+  transition: all 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.conversion-card:hover {
+  border-color: var(--product-border-strong);
+  background: #ffffff;
 }
 
 .conversion-row {
@@ -2730,18 +3184,20 @@ defineExpose({
 }
 
 .conversion-one {
-  width: 30px;
-  height: 32px;
-  border: 1px solid #e5ecf5;
-  border-radius: 50%;
-  background: white;
-  color: #52627f;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--product-border);
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
 }
 
 .conversion-unit {
-  width: 82px;
-  height: 32px;
-  padding: 5px 28px 5px 10px;
+  width: 110px;
+  height: 34px;
+  padding: 0 28px 0 13px;
   background-color: white;
 }
 
@@ -2754,30 +3210,32 @@ defineExpose({
 }
 
 .conversion-value {
-  width: 80px;
-  height: 32px;
-  padding: 5px 8px;
+  width: 88px;
+  height: 34px;
+  padding: 0 8px;
   background: white;
   text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .conversion-base-unit {
-  min-height: 32px;
   padding: 5px 12px;
-  border-radius: 999px;
+  border-radius: 8px;
   background: var(--product-mint);
   color: var(--product-accent-dark);
   font-size: 13px;
+  font-weight: 600;
 }
 
 .conversion-summary {
   margin-left: auto;
-  padding: 5px 10px;
-  border: 1px solid #e5ecf5;
+  padding: 4px 10px;
+  border: 1px solid var(--product-border);
   border-radius: 999px;
-  background: white;
+  background: #ffffff;
   color: var(--product-muted);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .conversion-empty {
@@ -2789,6 +3247,35 @@ defineExpose({
   font-size: 13px;
   line-height: 20px;
   text-align: center;
+}
+
+.btn-soft-accent {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 13px;
+  border: 1px solid var(--product-mint-strong);
+  border-radius: 999px;
+  background: var(--product-mint);
+  color: var(--product-accent-dark);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  white-space: nowrap;
+}
+
+.btn-soft-accent:hover:not(:disabled) {
+  border-color: #86efac;
+  background: var(--product-mint-strong);
+  transform: translateY(-1px);
+}
+
+.btn-soft-accent:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
 }
 
 .btn-add-conversion {
@@ -3473,16 +3960,716 @@ defineExpose({
   text-decoration: underline;
 }
 
+.visually-hidden-checkbox {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.switch-toggle-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ui-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ui-switch-sm {
+  width: 34px;
+  height: 19px;
+}
+
+.ui-switch-sm .ui-switch-thumb {
+  top: 2.5px;
+  left: 2.5px;
+  width: 14px;
+  height: 14px;
+}
+
+.ui-switch-sm.checked .ui-switch-thumb {
+  transform: translateX(15px);
+}
+
+.btn-ghost-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid var(--product-border);
+  border-radius: 8px;
+  background: #ffffff;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn-ghost-sm:hover {
+  border-color: var(--product-border-strong);
+  background: #f8fafc;
+  color: var(--product-text);
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px 20px;
+  border: 1.5px dashed var(--product-border);
+  border-radius: 12px;
+  background: #f8fafc;
+  color: var(--product-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.empty-state-icon {
+  display: flex;
+  width: 38px;
+  height: 38px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--product-border);
+  border-radius: 12px;
+  background: #ffffff;
+  color: #94a3b8;
+}
+
+.attr-empty-state {
+  flex: 1;
+  background: #ffffff;
+}
+
+.attribute-editor {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 18px;
+  margin: 0;
+}
+
+.attr-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--product-border);
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.attr-panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--product-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.attr-name-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.attr-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--product-border);
+  border-radius: 10px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.attr-item:hover {
+  border-color: var(--product-accent);
+}
+
+.attr-item.checked {
+  border-color: var(--product-accent);
+  background: var(--product-mint);
+  color: var(--product-accent-dark);
+  font-weight: 600;
+}
+
+.attr-item-check {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid var(--product-border-strong);
+  border-radius: 5px;
+  background: #ffffff;
+  color: #ffffff;
+}
+
+.attr-item.checked .attr-item-check {
+  border-color: var(--product-accent);
+  background: var(--product-accent);
+}
+
+.attr-item-name {
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+}
+
+.attr-item-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.attr-item:hover .attr-item-actions,
+.attr-item:focus-within .attr-item-actions {
+  opacity: 1;
+}
+
+.micro-btn {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--product-muted);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.micro-btn:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--product-text);
+}
+
+.micro-btn.danger:hover {
+  background: #fff1f2;
+  color: #e11d48;
+}
+
+.attr-option-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.attr-group-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--product-border);
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.attr-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--product-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.attr-group-count {
+  color: var(--product-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.option-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.option-tag {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--product-border);
+  border-radius: 9px;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.option-tag:hover {
+  border-color: var(--product-accent);
+  background: #ffffff;
+}
+
+.option-tag.checked {
+  border-color: var(--product-accent);
+  background: var(--product-accent);
+  color: #ffffff;
+  box-shadow: 0 3px 8px rgba(15, 159, 132, 0.22);
+}
+
+.option-del-btn {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: inline-flex;
+  width: 17px;
+  height: 17px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1.5px solid #ffffff;
+  border-radius: 50%;
+  background: #e11d48;
+  color: #ffffff;
+  font-size: 11px;
+  opacity: 0;
+  transform: scale(0.8);
+  cursor: pointer;
+  transition: all 0.16s;
+}
+
+.option-tag:hover .option-del-btn,
+.option-tag:focus-within .option-del-btn {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.btn-dashed-add {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 13px;
+  border: 1.5px dashed var(--product-border-strong);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--product-muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn-dashed-add:hover {
+  border-color: var(--product-accent);
+  background: var(--product-mint);
+  color: var(--product-accent-dark);
+}
+
+.option-add-button {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+}
+
+.attribute-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--product-mint-strong);
+  border-radius: 12px;
+  background: linear-gradient(90deg, var(--product-mint) 0%, #f8fafc 100%);
+}
+
+.summary-bar-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #334155;
+  font-size: 13px;
+}
+
+.summary-bar-text > svg {
+  color: var(--product-accent);
+}
+
+.summary-bar-text strong {
+  color: var(--product-accent-dark);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.btn-soft-accent {
+  display: inline-flex;
+  height: 32px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 13px;
+  border: 1px solid var(--product-mint-strong);
+  border-radius: 999px;
+  background: var(--product-mint);
+  color: var(--product-accent-dark);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn-soft-accent:hover:not(:disabled) {
+  border-color: #86efac;
+  background: var(--product-mint-strong);
+  transform: translateY(-1px);
+}
+
+.btn-soft-accent:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.table-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--product-border);
+  border-radius: 12px;
+  background: #ffffff;
+  scrollbar-width: thin;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+
+.data-table thead th {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--product-border);
+  background: #f8fafc;
+  color: var(--product-muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.data-table tbody td {
+  padding: 10px 14px;
+  border-bottom: 1px solid #f1f5f9;
+  color: var(--product-text);
+  vertical-align: middle;
+  transition: background 0.15s;
+}
+
+.data-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.data-table tbody tr:hover td {
+  background: #f8fafc;
+}
+
+.data-table tbody tr.row-disabled td {
+  background: #fafafa;
+  opacity: 0.52;
+}
+
+.data-table th.sticky-col,
+.data-table td.sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  border-right: 1px solid var(--product-border);
+  background: #ffffff;
+}
+
+.data-table thead th.sticky-col {
+  z-index: 3;
+  background: #f8fafc;
+}
+
+.data-table tbody tr:hover td.sticky-col {
+  background: #f8fafc;
+}
+
+.sku-name-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--product-text);
+  font-weight: 600;
+}
+
+.sku-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: var(--product-accent);
+}
+
+.row-disabled .sku-dot {
+  background: var(--product-border-strong);
+}
+
+.btn-batch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--product-mint-strong);
+  border-radius: 999px;
+  background: var(--product-mint);
+  color: var(--product-accent-dark);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.btn-batch-pill:hover {
+  border-color: var(--product-accent);
+  background: var(--product-accent);
+  color: #ffffff;
+}
+
+.currency-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.currency-prefix {
+  position: absolute;
+  left: 10px;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.table-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--product-border);
+  border-radius: 8px;
+  outline: none;
+  background: #f8fafc;
+  color: var(--product-text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  transition: all 0.16s;
+}
+
+.currency-input-wrap .table-input {
+  padding-left: 24px;
+}
+
+.table-input:hover {
+  border-color: var(--product-border-strong);
+  background: #ffffff;
+}
+
+.table-input:focus {
+  border-color: var(--product-accent);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(15, 159, 132, 0.16);
+}
+
+.table-switch-cell {
+  text-align: center;
+}
+
+.variant-data-table {
+  min-width: 620px;
+}
+
+.variant-attribute-select {
+  width: 100%;
+  min-width: 180px;
+}
+
+.variant-data-table .variant-attribute-select {
+  min-width: 180px;
+}
+
+.variant-data-table .operation-column {
+  width: 96px;
+  min-width: 96px;
+  text-align: center;
+}
+
+.variant-conversions {
+  display: flex;
+  min-width: 320px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.variant-conversion-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.variant-conversion-row .eq-badge {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+}
+
+.variant-conversion-row .form-select {
+  width: 86px;
+  min-width: 86px;
+  height: 32px;
+  padding: 0 24px 0 8px;
+  background-color: #ffffff;
+  font-size: 12.5px;
+}
+
+.variant-conversion-row .form-input {
+  width: 72px;
+  min-width: 72px;
+  height: 32px;
+  padding: 0 6px;
+  background: #ffffff;
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.variant-settings-placeholder {
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.btn-row-delete {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border: 1px solid #fecdd3;
+  border-radius: 8px;
+  background: #fff1f2;
+  color: #e11d48;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s;
+}
+
+.btn-row-delete:hover {
+  border-color: #e11d48;
+  background: #e11d48;
+  color: #ffffff;
+}
+
+@keyframes product-modal-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes product-modal-slide-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (max-width: 900px) {
+  .modal-workspace {
+    flex-direction: column;
+  }
+
+  .modal-sidebar {
+    width: 100%;
+    padding: 10px 14px;
+    border-right: none;
+    border-bottom: 1px solid var(--product-border);
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .modal-navigation {
+    flex-direction: row;
+    flex: 0 0 auto;
+    gap: 6px;
+    overflow: visible;
+  }
+
+  .section-link {
+    width: auto;
+    padding: 7px 12px;
+  }
+
+  .section-link.active::before,
+  .section-link-icon {
+    display: none;
+  }
+
+  .sidebar-summary {
+    display: none;
+  }
+
+  .modal-body {
+    padding: 16px;
+  }
+}
+
 @media (max-width: 600px) {
   .modal-container {
-    width: calc(100vw - 20px);
-    height: calc(100dvh - 24px);
-    max-height: calc(100dvh - 24px);
-    border-radius: 16px;
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
   }
 
   .modal-header {
-    padding: 12px;
+    padding: 12px 14px;
   }
 
   .modal-title {
@@ -3494,9 +4681,7 @@ defineExpose({
   }
 
   .modal-navigation {
-    max-width: calc(100% - 24px);
-    margin: 0 12px 12px;
-    gap: 0;
+    gap: 4px;
   }
 
   .section-link {
@@ -3505,7 +4690,7 @@ defineExpose({
   }
 
   .modal-body {
-    padding: 12px;
+    padding: 16px;
   }
 
   .form-card {
@@ -3597,7 +4782,8 @@ defineExpose({
   .btn-cancel,
   .btn-save,
   .btn-save-continue {
-    padding: 8px 14px;
+    height: 36px;
+    padding: 0 14px;
     font-size: 13px;
   }
 
