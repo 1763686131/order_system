@@ -471,10 +471,10 @@
                           <span class="eq-symbol">=</span>
                           <input v-model="conversion.value" type="number" min="0" step="0.01" class="form-input variant-conversion-value" :aria-label="`${row.combo.name}换算数量`" />
                           <span class="conversion-base-unit">{{ getUnitName(formData.unitId) || '基本单位' }}</span>
-                          <button type="button" class="btn-icon-danger" :aria-label="`删除${row.combo.name}的单位换算`" title="删除换算" @click="removeVariantUnitConversion(row.combo, conversionIndex)"><Trash2 :size="14" /></button>
+                          <button type="button" class="btn-delete-conversion variant-conversion-delete" :aria-label="`删除${row.combo.name}的单位换算`" title="删除换算" @click="removeVariantUnitConversion(row.combo, conversionIndex)"><Trash2 :size="14" /></button>
                         </div>
                         <button type="button" class="quick-link-btn" @click="addVariantUnitConversion(row.combo)"><Plus :size="13" /> 添加换算</button>
-                        <span v-if="row.combo.unitConversions.length === 0" class="variant-settings-placeholder">请添加一条换算关系</span>
+                        <span v-if="row.combo.unitConversions.length === 0" class="variant-conversion-inherit-hint">未添加属性专属换算，默认继承初始单位换算</span>
                       </div>
                       <span v-else class="variant-settings-placeholder">请选择属性后设置单位换算</span>
                     </td>
@@ -1097,7 +1097,6 @@ const selectVariantUnitConversion = (rowIndex, combinationId) => {
   const combo = findSelectedCombination(combinationId)
   if (combo) {
     combo.unitConversionsEnabled = true
-    if (combo.unitConversions.length === 0) addVariantUnitConversion(combo)
   }
 }
 
@@ -1721,11 +1720,6 @@ const validateUnitConversions = () => {
     const emptyRowIndex = variantUnitConversionRows.value.findIndex(row => !row.combo)
     if (emptyRowIndex >= 0) {
       showValidationError('请选择单位换算对应的属性', 3, `.variant-conversions-table [data-variant-row-index="${emptyRowIndex}"] select`)
-      return false
-    }
-    const missingConversionIndex = variantUnitConversionRows.value.findIndex(row => row.combo.unitConversions.length === 0)
-    if (missingConversionIndex >= 0) {
-      showValidationError('请添加单位换算关系，或删除该属性行', 3, `.variant-conversions-table [data-variant-row-index="${missingConversionIndex}"] .variant-conversion-add`)
       return false
     }
   }
@@ -3869,10 +3863,31 @@ defineExpose({
   text-align: center;
 }
 
-.variant-conversion-row .btn-delete-conversion {
-  width: 24px;
-  height: 24px;
+.variant-conversion-row .variant-conversion-delete {
+  display: inline-flex;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
   margin-left: 0;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #fecdd3;
+  border-radius: 8px;
+  background: #fff1f2;
+  color: #e11d48;
+}
+
+.variant-conversion-row .variant-conversion-delete:hover {
+  border-color: #e11d48;
+  background: #e11d48;
+  color: #fff;
+}
+
+.variant-conversion-inherit-hint {
+  color: #8b9ab0;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .variant-conversion-add {
