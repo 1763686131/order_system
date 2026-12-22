@@ -36,3 +36,6 @@ data/.app_secret_key
 
 # OS
 Thumbs.db
+
+backend/Backup
+

@@ -166,9 +166,11 @@ app.register_blueprint(ai_bp)
 
 from utils.operation_logs import register_operation_logging
 from utils.operation_log_retention import register_operation_log_cleanup
+from utils.database_backup import register_database_backup
 
 register_operation_logging(app)
 register_operation_log_cleanup(app)
+register_database_backup(app)
 
 # ==========================================
 # 健康检查接口

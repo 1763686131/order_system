@@ -30,6 +30,10 @@ DEFAULT_SUPPLIER_PAYMENT_ATTACHMENT_PATH = os.path.join(
 )
 PAYMENT_RECEIPT_ATTACHMENT_PATH_KEY = "payment_receipts.attachment_path"
 SUPPLIER_PAYMENT_ATTACHMENT_PATH_KEY = "supplier_payments.attachment_path"
+DATABASE_BACKUP_PATH_KEY = "database_backup.path"
+DEFAULT_DATABASE_BACKUP_PATH = "/app/Backup/data"
+DATABASE_BACKUP_INTERVAL_KEY = "security.database_backup_interval_days"
+DATABASE_BACKUP_INTERVAL_DAYS = (1, 7, 30)
 
 
 def get_default_report_path():
@@ -99,6 +103,22 @@ def get_payment_receipt_attachment_path():
 def get_supplier_payment_attachment_path():
     configured = get_setting(SUPPLIER_PAYMENT_ATTACHMENT_PATH_KEY, "").strip()
     return normalize_server_path(configured or DEFAULT_SUPPLIER_PAYMENT_ATTACHMENT_PATH)
+
+
+def get_database_backup_path():
+    configured = get_setting(DATABASE_BACKUP_PATH_KEY, "").strip()
+    return normalize_server_path(configured or DEFAULT_DATABASE_BACKUP_PATH)
+
+
+def get_database_backup_interval_days(conn=None):
+    value = get_setting(DATABASE_BACKUP_INTERVAL_KEY, "7", conn=conn).strip().lower()
+    if value == "none":
+        return None
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        return 7
+    return days if days in DATABASE_BACKUP_INTERVAL_DAYS else 7
 
 
 def normalize_server_path(path):

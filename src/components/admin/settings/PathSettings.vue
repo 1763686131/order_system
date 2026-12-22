@@ -106,8 +106,10 @@ const fields = [
   { key: 'receiptAttachmentPath', title: '收款单附件路径', hint: '收款单附件的服务器存储目录' },
   { key: 'paymentAttachmentPath', title: '付款单附件路径', hint: '供应商付款单附件的服务器存储目录' },
   { key: 'bankCardBgPath', title: '银行卡背景图路径', hint: '银行卡背景图片的上传目录' },
-  { key: 'bankIconPath', title: '银行图标路径', hint: '银行 LOGO 图标的上传目录' }
+  { key: 'bankIconPath', title: '银行图标路径', hint: '银行 LOGO 图标的上传目录' },
+  { key: 'databaseBackupPath', title: '系统备份路径', hint: '定期备份 order_system.db 的服务器目录，默认 /app/Backup/data' }
 ]
+const defaultDatabaseBackupPath = '/app/Backup/data'
 const form = reactive({})
 const results = reactive({})
 const pending = reactive(new Set())
@@ -120,7 +122,7 @@ const changed = computed(() => saved.value && fields.some(({ key }) => form[key]
 const savedNotice = ref('')
 const tone = computed(() => error.value ? 'error' : changed.value ? 'warn' : saved.value ? 'ok' : '')
 const status = computed(() => loading.value ? '正在读取路径…' : !saved.value ? '未能同步路径'
-  : changed.value ? '有未保存的路径更改' : savedNotice.value || '共 7 项存储路径 · 建议修改后先测试连通性')
+  : changed.value ? '有未保存的路径更改' : savedNotice.value || '共 8 项存储路径 · 建议修改后先测试连通性')
 
 function explainStatus(data, readOnly) {
   if (!data?.is_directory || !data?.readable) {
@@ -133,16 +135,22 @@ function explainStatus(data, readOnly) {
 
 function applyResponse(response) {
   const data = response?.data
-  if (!response?.success || fields.some(({ key }) => typeof data?.[key] !== 'string')) {
+  const requiredFields = fields.filter(({ key }) => key !== 'databaseBackupPath')
+  if (!response?.success || requiredFields.some(({ key }) => typeof data?.[key] !== 'string')) {
     throw new Error(response?.message || '路径配置响应无效')
   }
-  saved.value = Object.fromEntries(fields.map(({ key }) => [key, data[key]]))
+  const responseData = {
+    ...data,
+    databaseBackupPath: typeof data.databaseBackupPath === 'string' ? data.databaseBackupPath : defaultDatabaseBackupPath
+  }
+  saved.value = Object.fromEntries(fields.map(({ key }) => [key, responseData[key]]))
   for (const { key } of fields) if (form[key] !== data[key]) delete results[key]
   Object.assign(form, saved.value)
   if (typeof data.reportPathDefault === 'string') reportDefault.value = data.reportPathDefault
   if (data.reportStatus) results.reportPath = explainStatus(data.reportStatus, true)
   if (data.bankCardBgStatus) results.bankCardBgPath = explainStatus(data.bankCardBgStatus)
   if (data.bankIconStatus) results.bankIconPath = explainStatus(data.bankIconStatus)
+  if (data.databaseBackupStatus) results.databaseBackupPath = explainStatus(data.databaseBackupStatus)
 }
 
 async function load() {

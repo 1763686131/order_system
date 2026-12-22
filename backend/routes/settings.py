@@ -29,10 +29,14 @@ from utils.system_settings import (
     ATTRIBUTE_STOCK_MERGED_KEY,
     DEFAULT_BANK_CARD_BG_PATH,
     DEFAULT_BANK_ICON_PATH,
+    DEFAULT_DATABASE_BACKUP_PATH,
     DEFAULT_DOCUMENT_PATH,
     DEFAULT_PAYMENT_RECEIPT_ATTACHMENT_PATH,
     DEFAULT_RECEIPT_PATH,
     DEFAULT_SUPPLIER_PAYMENT_ATTACHMENT_PATH,
+    DATABASE_BACKUP_INTERVAL_DAYS,
+    DATABASE_BACKUP_INTERVAL_KEY,
+    DATABASE_BACKUP_PATH_KEY,
     PAYMENT_RECEIPT_ATTACHMENT_PATH_KEY,
     REPORT_PATH_KEY,
     SUPPLIER_PAYMENT_ATTACHMENT_PATH_KEY,
@@ -40,6 +44,8 @@ from utils.system_settings import (
     allow_negative_raw_material,
     attribute_stock_merged,
     get_browse_roots,
+    get_database_backup_interval_days,
+    get_database_backup_path,
     get_default_report_path,
     get_payment_receipt_attachment_path,
     get_report_path,
@@ -113,7 +119,14 @@ PERSONNEL_FIELDS = {"salesDepartmentId": "sales", "purchaseDepartmentId": "purch
 def get_security_settings():
     with get_db() as conn:
         days = get_operation_log_retention_days(conn)
-    response = jsonify({"success": True, "data": {"operationLogRetentionDays": days}})
+        backup_days = get_database_backup_interval_days(conn)
+    response = jsonify({
+        "success": True,
+        "data": {
+            "operationLogRetentionDays": days,
+            "databaseBackupIntervalDays": backup_days,
+        },
+    })
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -122,21 +135,58 @@ def get_security_settings():
 @require_admin_permission(SETTINGS_PERMISSION)
 def save_security_settings():
     data = request.get_json(silent=True)
-    if not isinstance(data, dict) or set(data) != {"operationLogRetentionDays"}:
-        return jsonify({"success": False, "message": "请选择操作日志保留期限"}), 400
-    days = data["operationLogRetentionDays"]
-    if days is not None and (type(days) is not int or days not in RETENTION_DAYS):
-        return jsonify({"success": False, "message": "操作日志保留期限仅支持 30、90、180、365 天或无"}), 400
+    allowed_fields = {"operationLogRetentionDays", "databaseBackupIntervalDays"}
+    if not isinstance(data, dict) or not data or set(data) - allowed_fields:
+        return jsonify({"success": False, "message": "请选择要保存的安全设置"}), 400
+
+    if "operationLogRetentionDays" in data:
+        days = data["operationLogRetentionDays"]
+        if days is not None and (type(days) is not int or days not in RETENTION_DAYS):
+            return jsonify({"success": False, "message": "操作日志保留期限仅支持 30、90、180、365 天或无"}), 400
+    if "databaseBackupIntervalDays" in data:
+        backup_days = data["databaseBackupIntervalDays"]
+        if backup_days is not None and (
+            type(backup_days) is not int or backup_days not in DATABASE_BACKUP_INTERVAL_DAYS
+        ):
+            return jsonify({"success": False, "message": "系统备份周期仅支持 1、7、30 天或关闭备份"}), 400
+
     with get_db() as conn:
-        set_setting(OPERATION_LOG_RETENTION_KEY, days, conn=conn)
-    cleanup = current_app.extensions.get("operation_log_cleanup")
-    if cleanup is not None and not current_app.testing:
-        cleanup.wake()
+        if "operationLogRetentionDays" in data:
+            set_setting(OPERATION_LOG_RETENTION_KEY, days, conn=conn)
+        if "databaseBackupIntervalDays" in data:
+            set_setting(
+                DATABASE_BACKUP_INTERVAL_KEY,
+                "none" if backup_days is None else backup_days,
+                conn=conn,
+            )
+
+    if "operationLogRetentionDays" in data:
+        cleanup = current_app.extensions.get("operation_log_cleanup")
+        if cleanup is not None and not current_app.testing:
+            cleanup.wake()
+    if "databaseBackupIntervalDays" in data:
+        backup = current_app.extensions.get("database_backup")
+        if backup is not None and not current_app.testing:
+            backup.wake()
+
+    log_message = ""
+    if "operationLogRetentionDays" in data:
+        log_message = "操作日志不自动清除" if days is None else f"操作日志保留 {days} 天"
+    backup_message = ""
+    if "databaseBackupIntervalDays" in data:
+        backup_message = "已关闭系统自动备份" if backup_days is None else f"系统每 {backup_days} 天备份一次"
+    message = "安全设置已保存" + (f"，{log_message}" if log_message else "") + (f"，{backup_message}" if backup_message else "")
+
+    with get_db() as conn:
+        saved_log_days = get_operation_log_retention_days(conn)
+        saved_backup_days = get_database_backup_interval_days(conn)
     return jsonify({
         "success": True,
-        "message": "安全设置已保存，操作日志不自动清除" if days is None
-                   else f"安全设置已保存，操作日志保留 {days} 天",
-        "data": {"operationLogRetentionDays": days},
+        "message": message,
+        "data": {
+            "operationLogRetentionDays": saved_log_days,
+            "databaseBackupIntervalDays": saved_backup_days,
+        },
     })
 
 
@@ -316,6 +366,7 @@ def get_path_settings():
                 "receiptPath": get_setting("receipts.path", DEFAULT_RECEIPT_PATH),
                 "receiptAttachmentPath": get_payment_receipt_attachment_path(),
                 "paymentAttachmentPath": get_supplier_payment_attachment_path(),
+                "databaseBackupPath": get_database_backup_path(),
                 "bankCardBgPath": get_setting(
                     "bank_cards.bg_path", DEFAULT_BANK_CARD_BG_PATH
                 ),
@@ -325,6 +376,7 @@ def get_path_settings():
                 "reportPathConfigured": bool(configured_report_path),
                 "reportPathDefault": get_default_report_path(),
                 "reportStatus": report_status,
+                "databaseBackupStatus": inspect_directory(get_database_backup_path()),
             },
         }
     )
@@ -395,8 +447,18 @@ def save_path_settings():
             DEFAULT_BANK_ICON_PATH,
             "银行图标路径",
         )
+        database_backup_path, database_backup_status = _save_directory_setting(
+            DATABASE_BACKUP_PATH_KEY,
+            data.get("databaseBackupPath", get_database_backup_path()),
+            DEFAULT_DATABASE_BACKUP_PATH,
+            "系统备份路径",
+        )
     except ValueError as error:
         return jsonify({"success": False, "message": str(error)}), 400
+
+    backup = current_app.extensions.get("database_backup")
+    if backup is not None and not current_app.testing:
+        backup.wake()
 
     return jsonify(
         {
@@ -410,9 +472,11 @@ def save_path_settings():
                 "paymentAttachmentPath": payment_attachment_path,
                 "bankCardBgPath": bank_bg_path,
                 "bankIconPath": bank_icon_path,
+                "databaseBackupPath": database_backup_path,
                 "reportStatus": inspect_directory(get_report_path()),
                 "bankCardBgStatus": bank_bg_status,
                 "bankIconStatus": bank_icon_status,
+                "databaseBackupStatus": database_backup_status,
             },
         }
     )

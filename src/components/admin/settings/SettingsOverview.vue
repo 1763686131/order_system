@@ -31,6 +31,21 @@
         </select>
         <span v-else class="sc-chip">{{ loadingRetention ? '读取中…' : '读取失败' }}</span>
       </div>
+      <div v-if="canManageRetention" class="sc-row">
+        <span class="sc-row-icon"><Shield :size="17" aria-hidden="true" /></span>
+        <div class="sc-row-copy">
+          <div class="sc-row-title"><label for="settings-backup-interval">系统数据库备份周期</label></div>
+          <p id="settings-backup-interval-hint" class="sc-hint">自动备份 order_system.db 到路径参数设置中的备份目录；选择「无」则关闭自动备份。默认每 7 天一次。</p>
+        </div>
+        <select
+          v-if="savedBackupInterval !== undefined" id="settings-backup-interval" v-model="backupIntervalDays"
+          class="sc-field sc-retention-select" aria-describedby="settings-backup-interval-hint" :disabled="savingRetention"
+        >
+          <option v-for="days in backupIntervalOptions" :key="days" :value="days">每 {{ days }} 天一次</option>
+          <option :value="null">无（关闭自动备份）</option>
+        </select>
+        <span v-else class="sc-chip">{{ loadingRetention ? '读取中…' : '读取失败' }}</span>
+      </div>
     </div>
     <p v-if="retentionError" class="sc-notice is-error" role="alert">{{ retentionError }}</p>
     <template #status>{{ footer }}</template>
@@ -66,23 +81,37 @@ const shortcuts = inject('adminSettingsShortcuts', {})
 const canManageRetention = computed(() => props.section.id === 'security' && user.hasPerm(ACCESS.SYSTEM.SETTINGS))
 const retentionDays = ref(null)
 const savedRetention = ref(undefined)
+const backupIntervalDays = ref(7)
+const savedBackupInterval = ref(undefined)
 const loadingRetention = ref(false)
 const savingRetention = ref(false)
 const retentionError = ref('')
 const notice = ref('')
 let noticeTimer
-const retentionChanged = computed(() => savedRetention.value !== undefined && retentionDays.value !== savedRetention.value)
+const retentionChanged = computed(() => savedRetention.value !== undefined && (
+  retentionDays.value !== savedRetention.value || backupIntervalDays.value !== savedBackupInterval.value
+))
 const tone = computed(() => retentionError.value ? 'error' : retentionChanged.value ? 'warn' : notice.value ? 'ok' : '')
 const endpoint = '/settings/security'
 const retentionOptions = [30, 90, 180, 365]
+const backupIntervalOptions = [1, 7, 30]
 
 function applyRetention(response) {
   const days = response?.data?.operationLogRetentionDays
   if (!response?.success || (days !== null && !retentionOptions.includes(days))) {
     throw new Error(response?.message || '安全设置响应无效')
   }
+  const hasBackupInterval = Object.hasOwn(response.data, 'databaseBackupIntervalDays')
+  const backupDays = hasBackupInterval
+    ? response.data.databaseBackupIntervalDays
+    : (savedBackupInterval.value === undefined ? 7 : savedBackupInterval.value)
+  if (backupDays !== null && !backupIntervalOptions.includes(backupDays)) {
+    throw new Error(response?.message || '系统备份周期响应无效')
+  }
   retentionDays.value = days
   savedRetention.value = days
+  backupIntervalDays.value = backupDays
+  savedBackupInterval.value = backupDays
 }
 
 async function loadRetention() {
@@ -109,7 +138,10 @@ async function saveRetention() {
   retentionError.value = ''
   clearNotice()
   try {
-    const response = await request.put(endpoint, { operationLogRetentionDays: retentionDays.value })
+    const payload = {}
+    if (retentionDays.value !== savedRetention.value) payload.operationLogRetentionDays = retentionDays.value
+    if (backupIntervalDays.value !== savedBackupInterval.value) payload.databaseBackupIntervalDays = backupIntervalDays.value
+    const response = await request.put(endpoint, payload)
     applyRetention(response)
     notice.value = response.message || '安全设置已保存'
     noticeTimer = window.setTimeout(clearNotice, 3500)
@@ -155,14 +187,18 @@ const rows = computed(() => {
     }
   ].filter(Boolean)
 })
-const badge = computed(() => (rows.value.length + Number(canManageRetention.value)) + ' 项')
+const badge = computed(() => (rows.value.length + Number(canManageRetention.value) * 2) + ' 项')
 const footer = computed(() => {
   if (canManageRetention.value) {
     if (loadingRetention.value) return '正在读取安全设置…'
     if (retentionError.value) return '安全设置未能同步，请重试'
     if (retentionChanged.value) return '有未保存的安全设置'
     if (notice.value) return notice.value
-    if (savedRetention.value !== undefined) return savedRetention.value === null ? '操作日志不自动清除' : `仅保留最近 ${savedRetention.value} 天日志`
+    if (savedRetention.value !== undefined) {
+      const logPolicy = savedRetention.value === null ? '操作日志不自动清除' : `日志保留 ${savedRetention.value} 天`
+      const backupPolicy = savedBackupInterval.value === null ? '自动备份已关闭' : `数据库每 ${savedBackupInterval.value} 天备份一次`
+      return `${logPolicy}；${backupPolicy}`
+    }
   }
   return ({
   message: '通知按业务流程与接收权限发送，当前版本不支持编辑全局推送策略。',

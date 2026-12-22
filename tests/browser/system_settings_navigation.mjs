@@ -42,11 +42,12 @@ let switches = { allowNegativeStock: true, allowNegativeRawMaterial: true, attri
 let paths = {
   reportPath: '/reports', documentPath: '/documents', receiptPath: '/receipts',
   receiptAttachmentPath: '/receipts/attachments', paymentAttachmentPath: '/payments',
-  bankCardBgPath: '/cards/backgrounds', bankIconPath: '/cards/icons'
+  bankCardBgPath: '/cards/backgrounds', bankIconPath: '/cards/icons', databaseBackupPath: '/app/Backup/data'
 }
 const chosenPaths = Object.fromEntries(Object.keys(paths).map(key => [key, '/data/' + key]))
 let invoice = false
 let logRetentionDays = null
+let databaseBackupIntervalDays = 7
 let failSecurityRead = true
 let finishSecuritySave
 const securitySavedMessage = '安全设置已保存，日志保留策略已更新'
@@ -82,13 +83,16 @@ request.defaults.adapter = async config => {
     if (method === 'PUT') {
       const accepted = await new Promise(resolve => { finishSecuritySave = resolve })
       finishSecuritySave = null
-      if (accepted) logRetentionDays = body.operationLogRetentionDays
-      data = accepted ? { success: true, message: securitySavedMessage, data: { operationLogRetentionDays: logRetentionDays } }
+      if (accepted) {
+        if (Object.hasOwn(body, 'operationLogRetentionDays')) logRetentionDays = body.operationLogRetentionDays
+        if (Object.hasOwn(body, 'databaseBackupIntervalDays')) databaseBackupIntervalDays = body.databaseBackupIntervalDays
+      }
+      data = accepted ? { success: true, message: securitySavedMessage, data: { operationLogRetentionDays: logRetentionDays, databaseBackupIntervalDays } }
         : { success: false, message: '模拟安全设置保存失败' }
-    } else data = { success: true, data: { operationLogRetentionDays: logRetentionDays } }
+    } else data = { success: true, data: { operationLogRetentionDays: logRetentionDays, databaseBackupIntervalDays } }
   } else if (url === '/settings/paths') {
     if (method === 'PUT') paths = { ...body }
-    data = { success: true, data: { ...paths, reportPathDefault: '/reports', reportStatus: directoryStatus } }
+    data = { success: true, data: { ...paths, reportPathDefault: '/reports', reportStatus: directoryStatus, databaseBackupStatus: directoryStatus } }
   } else if (url === '/settings/paths/test') {
     data = { success: true, data: directoryStatus }
   } else if (url === '/settings/directories') {
@@ -199,7 +203,7 @@ try {
   layout.style.width = ''
   click(select('#allowNegativeStock'), 'stock switch')
   await section('path')
-  await waitFor(() => all('.path-card').length === 7, 'path cards')
+  await waitFor(() => all('.path-card').length === 8, 'path cards')
   const cards = all('.path-card').map(el => el.getBoundingClientRect())
   assert(cards[0].top === cards[1].top && cards[0].left < cards[1].left && cards[2].top > cards[0].top, 'Path cards must form two columns on desktop')
   const expectedDraft = { ...paths }
@@ -218,8 +222,8 @@ try {
   }
   assert(count('PUT', '/settings/paths') === 0, 'Selecting directories must not save automatically')
   click(button('一键测试全部'), 'test all paths')
-  await waitFor(() => select('#settings-paths-form').querySelectorAll('[role="status"]').length === 7, 'path test results')
-  assert(calls.filter(call => call.url === '/settings/paths/test').map(call => call.body.path).join() === Object.values(chosenPaths).join(), 'Test all must use the seven drafted paths')
+  await waitFor(() => select('#settings-paths-form').querySelectorAll('[role="status"]').length === 8, 'path test results')
+  assert(calls.filter(call => call.url === '/settings/paths/test').map(call => call.body.path).join() === Object.values(chosenPaths).join(), 'Test all must use the eight drafted paths')
   click(button('保存路径配置'), 'save paths')
   await waitFor(() => Object.entries(chosenPaths).every(([key, path]) => paths[key] === path) && button('保存路径配置').disabled, 'stored paths')
   await section('parameters')
@@ -229,7 +233,7 @@ try {
   await waitFor(() => !switches.allowNegativeStock && button('保存参数').disabled, 'stored switches')
   assert(switches.allowNegativeRawMaterial, 'Unchanged switch must not be altered')
   assert(switches.attributeStockMerged === false, 'Attribute stock merging must save separately from negative stock settings')
-  checks.push('desktop/mobile layout', 'deferred API reads', 'all seven directory pickers and field isolation', 'seven tests and save', 'switch draft retained and saved')
+  checks.push('desktop/mobile layout', 'deferred API reads', 'all eight directory pickers and field isolation', 'eight tests and save', 'switch draft retained and saved')
 
   await section('numbering')
   await waitFor(() => all('.rules-table tbody tr').length === 2, 'number rules')
