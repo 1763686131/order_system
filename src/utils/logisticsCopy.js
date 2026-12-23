@@ -36,6 +36,13 @@ export const DEFAULT_LOGISTICS_COPY_FIELDS = [
     enabled: true
   },
   {
+    key: 'goods_variant',
+    name: '属性/规格',
+    variable: 'allVariants',
+    template: '属性/规格：@allVariants',
+    enabled: true
+  },
+  {
     key: 'goods_weight',
     name: '重量',
     variable: 'goodsWeight',
@@ -108,10 +115,12 @@ export const LOGISTICS_COPY_VARIABLE_GROUPS = [
     label: '商品信息',
     variables: [
       { key: 'goodsName', label: '首件商品名称' },
-      { key: 'spec', label: '首件规格' },
+      { key: 'spec', label: '首件型号编码' },
+      { key: 'variantName', label: '首件属性/规格' },
       { key: 'unit', label: '首件单位' },
       { key: 'allGoods', label: '全部商品' },
-      { key: 'allSpecs', label: '全部规格' },
+      { key: 'allSpecs', label: '全部型号编码' },
+      { key: 'allVariants', label: '全部属性/规格' },
       { key: 'allQuantity', label: '全部数量' },
       { key: 'allUnits', label: '合计单位' },
       { key: 'goodsWeight', label: '重量' },
@@ -250,6 +259,13 @@ const getGoodsItemSpec = item => String(
   ''
 ).trim()
 
+const getGoodsItemVariant = item => String(
+  item?.variant_name ||
+  item?.variantName ||
+  item?.attribute ||
+  ''
+).trim()
+
 const getGoodsItemQuantity = item => {
   if (item?.quantity === undefined || item?.quantity === null || item.quantity === '') {
     return ''
@@ -278,6 +294,11 @@ const getAllGoods = order => getGoodsItems(order)
 
 const getAllSpecs = order => getGoodsItems(order)
   .map(getGoodsItemSpec)
+  .filter(Boolean)
+  .join('、')
+
+const getAllVariants = order => getGoodsItems(order)
+  .map(getGoodsItemVariant)
   .filter(Boolean)
   .join('、')
 
@@ -392,6 +413,10 @@ export const getLogisticsCopyValues = (order, options = {}) => {
     printVariables.spec ||
     order?.goods_spec ||
     ''
+  const variantName = getGoodsItemVariant(firstGoods) ||
+    printVariables.variantName ||
+    printVariables.attribute ||
+    ''
   const unit = getGoodsItemUnit(firstGoods) || printVariables.unit || ''
   const allGoods = getAllGoods(order) ||
     printVariables.allGoods ||
@@ -402,6 +427,11 @@ export const getLogisticsCopyValues = (order, options = {}) => {
     printVariables.allSpecs ||
     order?.goods_spec ||
     printVariables.spec ||
+    ''
+  const allVariants = getAllVariants(order) ||
+    printVariables.allVariants ||
+    printVariables.variantName ||
+    printVariables.attribute ||
     ''
   const allQuantity = getAllQuantity(order) ||
     printVariables.allQuantity ||
@@ -442,11 +472,15 @@ export const getLogisticsCopyValues = (order, options = {}) => {
     receiverAddress,
     goodsName,
     spec,
+    variantName,
+    attribute: variantName,
     unit,
     allGoods,
     allGoodsName: allGoods,
     allSpecs,
     allGoodsSpec: allSpecs,
+    allVariants,
+    allAttributes: allVariants,
     allQuantity,
     allGoodsQuantity: allQuantity,
     allUnits,
@@ -492,7 +526,7 @@ const applyTemplate = (template, values) => String(template || '')
 const renderEditorTemplate = (template, order, values) => String(template || '')
   .split('\n')
   .map(line => {
-    if (!line.includes('|') || !/@(?:allGoods|allSpecs|allQuantity|allUnits)\b/.test(line)) {
+    if (!line.includes('|') || !/@(?:allGoods|allSpecs|allVariants|allQuantity|allUnits)\b/.test(line)) {
       return applyTemplate(line, values)
     }
 
@@ -506,6 +540,7 @@ const renderEditorTemplate = (template, order, values) => String(template || '')
       ...values,
       allGoods: getGoodsItemName(item),
       allSpecs: getGoodsItemSpec(item),
+      allVariants: getGoodsItemVariant(item),
       allQuantity: getGoodsItemQuantity(item),
       allUnits: getGoodsItemUnit(item)
     })).join('\n')
@@ -563,8 +598,8 @@ export const getLogisticsCopyPreviewOrder = () => ({
   shipped_date: '2026-09-24',
   freight_costs: [{ amount: 15 }],
   order_goods: [
-    { goods_name: '棒棒糖', spec: '30支/袋', quantity: 50, unit: '袋' },
-    { goods_name: '植筋胶', spec: '40kg/组', quantity: 22, unit: '组' }
+    { goods_name: '棒棒糖', spec: '30支/袋', variantName: '草莓味', quantity: 50, unit: '袋' },
+    { goods_name: '植筋胶', spec: '40kg/组', variantName: '中固', quantity: 22, unit: '组' }
   ],
   remark: ''
 })

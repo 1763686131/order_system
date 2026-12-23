@@ -44,7 +44,7 @@ const detailTable = () => ({
     { field: 'goodsName', header: '商品名称', width: 240 },
     { field: 'quantity', header: '数量', width: 120 },
     { field: 'totalAmount', header: '含税金额', width: 180 },
-    { field: 'attributeColumn', header: '属性', width: 120 }
+    { field: 'attributeColumn', header: '属性/规格', width: 120 }
   ],
   data: [{ index: { value: '@index' }, goodsName: { value: '@goodsName' },
     quantity: { value: '@quantity' }, totalAmount: { value: '@totalAmount' }, attributeColumn: { value: '@variantName' } }],

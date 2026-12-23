@@ -90,7 +90,7 @@
                       type="button"
                       class="variable-chip row-separator-chip"
                       :disabled="!canEditContent"
-                      title="放在全部商品、全部规格、全部数量和合计单位之间；同一行按商品逐件换行"
+                      title="放在全部商品、全部型号编码、全部属性/规格、全部数量和合计单位之间；同一行按商品逐件换行"
                       @click="insertVariable(' | ', true)"
                     >
                       逐件分列 |
