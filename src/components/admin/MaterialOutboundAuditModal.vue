@@ -80,7 +80,7 @@
                       @mousedown.prevent="selectRawProduct(product, 0)"
                     >
                       <strong>{{ product.name }}</strong>
-                      <small>{{ product.code || '无编码' }} · {{ product.specification || '无规格' }}</small>
+                      <small>{{ product.code || '无编码' }} · {{ product.specification || '无型号编码' }}</small>
                     </button>
                     <span v-if="filteredRawProducts(rawProductQuery).length === 0" class="picker-empty">
                       没有匹配的原材料
@@ -154,8 +154,8 @@
                   <th>序号</th>
                   <th>原材料</th>
                   <th>编码</th>
-                  <th>规格 / 单位</th>
-                  <th v-if="showAttributeColumn">属性</th>
+                  <th>型号编码 / 单位</th>
+                  <th v-if="showAttributeColumn">属性/规格</th>
                   <th>出库仓库</th>
                   <th>仓库原材料数量</th>
                   <th>出库数量</th>
@@ -174,8 +174,8 @@
                     </button>
                   </th>
                   <th>成品商品</th>
-                  <th>规格型号</th>
-                  <th v-if="showAttributeColumn">属性</th>
+                  <th>型号编码</th>
+                  <th v-if="showAttributeColumn">属性/规格</th>
                   <th>入库仓库</th>
                   <th>入库数量</th>
                   <th>备注信息</th>
@@ -225,7 +225,7 @@
                           @mousedown.prevent="selectRawProduct(product, index)"
                         >
                           <strong>{{ product.name }}</strong>
-                          <small>{{ product.code || '无编码' }} · {{ product.specification || '无规格' }}</small>
+                          <small>{{ product.code || '无编码' }} · {{ product.specification || '无型号编码' }}</small>
                         </button>
                         <span v-if="filteredRawProducts(row.productQuery).length === 0" class="picker-empty">
                           没有匹配的原材料
@@ -356,7 +356,7 @@
                             @mousedown.prevent="selectFinishedProduct(product, index)"
                           >
                             <strong>{{ product.name }}</strong>
-                            <small>{{ product.code || '无编码' }} · {{ product.specification || '无规格' }}</small>
+                            <small>{{ product.code || '无编码' }} · {{ product.specification || '无型号编码' }}</small>
                           </button>
                           <span
                             v-if="filteredFinishedProducts(row.finishedProductQuery, row).length === 0"

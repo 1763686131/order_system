@@ -399,7 +399,7 @@
                     <thead>
                       <tr>
                         <th>商品编码</th>
-                        <th class="material-detail-column">名称规格</th>
+                        <th class="material-detail-column">名称/型号编码</th>
                         <th>单位</th>
                         <th class="number-column">数量</th>
                         <th class="number-column">单价</th>

@@ -433,7 +433,7 @@
                 <div class="return-items-scroll">
                   <table class="return-items-table">
                     <thead>
-                      <tr><th>序号</th><th>商品名称</th><th>规格型号</th><th>属性</th><th>单位</th><th>件数</th><th>退货数量</th><th>单价</th><th>金额</th><th>备注</th></tr>
+                      <tr><th>序号</th><th>商品名称</th><th>型号编码</th><th>属性/规格</th><th>单位</th><th>件数</th><th>退货数量</th><th>单价</th><th>金额</th><th>备注</th></tr>
                     </thead>
                     <tbody>
                       <tr v-if="detailItemsLoading"><td colspan="10" class="empty-cell">正在读取商品明细…</td></tr>

@@ -878,7 +878,7 @@
               >
                 <strong class="mobile-order-product-name">{{ getGoodsItemName(item) }}</strong>
                 <strong class="mobile-order-product-amount">¥{{ getMobileGoodsAmount(editor.order, item) }}</strong>
-                <span class="mobile-order-product-spec">{{ getGoodsItemSpec(item) }} · 属性：{{ getGoodsItemVariant(item) }}</span>
+                <span class="mobile-order-product-spec">{{ getGoodsItemSpec(item) }} · 属性/规格：{{ getGoodsItemVariant(item) }}</span>
                 <span class="mobile-order-product-calc">
                   {{ item.quantity ?? '-' }}{{ item.unit || '' }} × ¥{{ formatMobileMoney(getMobileGoodsPrice(editor.order, item)) }}
                 </span>
@@ -1363,8 +1363,8 @@
                       <tr>
                         <th data-column-key="index">序号</th>
                         <th class="material-detail-column" data-column-key="name" data-min-width="100">商品名称</th>
-                        <th data-column-key="spec" data-min-width="64">规格型号</th>
-                        <th data-column-key="attribute" data-min-width="70">属性</th>
+                        <th data-column-key="spec" data-min-width="64">型号编码</th>
+                        <th data-column-key="attribute" data-min-width="70">属性/规格</th>
                         <th data-column-key="unit">单位</th>
                         <th class="number-column" data-column-key="packages">件数</th>
                         <th class="number-column" data-column-key="quantity">数量</th>
@@ -1740,8 +1740,8 @@
                 <tr>
                   <th>序号</th>
                   <th>商品名称</th>
-                  <th>规格型号</th>
-                  <th>属性</th>
+                  <th>型号编码</th>
+                  <th>属性/规格</th>
                   <th>单位</th>
                   <th>件数</th>
                   <th>数量</th>
@@ -2968,8 +2968,8 @@ const {
 
 const goodsPreviewColumns = [
   { key: 'name', label: '商品名称', width: '14%' },
-  { key: 'spec', label: '规格型号', width: '10%' },
-  { key: 'variant', label: '属性', width: '10%' },
+  { key: 'spec', label: '型号编码', width: '10%' },
+  { key: 'variant', label: '属性/规格', width: '10%' },
   { key: 'quantity', label: '数量', numeric: true, width: '11%' },
   { key: 'packages', label: '件数', numeric: true, width: '6%' },
   { key: 'price', label: '单价', numeric: true, width: '9%' },

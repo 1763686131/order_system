@@ -122,7 +122,7 @@
                   <th scope="col" class="movement-number" data-column-key="balanceAfter" data-min-width="110" title="按单据日期、同日单据创建顺序累计">变动后结存</th>
                   <th v-if="showWarehouse" scope="col" data-column-key="warehouse" data-column-hideable="false" data-min-width="86">仓库</th>
                   <th scope="col" data-column-key="purpose" data-min-width="94">用途</th>
-                  <th v-if="isFinishedProduct" scope="col" data-column-key="attribute" data-min-width="80">属性</th>
+                  <th v-if="isFinishedProduct" scope="col" data-column-key="attribute" data-min-width="80">属性/规格</th>
                   <th scope="col" class="movement-number" data-column-key="producedQuantity" data-min-width="104">成品数量</th>
                 </tr>
               </thead>
@@ -186,7 +186,7 @@
                           <strong>{{ formatNumber(movement.balanceAfter) }}<small v-if="movement.balanceAfter !== null && materialUnit">{{ materialUnit }}</small></strong>
                         </div>
                         <div><span>所属仓库</span> {{ movement.warehouseName || '—' }}</div>
-                        <div v-if="movement.variantName"><span>属性</span> {{ movement.variantName }}</div>
+                        <div v-if="movement.variantName"><span>属性/规格</span> {{ movement.variantName }}</div>
                         <div><span>单据日期</span> {{ movement.documentDate || '—' }}</div>
                         <div><span>记账时间</span> {{ movement.createdAt || '—' }}</div>
                         <div><span>用途</span> {{ movement.purpose || '—' }}</div>
@@ -406,7 +406,7 @@ async function copyDocument(movement) {
 function exportCsv() {
   if (!filteredRecords.value.length) return
   const unit = materialUnit.value ? `（${materialUnit.value}）` : ''
-  const header = ['单据编号', '日期', '类型', `变动数量${unit}`, `变动后结存${unit}`, '仓库', '用途', props.isFinishedProduct ? '属性' : '商品规格', '成品数量（公斤）']
+  const header = ['单据编号', '日期', '类型', `变动数量${unit}`, `变动后结存${unit}`, '仓库', '用途', props.isFinishedProduct ? '属性/规格' : '商品属性/规格', '成品数量（公斤）']
   const rows = filteredRecords.value.map(row => [
     row.documentNo, row.date, row.typeLabel, row.delta, row.balanceAfter,
     row.warehouseName, row.purpose, row.variantName || '', row.produced

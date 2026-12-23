@@ -287,7 +287,7 @@ const aligned=label=>{
     localStorage.clear()
     const key='business-document-purchase-order-application'
     localStorage.setItem('table-column-order:'+key,JSON.stringify(['申请数量','序号']))
-    localStorage.setItem('table-column-hidden:'+key,JSON.stringify(['规格型号']))
+    localStorage.setItem('table-column-hidden:'+key,JSON.stringify(['型号编码']))
     await mount('remark',true)
     const first=()=>table().tHead.rows[0].cells[0]
     const rows=()=>all('.products-table tbody tr:not(.total-row)')
@@ -295,7 +295,7 @@ const aligned=label=>{
     const product=()=>$('.products-table input[aria-label="商品"]')
     const stock=()=>$('.purchase-stock-cell')?.textContent.trim()
     assert(rows().length===8,'8 lines')
-    assert(first().textContent.includes('申请数量')&&!table().tHead.textContent.includes('规格型号'),'setting '+table().tHead.textContent)
+    assert(first().textContent.includes('申请数量')&&!table().tHead.textContent.includes('型号编码'),'setting '+table().tHead.textContent)
     assert(rows()[0].cells[0].contains(qty()),'first cell')
     assert(stock().startsWith('30'),'stock '+stock())
     aligned('setup')

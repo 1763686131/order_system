@@ -508,7 +508,7 @@ const checkGoodsHover = async () => {
     const summary = document.querySelector('.record-row .goods-summary')
     for (const selector of ['.goods-summary-name', '.goods-count-badge']) {
       const table = await hoverTable(summary?.querySelector(selector), summary)
-      assertData(headers(table), ['商品名称', '规格型号', '属性', '数量', '件数', '单价', '未税金额', '税率 / 税额', '含税金额'], 'Order preview columns')
+      assertData(headers(table), ['商品名称', '型号编码', '属性/规格', '数量', '件数', '单价', '未税金额', '税率 / 税额', '含税金额'], 'Order preview columns')
       assertData(rows(table)[0], ['Blue tape', 'BT-30', '蓝色', '3 卷', '2', '¥4.50', '¥13.50', '13% / ¥1.76', '¥15.26'], 'Order preview values')
       assert(rows(table).length === 2 && rows(table)[1][2] === '无' &&
         table.tFoot?.textContent.includes('合计'), 'Order preview must include each line and the totals')
@@ -1200,7 +1200,7 @@ const checkInlineEditing = async () => {
   editor().querySelector('.mobile-order-add-product').click()
   await settle()
   await chooseProduct(2, 'added spec')
-  assert(productField('商品').value === 'Added product' && productField('规格型号').value === 'Added spec' && productField('单价').value === '5', 'Choosing a result must populate product name, specification and price')
+  assert(productField('商品').value === 'Added product' && productField('型号编码').value === 'Added spec' && productField('单价').value === '5', 'Choosing a result must populate product name, specification and price')
   assert(productField('单位').value === 'kg', 'Selecting a new product must populate its unit')
   await setValue(productField('件数'), '2')
   assert(Number(productField('数量').value) === 4, 'Package conversion must update quantity')

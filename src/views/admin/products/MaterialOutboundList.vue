@@ -343,7 +343,7 @@
                   <span>
                     <strong>{{ product.name }}</strong>
                     <small>
-                      {{ product.code || '无编号' }} · {{ product.specification || '无规格' }}
+                      {{ product.code || '无编号' }} · {{ product.specification || '无型号编码' }}
                       · 库存 {{ formatNumber(product.currentStock) }} {{ product.unit }}
                     </small>
                   </span>
@@ -450,7 +450,7 @@
               <div><dt>门店</dt><dd>{{ detailRecord.storeName || '-' }}</dd></div>
               <div><dt>仓库</dt><dd>{{ detailRecord.warehouseName || '-' }}</dd></div>
               <div><dt>原材料</dt><dd>{{ materialSummary(detailRecord) }}</dd></div>
-              <div><dt>规格</dt><dd>{{ materialSpecificationSummary(detailRecord) }}</dd></div>
+              <div><dt>型号编码</dt><dd>{{ materialSpecificationSummary(detailRecord) }}</dd></div>
               <div>
                 <dt>出库数量</dt>
                 <dd>{{ formatNumber(detailRecord.totalQuantity) }} {{ detailRecord.primaryItem?.unit }}</dd>

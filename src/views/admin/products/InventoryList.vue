@@ -36,7 +36,7 @@
 
         <div class="search-field">
           <Search class="search-icon" :size="16" aria-hidden="true" />
-          <input ref="searchInput" v-model.trim="filters.productName" type="search" :aria-label="`搜索${entityLabel}`" placeholder="搜索名称、编号或规格" />
+          <input ref="searchInput" v-model.trim="filters.productName" type="search" :aria-label="`搜索${entityLabel}`" placeholder="搜索名称、编号或型号编码" />
           <button v-if="filters.productName" type="button" class="clear-search" aria-label="清除搜索" @click="clearSearch">
             <X :size="15" aria-hidden="true" />
           </button>
@@ -141,7 +141,7 @@
               <th class="col-name sortable" data-column-key="name" :data-column-label="`${entityLabel}名称`" :aria-sort="getAriaSort('name')" @click="handleSort('name')">
                 {{ entityLabel }}名称<span class="sort-icon" aria-hidden="true">{{ getSortIcon('name') }}</span>
               </th>
-              <th class="col-spec" data-column-key="specification">规格型号</th>
+              <th class="col-spec" data-column-key="specification">型号编码</th>
               <th class="col-warehouse" data-column-key="warehouse">仓库</th>
               <th class="col-category" data-column-key="category">分类</th>
               <th class="col-stock sortable" data-column-key="stock" :data-column-label="isRawMaterial ? '当前库存' : '在库数量'" :aria-sort="getAriaSort('stock')" @click="handleSort('stock')">
@@ -155,7 +155,7 @@
                 库存金额<span class="sort-icon" aria-hidden="true">{{ getSortIcon('inventoryAmount') }}</span>
               </th>
               <th class="col-unit" data-column-key="unit">单位</th>
-              <th class="col-attributes" data-column-key="attributes" data-column-label="属性 / 零售价格">属性 / 零售价格</th>
+              <th class="col-attributes" data-column-key="attributes" data-column-label="属性/规格 / 零售价格">属性/规格 / 零售价格</th>
               <th class="col-min-stock" data-column-key="min-stock">最低库存</th>
               <th class="col-max-stock" data-column-key="max-stock">最高库存</th>
               <th class="col-status" data-column-key="stock-status">库存状态</th>
@@ -340,7 +340,7 @@
           <header class="attribute-detail-header">
             <div>
               <h2 id="attributeDetailTitle">{{ attributeDetailItem.productName }} 属性明细</h2>
-              <p>{{ attributeDetailItem.productCode || '未设置编号' }} · {{ attributeDetailItem.specification || '未设置规格' }}</p>
+              <p>{{ attributeDetailItem.productCode || '未设置编号' }} · {{ attributeDetailItem.specification || '未设置型号编码' }}</p>
             </div>
             <button ref="attributeDetailCloseButton" type="button" class="attribute-detail-close" aria-label="关闭属性明细" @click="closeAttributeDetail">
               <X :size="17" aria-hidden="true" />
@@ -350,7 +350,7 @@
             <table class="attribute-detail-table">
               <thead>
                 <tr>
-                  <th>属性</th>
+                  <th>属性/规格</th>
                   <th>零售价格</th>
                   <th>在库数量</th>
                   <th>可用数量</th>
@@ -884,7 +884,7 @@ const jumpToPage = () => {
 
 const handleExport = () => {
   if (loading.value || loadError.value) return
-  const header = ['编号', `${entityLabel.value}名称`, '分类', '规格', '门店', '仓库',
+  const header = ['编号', `${entityLabel.value}名称`, '分类', '型号编码', '门店', '仓库',
     ...(isRawMaterial.value ? ['当前库存'] : ['在库数量', '预占数量', '可用数量']), '单位',
     ...(isRawMaterial.value ? ['库存金额'] : ['商品属性', '零售价格']),
     '最低库存', '最高库存', '库存状态', `${entityLabel.value}状态`, '备注']

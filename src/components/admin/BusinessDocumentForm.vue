@@ -111,7 +111,7 @@
               <col style="width: 110px" /><col style="width: 130px" /><col style="width: 180px" />
             </colgroup>
             <thead><tr>
-              <th>序号</th><th>操作</th><th>来源入库 / 物料<b> *</b></th><th>物料编码</th><th>规格型号</th><th>单位</th><th>所属仓库</th><th>批次号</th><th>货位编码</th>
+              <th>序号</th><th>操作</th><th>来源入库 / 物料<b> *</b></th><th>物料编码</th><th>型号编码</th><th>单位</th><th>所属仓库</th><th>批次号</th><th>货位编码</th>
               <th class="right">可退数量</th><th class="right">退货数量<b> *</b></th><th class="right">原单价 (元)</th><th class="right">原成本 (元)</th><th class="right">确认退货金额<b> *</b></th><th>差异原因</th>
             </tr></thead>
             <tbody>
@@ -130,7 +130,7 @@
                   </select>
                 </td>
                 <td class="muted" :title="item.productCode">{{ item.productCode }}</td>
-                <td><input :value="item.specification" type="text" aria-label="规格型号" readonly /></td>
+                <td><input :value="item.specification" type="text" aria-label="型号编码" readonly /></td>
                 <td><input :value="item.unit" type="text" aria-label="单位" readonly /></td>
                 <td><input :value="item.warehouseName || (item.warehouseId ? `仓库 #${item.warehouseId}` : '')" type="text" aria-label="所属仓库" readonly /></td>
                 <td><input :value="item.batchNo" type="text" aria-label="批次号" readonly /></td>
@@ -164,7 +164,7 @@
               <col v-if="isPurchaseOrder || hidePurchaseAmounts" /><col v-else style="width: 110px" />
             </colgroup>
             <thead><tr>
-              <th>序号</th><th>操作</th><th v-if="isPurchaseOrder">所属仓库</th><th v-if="isPurchaseOrder">分类</th><th>{{ isPurchaseOrder ? '商品信息' : isMaterial ? '物料信息' : '商品信息' }}<b v-if="isPurchaseOrder"> *</b></th><th v-if="isPurchaseApplication">当前库存</th><th v-if="isPurchaseOrder">编码</th><th>规格型号</th><th v-if="showAttributeColumn">属性</th><th>单位</th>
+              <th>序号</th><th>操作</th><th v-if="isPurchaseOrder">所属仓库</th><th v-if="isPurchaseOrder">分类</th><th>{{ isPurchaseOrder ? '商品信息' : isMaterial ? '物料信息' : '商品信息' }}<b v-if="isPurchaseOrder"> *</b></th><th v-if="isPurchaseApplication">当前库存</th><th v-if="isPurchaseOrder">编码</th><th>型号编码</th><th v-if="showAttributeColumn">属性/规格</th><th>单位</th>
               <template v-if="!isPurchaseOrder"><th>所属仓库</th><th>{{ isSale ? '可用库存' : '当前库存' }}</th><th v-if="showInboundExpectedQty">{{ isPurchase ? (ui.readOnly ? '应收数量' : '剩余待收') : '件数' }}</th></template>
               <th :class="{ right: isPurchaseOrder && !isPurchaseApplication }">{{ isWarehouseInboundAudit ? '仓库实收数量' : isPurchaseOrder ? '申请数量' : isPurchase ? '实收数量' : '数量' }}<b v-if="isPurchaseOrder"> *</b></th>
               <th v-if="isPurchaseOrder && !isPurchaseApplication" class="right">实际采购数量<b v-if="ui.auditMode"> *</b></th>
@@ -224,7 +224,7 @@
                 </td>
                 <td v-if="isPurchaseApplication" class="purchase-stock-cell">{{ applicationStockLabel(item) }}</td>
                 <td v-if="isPurchaseOrder" class="muted" :title="item.productCode">{{ item.productCode }}</td>
-                <td><input v-model="item[ui.config.specField]" type="text" aria-label="规格型号" readonly /></td>
+                <td><input v-model="item[ui.config.specField]" type="text" aria-label="型号编码" readonly /></td>
                 <td v-if="showAttributeColumn">
                   <select
                     v-if="item.productId && supportsVariantSelection && variantsForItem(item).length"
@@ -453,7 +453,7 @@
         </div>
       </div>
       <div v-if="(isSalesDocument || isPurchaseOrder) && ui.activeProductRow && !ui.readOnly" :ref="ui.setProductDropdownRef" class="document-dropdown product-dropdown" :style="ui.productDropdownStyle" @pointerdown.stop @mousedown.prevent>
-        <div class="product-option dropdown-heading"><span>编号</span><span>名称</span><span>规格型号</span><span>属性</span><span>单位</span><span>{{ isSale ? '可用' : '库存' }}</span><span>备注</span></div>
+        <div class="product-option dropdown-heading"><span>编号</span><span>名称</span><span>型号编码</span><span>属性/规格</span><span>单位</span><span>{{ isSale ? '可用' : '库存' }}</span><span>备注</span></div>
         <div class="product-dropdown-results">
           <button v-for="product in productDropdownOptions" :key="`${product.productType || ''}:${product.id}`" type="button" class="product-option" @click="selectProductWithAttributes(ui.focusedRow, product)"><span>{{ product.code || '-' }}</span><span>{{ product.name }}</span><span>{{ product.specification || '-' }}</span><span :title="productAttributesLabel(product)">{{ productAttributesLabel(product) }}</span><span>{{ ui.getUnitName(product.unitId) || product.unit || '-' }}</span><span>{{ money(ui.getProductStock(product, ui.activeProductRow)) }}</span><span :title="product.notes || product.remark">{{ product.notes || product.remark || '-' }}</span></button>
           <div v-if="!productDropdownOptions.length" class="dropdown-empty">暂无匹配商品</div>

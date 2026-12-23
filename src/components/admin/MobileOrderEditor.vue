@@ -46,7 +46,7 @@
                     :disabled="!unitsReady"
                     :aria-invalid="productSearchEdited && !!itemError"
                     autocomplete="off"
-                    placeholder="搜索商品名称、规格或编码"
+                    placeholder="搜索商品名称、型号编码或编码"
                     required
                     @focus="openProductSearch"
                     @click="openProductSearch"
@@ -79,16 +79,16 @@
                 </div>
               </div>
             </div>
-            <label><span>规格型号</span><input :value="itemDraft.spec" aria-label="规格型号" readonly /></label>
+            <label><span>型号编码</span><input :value="itemDraft.spec" aria-label="型号编码" readonly /></label>
             <label v-if="variantsForItem(itemDraft).length" class="full-width">
-              <span>属性</span>
-              <select v-model="itemDraft.variantId" aria-label="商品属性" :required="productVariantRequired(productForItem(itemDraft))" @change="selectVariant(itemDraft, $event.target.value)">
-                <option value="">{{ productVariantRequired(productForItem(itemDraft)) ? '请选择属性' : '无' }}</option>
+              <span>属性/规格</span>
+              <select v-model="itemDraft.variantId" aria-label="商品属性/规格" :required="productVariantRequired(productForItem(itemDraft))" @change="selectVariant(itemDraft, $event.target.value)">
+                <option value="">{{ productVariantRequired(productForItem(itemDraft)) ? '请选择属性/规格' : '无' }}</option>
                 <option v-if="itemDraft.variantId && !variantsForItem(itemDraft).some(variant => sameId(variant.id, itemDraft.variantId))" :value="itemDraft.variantId">{{ itemDraft.variantName || itemDraft.spec }}（历史属性）</option>
                 <option v-for="variant in variantsForItem(itemDraft)" :key="variant.id" :value="variant.id">{{ variant.name }}</option>
               </select>
             </label>
-            <label v-else><span>属性</span><input :value="itemDraft.productId ? itemDraft.variantName || '无' : ''" aria-label="商品属性" readonly /></label>
+            <label v-else><span>属性/规格</span><input :value="itemDraft.productId ? itemDraft.variantName || '无' : ''" aria-label="商品属性/规格" readonly /></label>
             <label><span>单位</span><input :value="itemDraft.unit" aria-label="单位" readonly /></label>
             <label class="full-width">
               <span>所属仓库</span>

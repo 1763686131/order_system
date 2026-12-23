@@ -882,7 +882,7 @@
                           <div class="receipt-product-meta">
                             <span v-if="item.productCode">{{ item.productCode }}</span>
                             <span v-if="item.specification" class="receipt-product-spec">{{ item.specification }}</span>
-                            <span>属性：{{ item.variantName || item.variant_name || item.attribute || '无' }}</span>
+                            <span>属性/规格：{{ item.variantName || item.variant_name || item.attribute || '无' }}</span>
                           </div>
                         </td>
                         <td v-for="field in receiptDetailFields" :key="field.key" class="receipt-number-cell">
@@ -952,8 +952,8 @@
                       <tr>
                         <th>物料编码</th>
                         <th>物料名称</th>
-                        <th>规格型号</th>
-                        <th>属性</th>
+                        <th>型号编码</th>
+                        <th>属性/规格</th>
                         <th>单位</th>
                         <th v-if="!isInbound">采购供应商</th>
                         <th v-if="isInbound && selectedRecord.purchaseOrderId">{{ isApplicationQueue ? '申请数量' : '应收数量' }}</th>
@@ -1037,7 +1037,7 @@
                       <col style="width: 8%"><col style="width: 10%"><col style="width: 11%">
                       <col style="width: 10%"><col style="width: 9%"><col style="width: 11%">
                     </colgroup>
-                    <thead><tr><th>入库日期</th><th>商品 / 规格</th><th>物料批号</th><th>类型</th><th>本批数量</th><th>仓库</th><th>经办人</th><th>状态</th><th data-min-width="94" data-resizable="false">操作</th></tr></thead>
+                    <thead><tr><th>入库日期</th><th>商品 / 型号编码</th><th>物料批号</th><th>类型</th><th>本批数量</th><th>仓库</th><th>经办人</th><th>状态</th><th data-min-width="94" data-resizable="false">操作</th></tr></thead>
                     <tbody v-for="batch in selectedRecord.batches" :key="batch.id">
                       <tr
                         v-for="(item, itemIndex) in (batch.items?.length ? batch.items : [null])"

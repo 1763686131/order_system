@@ -100,7 +100,7 @@
                 <span class="section-index">2</span>
                 <div>
                   <h3>入库明细</h3>
-                  <p>选择物料后自动带出规格和基本计量单位</p>
+                  <p>选择物料后自动带出型号编码和基本计量单位</p>
                 </div>
               </div>
               <div class="detail-actions">
@@ -118,8 +118,8 @@
                     <th class="check-col"><input type="checkbox" :checked="allRowsSelected" @change="toggleAllRows" /></th>
                     <th class="index-col">行号</th>
                     <th class="material-col">物料编码 / 名称</th>
-                    <th>规格型号</th>
-                    <th v-if="showAttributeColumn">属性</th>
+                    <th>型号编码</th>
+                    <th v-if="showAttributeColumn">属性/规格</th>
                     <th class="unit-col">单位</th>
                     <th class="number-col">应收数量</th>
                     <th class="number-col required-head">实收数量</th>

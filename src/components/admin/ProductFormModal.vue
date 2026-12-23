@@ -62,7 +62,7 @@
                 <div class="summary-metric-value">{{ getUnitName(formData.unitId) || '未选' }}</div>
               </div>
               <div class="summary-metric">
-                <div class="summary-metric-label">规格组合</div>
+                <div class="summary-metric-label">属性/规格组合</div>
                 <div class="summary-metric-value">{{ formData.enableAttributes ? `${selectedAttributeCombinations.length} 条` : '单规格' }}</div>
               </div>
               <div class="summary-metric">
@@ -184,12 +184,12 @@
 
               <div class="form-row">
                 <div class="form-group half">
-                  <label for="product-specification">规格型号</label>
+                  <label for="product-specification">型号编码</label>
                   <input
                     id="product-specification"
                     v-model="formData.specification"
                     type="text"
-                    placeholder="请输入规格型号"
+                    placeholder="请输入型号编码"
                     class="form-input"
                   />
                 </div>
@@ -287,7 +287,7 @@
             <div class="card-header">
               <div class="card-header-left">
                 <span class="card-title-accent" aria-hidden="true"></span>
-                <h4 id="product-attributes-title" class="form-section-title">属性与规格</h4>
+                <h4 id="product-attributes-title" class="form-section-title">属性/规格</h4>
               </div>
               <div class="card-header-actions">
                 <label class="switch-toggle-group">
@@ -398,16 +398,16 @@
             </div>
             <div v-else-if="selectedAttributeCombinations.length === 0" class="empty-state">
               <div class="empty-state-icon"><Tag :size="16" /></div>
-              <div>请先在“属性与规格”中勾选属性与选项以生成规格组合</div>
+              <div>请先在“属性/规格”中勾选属性与选项以生成规格组合</div>
             </div>
             <div v-else-if="priceListCollapsed" class="empty-state price-list-collapsed">
               价格表已折叠（共 {{ selectedAttributeCombinations.length }} 条规格），点击右上角“展开列表”查看与编辑
             </div>
-            <div v-else id="product-price-list" class="table-scroll" role="region" aria-label="规格价格表，可横向滚动" tabindex="0">
+            <div v-else id="product-price-list" class="table-scroll" role="region" aria-label="属性/规格价格表，可横向滚动" tabindex="0">
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th class="sticky-col" style="min-width: 170px;">规格组合</th>
+                    <th class="sticky-col" style="min-width: 170px;">属性/规格组合</th>
                     <th style="min-width: 145px;">进货价 <button type="button" class="btn-batch-pill" @click="openBatchPriceDialog('purchasePrice', '进货价')">批量</button></th>
                     <th style="min-width: 145px;">批发价 <button type="button" class="btn-batch-pill" @click="openBatchPriceDialog('wholesalePrice', '批发价')">批量</button></th>
                     <th style="min-width: 145px;">零售价 <button type="button" class="btn-batch-pill" @click="openBatchPriceDialog('retailPrice', '零售价')">批量</button></th>
@@ -453,7 +453,7 @@
             <div v-else-if="variantUnitConversionRows.length === 0" class="empty-state">点击右上角“添加属性”，为特定规格设置独立换算</div>
             <div v-else class="table-scroll" role="region" aria-label="属性单位换算表，可横向滚动" tabindex="0">
               <table class="data-table variant-data-table">
-                <thead><tr><th style="width: 220px;">规格组合</th><th>换算关系（相对基本单位：{{ getUnitName(formData.unitId) || '基本单位' }}）</th><th class="operation-column">操作</th></tr></thead>
+                <thead><tr><th style="width: 220px;">属性/规格组合</th><th>换算关系（相对基本单位：{{ getUnitName(formData.unitId) || '基本单位' }}）</th><th class="operation-column">操作</th></tr></thead>
                 <tbody>
                   <tr v-for="(row, rowIndex) in variantUnitConversionRows" :key="`conversion-row-${rowIndex}-${row.comboId || 'empty'}`" :data-variant-row-index="rowIndex">
                     <td><select class="form-select variant-attribute-select" :value="row.comboId || ''" :aria-label="`第${rowIndex + 1}行单位换算属性`" @change="selectVariantUnitConversion(rowIndex, $event.target.value)">
@@ -507,7 +507,7 @@
             <div v-else-if="variantBarcodeRows.length === 0" class="empty-state">点击右上角“添加属性”，选择规格并录入条码</div>
             <div v-else class="table-scroll" role="region" aria-label="属性条码表，可横向滚动" tabindex="0">
               <table class="data-table variant-data-table">
-                <thead><tr><th style="width: 220px;">规格组合</th><th>条码</th><th class="operation-column">操作</th></tr></thead>
+                <thead><tr><th style="width: 220px;">属性/规格组合</th><th>条码</th><th class="operation-column">操作</th></tr></thead>
                 <tbody>
                   <tr v-for="(row, rowIndex) in variantBarcodeRows" :key="`barcode-row-${rowIndex}-${row.comboId || 'empty'}`" :data-variant-row-index="rowIndex">
                     <td><select class="form-select variant-attribute-select" :value="row.comboId || ''" :aria-label="`第${rowIndex + 1}行条码属性`" @change="selectVariantBarcode(rowIndex, $event.target.value)">
@@ -618,7 +618,7 @@ const variantUnitConversionEnabled = ref(false)
 const variantBarcodeEnabled = ref(false)
 const variantUnitConversionCombinationIds = ref([])
 const variantBarcodeCombinationIds = ref([])
-const sections = ['基本信息', '属性与规格', '价格设置', '单位换算', '条码设置']
+const sections = ['基本信息', '属性/规格', '价格设置', '单位换算', '条码设置']
 const sectionIcons = [FileText, Layers, Tag, Scale, Barcode]
 let navigationTarget = null
 let navigationTimer = null

@@ -71,7 +71,7 @@ try {
   open(1)
   await waitFor(() => cells().length === 2 && cells()[0][3] === '草莓味', 'Opening details must fetch attribute snapshots')
   const headings = [...document.querySelectorAll('.return-items-table th')].map(cell => cell.textContent)
-  assert(headings[2] === '规格型号' && headings[3] === '属性', 'Attribute must appear directly after specifications')
+  assert(headings[2] === '型号编码' && headings[3] === '属性/规格', 'Attribute/specification must appear directly after model code')
   assert(cells()[0][2] === '100支/箱' && cells()[1][3] === '无', 'Keep specifications separate and show no attribute explicitly')
   result.checks.push('detail fetch, separate specification and attribute columns, no attribute display')
   close()

@@ -863,6 +863,8 @@ const clonePreviewDesign = (
           '序号': 'index',
           '商品名称': 'goodsName',
           '商品信息': 'goodsName',
+          '型号编码': 'spec',
+          '属性/规格': 'variantName',
           '规格型号': 'spec',
           '属性': 'variantName',
           '单位': 'unit',

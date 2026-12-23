@@ -9,8 +9,8 @@ const warehouse = [['warehouseId', '仓库ID', 'warehouse-001'], ['warehouseName
 const personnel = [['creator', '制单人', '示例制单人']]
 const product = [
   ['index', '序号', 1], ['productId', '商品ID', 'product-001'],
-  ['goodsName', '商品信息', '示例商品'], ['spec', '规格型号', '标准规格'],
-  ['variantId', '属性ID', 'variant-001'], ['variantName', '属性', '草莓味'], ['attribute', '属性（兼容别名）', '草莓味'],
+  ['goodsName', '商品信息', '示例商品'], ['spec', '型号编码', '标准规格'],
+  ['variantId', '属性/规格ID', 'variant-001'], ['variantName', '属性/规格', '草莓味'], ['attribute', '属性/规格（兼容别名）', '草莓味'],
   ['unit', '单位', '公斤'], ...warehouse, ['quantity', '数量', 100]
 ]
 const pricedProduct = [
@@ -38,8 +38,8 @@ const profiles = {
       ['salesPerson', '业务员'], ['creator', '制单人'], ['orderRemark', '订单备注']
     ])),
     group('items', '商品明细（用于表格数据变量）', [
-      ['index', '序号'], ['productId', '商品ID'], ['goodsName', '商品信息'], ['spec', '规格型号'],
-      ['variantId', '属性ID'], ['variantName', '属性'], ['attribute', '属性（兼容别名）'],
+      ['index', '序号'], ['productId', '商品ID'], ['goodsName', '商品信息'], ['spec', '型号编码'],
+      ['variantId', '属性/规格ID'], ['variantName', '属性/规格'], ['attribute', '属性/规格（兼容别名）'],
       ['unit', '单位（公斤/吨/件等）'], ['warehouseId', '仓库ID'], ['warehouseName', '所属仓库'],
       ['currentStock', '当前库存'], ['baseUnitId', '基础单位ID'], ['conversionRate', '单位换算比例'],
       ['unitConversions', '单位换算'], ['packages', '件数/包装数'], ['quantity', '数量（可表示公斤数）'],
@@ -70,7 +70,7 @@ const profiles = {
     ]),
     group('items', '采购明细（用于表格数据变量）', [
       ...pricedProduct, ['name', '商品名称（兼容别名）', '示例商品'], ['productCode', '商品编号', 'SP001'],
-      ['specification', '规格型号（原字段）', '标准规格'], ...supplier,
+      ['specification', '型号编码（原字段）', '标准规格'], ...supplier,
       ['unitPrice', '单价（兼容别名）', 12.5], ['expectedQty', '应收数量', 100],
       ['receivedQty', '入库数量', 100], ['actualQuantity', '实际数量', 100],
       ['taxAmount', '税额', 162.5], ['taxIncludedAmount', '含税金额', 1412.5],
@@ -96,7 +96,7 @@ const profiles = {
       ['remark', '退货备注', '退货退款示例']
     ]),
     group('items', '退货明细（用于表格数据变量）', [
-      ...pricedProduct, ['productCode', '商品编号', 'SP001'], ['specification', '规格型号（原字段）', '标准规格'],
+      ...pricedProduct, ['productCode', '商品编号', 'SP001'], ['specification', '型号编码（原字段）', '标准规格'],
       ['packages', '退货件数', 2], ['currentStock', '当前库存', 1000], ['conversionRate', '单位换算比例', 50],
       ['unitConversions', '单位换算', [{ unit: '袋', value: 50 }]],
       ['taxAmount', '税额', 162.5], ['taxIncludedAmount', '含税金额', 1412.5]

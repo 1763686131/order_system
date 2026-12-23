@@ -27,7 +27,7 @@
               </div>
               <div class="summary-grid">
                 <div>
-                  <span>规格</span>
+                  <span>型号编码</span>
                   <strong>{{ currentProduct?.specification || '-' }}</strong>
                 </div>
                 <div>
@@ -35,14 +35,14 @@
                   <strong>{{ currentProduct?.unit || '-' }}</strong>
                 </div>
                 <div>
-                  <span>属性</span>
+                  <span>属性/规格</span>
                   <select
                     v-if="rawVariants.length"
                     v-model="variantId"
-                    aria-label="原材料属性"
+                    aria-label="原材料属性/规格"
                     :required="variantRequired"
                   >
-                    <option value="">{{ variantRequired ? '请选择属性' : '无' }}</option>
+                    <option value="">{{ variantRequired ? '请选择属性/规格' : '无' }}</option>
                     <option v-for="variant in rawVariants" :key="variant.id" :value="String(variant.id)">
                       {{ variant.name }}
                     </option>
@@ -327,7 +327,7 @@ const handleSubmit = async () => {
     successMessage.value = [
       documentNo ? `单号：${documentNo}` : '',
       `原材料：${currentProduct.value?.name || '-'}`,
-      `属性：${selectedVariant.value?.name || '无'}`,
+      `属性/规格：${selectedVariant.value?.name || '无'}`,
       `出库数量：${formatNumber(used)} ${currentProduct.value?.unit || ''}`,
       producedValue.value === '' ? '成品数量：待后台审核补充' : `成品数量：${formatNumber(produced)} kg`,
       '当前状态：待审核（尚未扣减库存）'
