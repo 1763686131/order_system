@@ -208,7 +208,8 @@
                     :ref="element => setProductInputRef(index, element)"
                     type="text" autocomplete="off" aria-label="商品"
                     :placeholder="purchaseProductPlaceholder(item)"
-                    @focus="activatePurchaseCell(item, 'product'); ui.showProductDropdown(index)"
+                    @pointerdown="history.close()"
+                    @focus="activatePurchaseCell(item, 'product'); history.close(); ui.showProductDropdown(index)"
                     @blur="activePurchaseCell = ''; ui.hideProductDropdown(index)"
                     @input="handlePurchaseProductInput(index, $event)"
                     @keydown.escape.prevent="ui.closeProductDropdown()"
@@ -220,7 +221,7 @@
                     <option v-for="product in ui.productsForItem(item)" :key="product.id" :value="String(product.id)">{{ product.code ? `${product.code} · ` : '' }}{{ product.name }}</option>
                     <option class="create-select-option" :value="CREATE_PRODUCT_OPTION">+新增商品</option>
                   </select>
-                  <input v-else v-model="item.goodsName" :ref="element => setProductInputRef(index, element)" type="text" aria-label="商品" autocomplete="off" @focus="openProductDropdown(index)" @blur="ui.hideProductDropdown(index)" @input="ui.onProductInput(index)" />
+                  <input v-else v-model="item.goodsName" :ref="element => setProductInputRef(index, element)" type="text" aria-label="商品" autocomplete="off" @pointerdown="history.close()" @focus="openProductDropdown(index)" @blur="ui.hideProductDropdown(index)" @input="ui.onProductInput(index)" />
                 </td>
                 <td v-if="isPurchaseApplication" class="purchase-stock-cell">{{ applicationStockLabel(item) }}</td>
                 <td v-if="isPurchaseOrder" class="muted" :title="item.productCode">{{ item.productCode }}</td>
@@ -453,10 +454,49 @@
         </div>
       </div>
       <div v-if="(isSalesDocument || isPurchaseOrder) && ui.activeProductRow && !ui.readOnly" :ref="ui.setProductDropdownRef" class="document-dropdown product-dropdown" :style="ui.productDropdownStyle" @pointerdown.stop @mousedown.prevent>
-        <div class="product-option dropdown-heading"><span>编号</span><span>名称</span><span>型号编码</span><span>属性/规格</span><span>单位</span><span>{{ isSale ? '可用' : '库存' }}</span><span>备注</span></div>
         <div class="product-dropdown-results">
-          <button v-for="product in productDropdownOptions" :key="`${product.productType || ''}:${product.id}`" type="button" class="product-option" @click="selectProductWithAttributes(ui.focusedRow, product)"><span>{{ product.code || '-' }}</span><span>{{ product.name }}</span><span>{{ product.specification || '-' }}</span><span :title="productAttributesLabel(product)">{{ productAttributesLabel(product) }}</span><span>{{ ui.getUnitName(product.unitId) || product.unit || '-' }}</span><span>{{ money(ui.getProductStock(product, ui.activeProductRow)) }}</span><span :title="product.notes || product.remark">{{ product.notes || product.remark || '-' }}</span></button>
-          <div v-if="!productDropdownOptions.length" class="dropdown-empty">暂无匹配商品</div>
+          <table v-if="productDropdownOptions.length" ref="productPickerTable" v-table-layout="isSale ? productPickerLayoutOptions : false" class="product-picker-table" aria-label="商品选择列表">
+            <colgroup>
+              <col data-column-key="code" data-min-width="58" style="width: 72px" />
+              <col data-column-key="name" data-min-width="80" style="width: 132px" />
+              <col data-column-key="specification" data-min-width="72" style="width: 108px" />
+              <col data-column-key="attributes" data-min-width="80" style="width: 128px" />
+              <col data-column-key="unit" data-min-width="48" style="width: 58px" />
+              <col data-column-key="stock" data-min-width="64" style="width: 76px" />
+              <col data-column-key="remark" data-min-width="68" style="width: 116px" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th scope="col" data-column-key="code">编号</th>
+                <th scope="col" data-column-key="name">名称</th>
+                <th scope="col" data-column-key="specification">型号编码</th>
+                <th scope="col" data-column-key="attributes">属性/规格</th>
+                <th scope="col" data-column-key="unit">单位</th>
+                <th scope="col" data-column-key="stock">{{ isSale ? '可用' : '库存' }}</th>
+                <th scope="col" data-column-key="remark">备注</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="product in productDropdownOptions"
+                :key="`${product.productType || ''}:${product.id}`"
+                tabindex="0"
+                role="button"
+                @click="selectProductWithAttributes(ui.focusedRow, product)"
+                @keydown.enter.prevent="selectProductWithAttributes(ui.focusedRow, product)"
+                @keydown.space.prevent="selectProductWithAttributes(ui.focusedRow, product)"
+              >
+                <td>{{ product.code || '-' }}</td>
+                <td>{{ product.name }}</td>
+                <td>{{ product.specification || '-' }}</td>
+                <td :title="productAttributesLabel(product)">{{ productAttributesLabel(product) }}</td>
+                <td>{{ ui.getUnitName(product.unitId) || product.unit || '-' }}</td>
+                <td>{{ money(ui.getProductStock(product, ui.activeProductRow)) }}</td>
+                <td :title="product.notes || product.remark">{{ product.notes || product.remark || '-' }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-else class="dropdown-empty">暂无匹配商品</div>
         </div>
         <button type="button" class="dropdown-create-option" @click="openProductManagement(ui.activeProductRow)">+新增商品</button>
       </div>
@@ -513,6 +553,7 @@ import { useBusinessDocument } from '@/composables/documents/useBusinessDocument
 import { useSalesOrderHistory } from '@/composables/documents/useSalesOrderHistory'
 import { recordPartySelection } from '@/utils/documentPartyUsage'
 import { productVariants, productVariantRequired, productAttributesLabel } from '@/utils/productAttributes'
+import { closeTableColumnSettings } from '@/directives/tableLayout'
 
 const props = defineProps({
   documentType: { type: String, required: true, validator: value => Boolean(DOCUMENT_TYPES[value]) },
@@ -558,6 +599,15 @@ const tableResizeOptions = computed(() => ({
     showTaxColumns.value, isWarehouseInboundAudit.value, ui.auditMode, ui.invoiceAmountsRequired,
     ui.form.settlementType, ...ui.form.items.map(item => item.key)
   ]) : undefined
+}))
+const productPickerTable = ref(null)
+const productPickerLayoutOptions = computed(() => ({
+  storageKey: 'business-document-sales-product-picker-v1',
+  minWidth: 48,
+  resizeMode: 'fit',
+  focusOnOpen: false,
+  doubleClickOnly: true,
+  structureKey: JSON.stringify(productDropdownOptions.value.map(product => `${product.productType || ''}:${product.id}`))
 }))
 const hasPurchaseOrderItems = computed(() => isPurchaseOrder.value && ui.form.items.some(item => item.productId))
 const applicationStockLabel = item => {
@@ -626,6 +676,7 @@ const selectItemVariant = (item, index, event) => {
   ui.onVariantChange?.(item)
 }
 const openProductDropdown = index => {
+  history.close()
   ui.showProductDropdown(index)
   if (isSale.value && ui.activeProductRow) void history.load()
 }
@@ -806,6 +857,9 @@ const submitDocument = (event, status) => {
 watch(() => ui.loading, loading => {
   if (!loading && props.printOnOpen && !ui.loadFailed) ui.openPrint?.()
 })
+watch(() => Boolean(ui.activeProductRow), isOpen => {
+  if (!isOpen) closeTableColumnSettings(productPickerTable.value)
+})
 const setFieldRef = (key, element) => ui.setValidationFieldRef?.(key, element)
 const dismissHint = key => ui.dismissValidationHint?.(key)
 const setCustomerInputRef = element => {
@@ -965,10 +1019,14 @@ fieldset:disabled .save-button, fieldset:disabled .btn-icon, fieldset:disabled .
 .history-tag { color: #5c6975; font-size: 11px; }
 .product-dropdown { display: flex; flex-direction: column; overflow: hidden; }
 .product-dropdown-results { min-height: 0; overflow-y: auto; }
-.product-dropdown > .dropdown-heading, .product-dropdown > .dropdown-create-option { flex: none; }
-.product-option { display: grid; grid-template-columns: 65px 1.5fr 1fr 1.2fr 45px 55px 1fr; align-items: center; width: 100%; min-height: 38px; padding: 7px 10px; border: 0; border-bottom: 1px solid #eef1f3; background: #fff; text-align: left; gap: 8px; cursor: pointer; font: inherit; }
-.product-option > span, .customer-option > span, .customer-option > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.product-option:hover, .customer-option:hover { background: #eaf7f2; }
+.product-picker-table { width: 100%; min-width: 690px; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+.product-picker-table th, .product-picker-table td { height: 38px; padding: 7px 9px; overflow: hidden; border-bottom: 1px solid #eef1f3; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.product-picker-table th { color: #6c7a85; background: #eaf6f2; font-size: 12px; font-weight: 600; }
+.product-picker-table tbody tr { cursor: pointer; outline: none; }
+.product-picker-table tbody tr:hover, .product-picker-table tbody tr:focus-visible { background: #eaf7f2; }
+.product-picker-table .product-picker-empty-row td { height: 58px; color: #7b8892; text-align: center; cursor: default; }
+.customer-option > span, .customer-option > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.customer-option:hover { background: #eaf7f2; }
 .dropdown-heading { background: #f6f9fa; color: #6c7a85; font-weight: 600; cursor: default; }
 .customer-option { display: grid; grid-template-columns: 1.2fr 1fr 1fr; width: 100%; min-height: 38px; padding: 8px 10px; gap: 8px; border: 0; border-bottom: 1px solid #eef1f3; background: #fff; text-align: left; cursor: pointer; font: inherit; }
 .create-select-option, .dropdown-create-option { color: #08755e; }
@@ -1112,7 +1170,5 @@ fieldset:disabled .save-button, fieldset:disabled .btn-icon, fieldset:disabled .
   .toolbar-actions { width: 100%; justify-content: flex-end; }
   .finance-row > span { flex-basis: 100%; }
   .save-button { width: 100%; }
-  .product-option { grid-template-columns: 45px 1.5fr 1fr 1fr 35px 40px; gap: 5px; padding: 6px; }
-  .product-option > span:last-child { display: none; }
 }
 </style>

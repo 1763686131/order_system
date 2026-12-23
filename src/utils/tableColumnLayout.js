@@ -202,6 +202,7 @@ export function createTableColumnLayout(table, { openDialog, onChange } = {}) {
       const pending = pendingClick
       cancelClick()
       if (!pending || !enabled || key !== storageKey || !header.contains(target) || !table.isConnected) return
+      if (value?.doubleClickOnly) return
       replayingClick = true
       try {
         target.dispatchEvent(new window.MouseEvent('click', {

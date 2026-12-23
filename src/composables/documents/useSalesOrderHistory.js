@@ -22,6 +22,7 @@ export function useSalesOrderHistory(ui, enabled) {
   const listId = useId()
   let anchor = null
   let pendingRequest = null
+  let selectOnClick = false
 
   const hasCustomer = computed(() => Boolean(ui.form.storeId && ui.form.customerId))
   const productUsage = computed(() => data.value?.productUsage)
@@ -93,6 +94,7 @@ export function useSalesOrderHistory(ui, enabled) {
     query.value = ''
     activeIndex.value = -1
     anchor = null
+    selectOnClick = false
   }
 
   const reset = () => {
@@ -194,7 +196,6 @@ export function useSalesOrderHistory(ui, enabled) {
 
   const setPanel = element => { panel.value = element }
   const optionId = index => `${listId}-${index}`
-  let selectOnClick = false
   const inputBindings = key => {
     const available = enabled.value && (key !== 'contactPerson' || hasCustomer.value)
     if (!available) return {}
@@ -247,6 +248,6 @@ export function useSalesOrderHistory(ui, enabled) {
 
   return {
     field, isContact, title, listId, addPackagingOption, valueOptions, emptyLabel, loading, error,
-    position, activeIndex, setPanel, optionId, inputBindings, pick, productUsage, variantUsage, load
+    position, activeIndex, setPanel, optionId, inputBindings, pick, close, productUsage, variantUsage, load
   }
 }

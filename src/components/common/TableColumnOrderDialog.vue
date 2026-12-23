@@ -115,6 +115,8 @@ const props = defineProps({
   columns: { type: Array, required: true },
   defaultColumns: { type: Array, required: true },
   hiddenKeys: { type: Array, default: () => [] },
+  focusOnOpen: { type: Boolean, default: true },
+  restoreFocusOnClose: { type: Boolean, default: true },
   title: { type: String, default: '调整表格列' }
 })
 const emit = defineEmits(['update:visible', 'apply'])
@@ -252,9 +254,9 @@ watch(() => props.visible, async visible => {
     previousFocus = document.activeElement
     loadDraft()
     await nextTick()
-    if (props.visible) dialog.value?.focus()
-  } else if (previousFocus?.isConnected) {
-    previousFocus.focus()
+    if (props.visible && props.focusOnOpen) dialog.value?.focus()
+  } else {
+    if (props.restoreFocusOnClose && previousFocus?.isConnected) previousFocus.focus()
     previousFocus = null
   }
 }, { immediate: true })

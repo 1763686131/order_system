@@ -14,12 +14,14 @@ function canReuseLayout({ value, oldValue }) {
 }
 
 export const openTableColumnSettings = table => instances.get(table)?.open()
+export const closeTableColumnSettings = table => instances.get(table)?.close()
 
 function createTableLayout(table, binding) {
   let value = binding.value
   let host = null
   let dialog = null
   let dialogVisible = false
+  let restoreDialogFocus = true
   const appContext = binding.instance?.$?.appContext
   const resize = createResizableColumns(table, false)
 
@@ -29,13 +31,17 @@ function createTableLayout(table, binding) {
       columns: dialog.columns,
       defaultColumns: dialog.defaultColumns,
       hiddenKeys: dialog.hiddenKeys,
+      focusOnOpen: value?.focusOnOpen !== false,
+      restoreFocusOnClose: restoreDialogFocus,
       'onUpdate:visible': visible => {
         dialogVisible = visible
+        restoreDialogFocus = true
         renderDialog()
       },
       onApply: (keys, hiddenKeys) => {
         dialog.apply(keys, hiddenKeys)
         dialogVisible = false
+        restoreDialogFocus = true
         renderDialog()
       }
     })
@@ -58,6 +64,7 @@ function createTableLayout(table, binding) {
     openDialog: next => {
       dialog = next
       dialogVisible = true
+      restoreDialogFocus = true
       if (!host) {
         host = table.ownerDocument.createElement('div')
         host.className = 'table-layout-dialog-host'
@@ -75,12 +82,15 @@ function createTableLayout(table, binding) {
   sync(value)
   return {
     open: order.open,
+    close() {
+      if (!dialogVisible) return
+      dialogVisible = false
+      restoreDialogFocus = false
+      renderDialog()
+    },
     prepareUpdate,
     sync(nextValue) {
-      if (dialogVisible) {
-        dialogVisible = false
-        renderDialog()
-      }
+      this.close()
       sync(nextValue)
     },
     destroy() {
