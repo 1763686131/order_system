@@ -1307,16 +1307,19 @@ def update_order_status_only(order_id, req_data):
                 order_id,
             ),
         )
-        if transition and ns == 'shipped':
+        if transition and ns == 'completed':
             document_no = changed_order.get('order_number') or str(order_id)
+            if previous == 'shipped':
+                complete_audit_notifications(conn, "sales_order", order_id)
             create_audit_notifications(
                 conn,
                 "sales_order",
                 order_id,
                 document_no,
-                f"销售订单 {document_no} 已发货，请及时审核。",
+                f"销售订单 {document_no} 已完成，请及时审核。",
+                event_version=f"completed:{datetime.now().isoformat(timespec='microseconds')}",
             )
-        elif transition and previous == 'shipped':
+        elif transition and previous == 'completed' and ns == 'pending':
             complete_audit_notifications(conn, "sales_order", order_id)
         state = stock_state(conn, order_id)
         changed_order.update(stock_state=_stock_status(changed_order, state), stock_revision=stock_revision(state))

@@ -507,7 +507,7 @@ PERMISSION_MODULES = [
             {
                 "code": ADMIN_SALES_ORDER_PERMISSIONS["audit"],
                 "name": "审核订单",
-                "description": "审核已发货销售订单并更新客户账户",
+                "description": "审核已发货或已完成销售订单并更新客户账户",
             },
             {
                 "code": ADMIN_SALES_ORDER_PERMISSIONS["reverse_audit"],
