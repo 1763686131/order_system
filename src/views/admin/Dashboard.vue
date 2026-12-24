@@ -42,6 +42,10 @@
       <span>{{ inventoryError }}</span>
       <button type="button" :disabled="loading" @click="loadDashboard">重试</button>
     </div>
+    <div v-if="purchaseTodoError" class="load-error" role="alert">
+      <span>{{ purchaseTodoError }}</span>
+      <button type="button" :disabled="loading" @click="loadDashboard">重试</button>
+    </div>
 
     <section class="dashboard-columns">
       <section class="dashboard-panel trend-panel">
@@ -268,10 +272,12 @@ const userStore = useUserStore()
 const orders = ref(null)
 const employees = ref(null)
 const inventorySummary = ref(null)
+const purchaseTodos = ref(null)
 const loading = ref(false)
 const orderError = ref('')
 const employeeError = ref('')
 const inventoryError = ref('')
+const purchaseTodoError = ref('')
 const refreshedAt = ref(null)
 const now = ref(new Date())
 let loadVersion = 0
@@ -290,6 +296,8 @@ const canReadInventory = computed(() => (
   || userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.MATERIALS)
 ))
 const canReadFinishedProducts = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.PRODUCTS))
+const canReadPurchaseOrders = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.PURCHASE.ORDERS))
+const canReadPurchaseInbound = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.PURCHASE.INBOUND))
 const todayLabel = computed(() => new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric',
   month: 'long',
@@ -423,6 +431,26 @@ const todoItems = computed(() => [
         path: '/admin/inventory?stockStatus=alert'
       }]
     : []
+).concat(
+  purchaseTodos.value && canReadPurchaseOrders.value && canReadPurchaseInbound.value
+    && Number.isInteger(purchaseTodos.value.overdueReceipts)
+    ? [{
+        label: '采购超期未收齐',
+        count: purchaseTodos.value.overdueReceipts,
+        icon: Truck,
+        tone: 'coral',
+        path: '/admin/purchase/inbound?status=outstanding&todo=overdue'
+      }]
+    : [],
+  purchaseTodos.value && canReadPurchaseInbound.value && Number.isInteger(purchaseTodos.value.pendingSupplier)
+    ? [{
+        label: '已入库待补供应商',
+        count: purchaseTodos.value.pendingSupplier,
+        icon: ShoppingCart,
+        tone: 'amber',
+        path: '/admin/purchase/inbound?status=received_pending_review&todo=pending-supplier'
+      }]
+    : []
 ))
 
 const activeEmployeeCount = computed(() => employees.value?.filter(employee => (
@@ -479,6 +507,7 @@ const loadDashboard = async () => {
   orderError.value = ''
   employeeError.value = ''
   inventoryError.value = ''
+  purchaseTodoError.value = ''
   const tasks = []
   if (canReadOrders.value) {
     tasks.push(request.get('/orders').then(data => {
@@ -530,9 +559,28 @@ const loadDashboard = async () => {
     inventorySummary.value = null
   }
 
+  if (canReadPurchaseInbound.value) {
+    tasks.push(request.get('/admin/dashboard/purchase-todos').then(data => {
+      if (!current()) return
+      if (!data?.success
+        || (data.overdueReceipts !== null && !Number.isInteger(data.overdueReceipts))
+        || (data.pendingSupplier !== null && !Number.isInteger(data.pendingSupplier))) {
+        throw new Error('采购待办数据格式无效')
+      }
+      purchaseTodos.value = data
+      purchaseTodoError.value = ''
+    }).catch(error => {
+      if (!current()) return
+      purchaseTodos.value = null
+      purchaseTodoError.value = error?.response?.data?.message || error.message || '采购待办加载失败，请重试。'
+    }))
+  } else {
+    purchaseTodos.value = null
+  }
+
   try {
     await Promise.all(tasks)
-    if (current() && tasks.length && !orderError.value && !employeeError.value && !inventoryError.value) {
+    if (current() && tasks.length && !orderError.value && !employeeError.value && !inventoryError.value && !purchaseTodoError.value) {
       refreshedAt.value = new Date()
     }
   } finally {
@@ -549,6 +597,7 @@ watch(() => [userStore.id, userStore.isSuperAdmin, userStore.permissions, userSt
   orders.value = null
   employees.value = null
   inventorySummary.value = null
+  purchaseTodos.value = null
   refreshedAt.value = null
   void loadDashboard()
 }, { deep: true })

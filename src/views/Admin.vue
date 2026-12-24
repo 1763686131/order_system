@@ -869,6 +869,16 @@ const allMenuItems = [
         permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.MATERIAL_OUTBOUNDS
       },
       {
+        label: '库存盘点',
+        path: '/admin/inventory/stocktakes',
+        permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.STOCKTAKES
+      },
+      {
+        label: '仓库调拨',
+        path: '/admin/inventory/transfers',
+        permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.TRANSFERS
+      },
+      {
         label: '入库记录',
         path: '/admin/stock/in',
         permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.STOCK_IN
@@ -932,6 +942,11 @@ const allMenuItems = [
       {
         label: '应收欠款',
         path: '/admin/finance/receivables',
+        permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.FINANCE.RECEIVABLES
+      },
+      {
+        label: '客户应收快照',
+        path: '/admin/finance/receivables/snapshot',
         permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.FINANCE.RECEIVABLES
       },
       {

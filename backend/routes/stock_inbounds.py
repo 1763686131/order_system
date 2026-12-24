@@ -1848,23 +1848,34 @@ def list_stock_movements():
         # Orders default to UTC CURRENT_TIMESTAMP; other documents store local
         # creation times, so normalize orders before comparing same-day sources.
         merged = attribute_stock_merged(conn)
-        sql = '''
+        transfer_table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'warehouse_transfers'"
+        ).fetchone() is not None
+        transfer_document_date = "NULLIF(warehouse_transfer.document_date, '')" if transfer_table_exists else "NULL"
+        transfer_created_at = "NULLIF(warehouse_transfer.created_at, '')" if transfer_table_exists else "NULL"
+        transfer_remark = "warehouse_transfer.remark" if transfer_table_exists else "NULL"
+        transfer_join = """LEFT JOIN warehouse_transfers AS warehouse_transfer
+                  ON movement.source_type = 'warehouse_transfer'
+                 AND warehouse_transfer.id = movement.source_document_id
+                 AND warehouse_transfer.document_no = movement.source_document_no""" if transfer_table_exists else ""
+        sql = f'''
             WITH movement_history AS (
                 SELECT movement.*,
-                       COALESCE(NULLIF(inbound.document_date, ''), NULLIF(outbound.document_date, ''),
+                       COALESCE({transfer_document_date}, NULLIF(inbound.document_date, ''), NULLIF(outbound.document_date, ''),
                                 NULLIF(sales_order.date, ''), NULLIF(sales_return.return_date, ''),
                                 NULLIF(purchase_return.business_date, ''),
+                                {transfer_created_at},
                                 NULLIF(inbound.created_at, ''), NULLIF(outbound.created_at, ''),
                                 datetime(NULLIF(sales_order.created_at, ''), 'localtime'),
                                 NULLIF(sales_return.created_at, ''),
                                 NULLIF(purchase_return.created_at, ''), movement.created_at) AS document_date,
-                       COALESCE(NULLIF(inbound.created_at, ''), NULLIF(outbound.created_at, ''),
+                       COALESCE({transfer_created_at}, NULLIF(inbound.created_at, ''), NULLIF(outbound.created_at, ''),
                                 datetime(NULLIF(sales_order.created_at, ''), 'localtime'),
                                 NULLIF(sales_return.created_at, ''),
                                 NULLIF(purchase_return.created_at, ''), movement.created_at) AS document_created_at,
                        store.name AS store_name,
                        warehouse.name AS warehouse_name,
-                       COALESCE(outbound.remark, inbound.remark, sales_order.remark,
+                       COALESCE({transfer_remark}, outbound.remark, inbound.remark, sales_order.remark,
                                 sales_return.remark, purchase_return.remark, '') AS remark,
                        outbound.produced_quantity
                 FROM stock_movements AS movement
@@ -1896,6 +1907,7 @@ def list_stock_movements():
                           AND movement.receipt_type IN ('purchase-return', 'purchase-return-reversal')))
                  AND purchase_return.id = movement.source_document_id
                  AND purchase_return.document_no = movement.source_document_no
+                {transfer_join}
                 WHERE movement.product_type = ?
                   AND movement.product_id = ?
                   AND movement.movement_type IN ('in', 'out')
@@ -2002,6 +2014,7 @@ def list_stock_movements():
                 CASE movement_type WHEN 'in' THEN '入库' ELSE '出库' END || ' ' ||
                 CASE source_type WHEN 'sales_shipment' THEN '销售发货'
                     WHEN 'sales_shipment_reversal' THEN '撤销发货'
+                    WHEN 'warehouse_transfer' THEN '仓库调拨'
                     WHEN 'sales_return' THEN '销售退货' ELSE '' END
             ), ?) > 0'''
             params.append(keyword)

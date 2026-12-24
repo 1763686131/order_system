@@ -93,6 +93,8 @@ ADMIN_ROUTE_BRANCH_PERMISSIONS = {
         "stock_in": "admin.route.inventory.stock_in",
         "stock_out": "admin.route.inventory.stock_out",
         "warehouse": "admin.route.inventory.warehouse",
+        "stocktakes": "admin.route.inventory.stocktakes",
+        "transfers": "admin.route.inventory.transfers",
     },
     "finance": {
         "receivables": "admin.route.finance.receivables",
@@ -305,6 +307,16 @@ PERMISSION_MODULES = [
                 "code": ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["warehouse"],
                 "name": "访问仓库管理",
                 "description": "显示并访问仓库管理",
+            },
+            {
+                "code": ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stocktakes"],
+                "name": "库存盘点",
+                "description": "创建、录入和查看库存盘点单",
+            },
+            {
+                "code": ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["transfers"],
+                "name": "仓库调拨",
+                "description": "在同一门店内将库存从一个仓库调拨到另一个仓库",
             },
             {
                 "code": ADMIN_ROUTE_BRANCH_PERMISSIONS["finance"]["receivables"],

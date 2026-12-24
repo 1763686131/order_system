@@ -1281,6 +1281,13 @@ const listLoadError = ref('')
 const applicationRecords = ref([])
 const emptyFilters = () => ({ storeId: '', keyword: '', status: 'all', dateField: '', startDate: '', endDate: '', invoiceStatus: '', paymentStatus: '', supplierId: '' })
 const filters = ref(emptyFilters())
+const todoFilter = ref('')
+watch(() => route.query.todo, value => {
+  const next = ['overdue', 'pending-supplier'].includes(String(value || '')) ? String(value) : ''
+  todoFilter.value = next
+  if (next === 'overdue') filters.value.status = 'outstanding'
+  if (next === 'pending-supplier') filters.value.status = 'received_pending_review'
+}, { immediate: true })
 const stores = ref([])
 const returnOptions = ref({ stores: [], suppliers: [] })
 const returnRecords = ref([])
@@ -1493,6 +1500,8 @@ const matchingRecords = computed(() => {
   const query = keyword.toLowerCase()
   return sourceRecords.value.filter((record, index) => {
     if (!matchesStore(record)
+      || (todoFilter.value === 'overdue' && !overdue(record))
+      || (todoFilter.value === 'pending-supplier' && record.status !== 'received_pending_review')
       || (supplierId && String(record.supplierId) !== supplierId)
       || (invoiceStatus && record.invoiceStatus !== invoiceStatus)
       || (paymentStatus && record.purchasePaymentStatus !== paymentStatus)) return false
@@ -1927,6 +1936,11 @@ function viewBatch(batch) {
 
 function resetFilters() {
   filters.value = emptyFilters()
+  todoFilter.value = ''
+  const query = { ...route.query }
+  delete query.todo
+  delete query.status
+  router.replace({ query })
 }
 
 function setStoreFilter(storeId) {
@@ -1943,6 +1957,12 @@ function validateStoreFilter() {
 function setStatusFilter(status) {
   filters.value.status = status
   currentPage.value = 1
+  if (todoFilter.value) {
+    todoFilter.value = ''
+    const query = { ...route.query }
+    delete query.todo
+    router.replace({ query })
+  }
 }
 
 function setInboundView(view) {

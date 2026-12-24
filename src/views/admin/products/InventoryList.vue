@@ -43,6 +43,12 @@
         </div>
 
         <div class="action-buttons">
+          <button v-if="!isRawMaterial && canOpenStocktakes" class="btn btn-workflow" type="button" @click="openInventoryWorkflow('/admin/inventory/stocktakes')">
+            <ClipboardCheck :size="15" aria-hidden="true" />库存盘点
+          </button>
+          <button v-if="!isRawMaterial && canOpenTransfers" class="btn btn-workflow" type="button" @click="openInventoryWorkflow('/admin/inventory/transfers')">
+            <ArrowLeftRight :size="15" aria-hidden="true" />仓库调拨
+          </button>
           <button class="btn btn-secondary icon-button" type="button" title="刷新列表" aria-label="刷新列表" :disabled="loading || deleting" @click="loadInventory">
             <RefreshCw :size="16" aria-hidden="true" />
           </button>
@@ -379,7 +385,7 @@
 
 <script setup>
 import { ref, computed, nextTick, watch, onBeforeUnmount } from 'vue'
-import { CircleAlert, CircleCheck, Coins, Columns3, Copy, Download, Layers, List, Package, PackageOpen, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, TriangleAlert, X } from '@lucide/vue'
+import { ArrowLeftRight, CircleAlert, CircleCheck, ClipboardCheck, Coins, Columns3, Copy, Download, Layers, List, Package, PackageOpen, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, TriangleAlert, X } from '@lucide/vue'
 import request from '@/api/request'
 import { getMeasurementUnits } from '@/utils/unitHelper'
 import { filterActiveStores } from '@/utils/storeHelper'
@@ -389,7 +395,7 @@ import ProductFormModal from '@/components/admin/ProductFormModal.vue'
 import InventoryMovementModal from '@/components/admin/InventoryMovementModal.vue'
 import { useTableHoverPreview } from '@/composables/useTableHoverPreview'
 import { useUserStore } from '@/stores/user'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
 import { openTableColumnSettings } from '@/directives/tableLayout'
 
@@ -407,11 +413,14 @@ const pageTitle = computed(() => isRawMaterial.value ? '原材料库存' : '成�
 const apiPrefix = computed(() => isRawMaterial.value ? '/raw-material-products' : '/products')
 const userStore = useUserStore()
 const route = useRoute()
+const router = useRouter()
 const canManageProducts = computed(() => userStore.hasPerm(
   isRawMaterial.value
     ? ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.MATERIALS
     : ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.PRODUCTS
 ))
+const canOpenStocktakes = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.STOCKTAKES))
+const canOpenTransfers = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.TRANSFERS))
 
 const createFilters = () => ({
   productName: '',
@@ -817,6 +826,14 @@ const handleSelectAll = selected => paginatedInventory.value.forEach(item => han
 const handleNew = () => {
   if (!canManageProducts.value || loading.value || deleting.value) return
   productFormModal.value?.open(selectedStoreId.value === null ? null : { storeIds: [selectedStoreId.value] })
+}
+const openInventoryWorkflow = path => {
+  const warehouse = filters.value.warehouseId === null ? null : findById(allWarehouses.value, filters.value.warehouseId)
+  const storeId = selectedStoreId.value ?? warehouse?.storeId
+  const query = {}
+  if (storeId !== null && storeId !== undefined) query.storeId = String(storeId)
+  if (filters.value.warehouseId !== null) query.warehouseId = String(filters.value.warehouseId)
+  void router.push({ path, query })
 }
 const getFormData = item => {
   // 使用原始档案并深拷贝，避免展示字段或取消编辑污染分类、仓库和配置。
@@ -1237,6 +1254,8 @@ button.stat-card:hover { border-color: var(--stat-border); background: var(--inv
 }
 .btn-primary { color: #fff; background: var(--inv-brand); border-color: var(--inv-brand); }
 .btn-primary:hover:not(:disabled) { background: #086248; }
+.btn-workflow { color: var(--inv-brand); background: var(--inv-brand-bg); border-color: var(--inv-brand-border); }
+.btn-workflow:hover:not(:disabled) { background: #dff2ea; border-color: #76c4a7; }
 .btn-danger { color: #a51d3e; background: #fff; border-color: #efbac9; }
 .btn-danger:hover:not(:disabled) { background: #fcecf1; }
 .icon-button { width: 32px; padding: 0; }

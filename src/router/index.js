@@ -161,6 +161,18 @@ const routes = [
         meta: { requiresAuth: true }
       },
       {
+        path: 'inventory/stocktakes',
+        name: 'admin-inventory-stocktakes',
+        component: () => import('@/views/admin/inventory/InventoryStocktakes.vue'),
+        meta: { requiresAuth: true }
+      },
+      {
+        path: 'inventory/transfers',
+        name: 'admin-inventory-transfers',
+        component: () => import('@/views/admin/inventory/WarehouseTransfers.vue'),
+        meta: { requiresAuth: true }
+      },
+      {
         path: 'stock/in',
         name: 'admin-stock-in',
         component: () => import('@/views/admin/products/StockRecordList.vue'),
@@ -229,6 +241,12 @@ const routes = [
         name: 'admin-finance-receivables',
         component: () => import('@/views/admin/finance/Receivables.vue'),
         props: { mode: 'receivable' },
+        meta: { requiresAuth: true }
+      },
+      {
+        path: 'finance/receivables/snapshot',
+        name: 'admin-finance-receivable-snapshot',
+        component: () => import('@/views/admin/finance/CustomerReceivableSnapshot.vue'),
         meta: { requiresAuth: true }
       },
       {

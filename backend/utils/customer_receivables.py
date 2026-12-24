@@ -403,6 +403,295 @@ def get_open_receivable_documents(conn, customer_id, *, active_only=False):
     return result
 
 
+def get_open_receivable_documents_as_of(conn, customer_id, as_of, *, active_only=False):
+    """Replay positive open receivables through a business-date cutoff.
+
+    The aging date is the source document's business date (order date, receipt
+    date, return date, or the customer's opening-debt date).  The current
+    customer balance is rolled back by later ledger changes so that the replay
+    still reconciles without mutating any account data.
+    """
+    customer = conn.execute(
+        """SELECT id, initial_receivable, initial_receivable_at, receivable, created_at
+           FROM customers WHERE id = ?""",
+        (customer_id,),
+    ).fetchone()
+    if not customer:
+        return None
+
+    cutoff = str(as_of or "")[:10]
+    opening_date = customer["initial_receivable_at"] or customer["created_at"] or ""
+    initial_amount = max(money(customer["initial_receivable"]), Decimal("0.00"))
+    events = []
+    if initial_amount > 0:
+        events.append({
+            "date": opening_date,
+            "businessDate": opening_date,
+            "sortId": 0,
+            "type": "initial",
+            "amount": initial_amount,
+            "documentDate": opening_date,
+            "netChange": initial_amount,
+        })
+
+    transactions = conn.execute(
+        """SELECT * FROM customer_account_transactions
+           WHERE customer_id = ? AND status = 'active'
+             AND transaction_type IN ('order_audit', 'customer_payment', 'customer_return')
+           ORDER BY created_at, id""",
+        (customer_id,),
+    ).fetchall()
+
+    for transaction in transactions:
+        event = {
+            "date": transaction["created_at"] or "",
+            "businessDate": transaction["created_at"] or "",
+            "sortId": int(transaction["id"]),
+            "transaction": transaction,
+        }
+        if transaction["transaction_type"] == "order_audit":
+            order = None
+            if transaction["order_id"]:
+                order = conn.execute(
+                    "SELECT id, order_number, date, audit_state FROM orders WHERE id = ?",
+                    (transaction["order_id"],),
+                ).fetchone()
+            if order and order["audit_state"] != 1:
+                continue
+            amount = max(
+                money(transaction["order_receivable"]),
+                money(transaction["receivable_change"])
+                + money(transaction["stored_balance_applied"]),
+                Decimal("0.00"),
+            )
+            if amount <= 0:
+                continue
+            document_date = (
+                (order["date"] if order else None)
+                or transaction["created_at"]
+                or ""
+            )
+            event.update({
+                "type": "order",
+                "sourceType": "order" if order else "legacy",
+                "sourceId": int(order["id"]) if order else int(transaction["id"]),
+                "documentNo": (
+                    (order["order_number"] if order else None)
+                    or transaction["order_number"]
+                    or f"TX{transaction['id']}"
+                ),
+                "documentDate": document_date,
+                "businessDate": document_date,
+                "amount": amount,
+                "netChange": max(amount - money(transaction["stored_balance_applied"]), Decimal("0.00")),
+                "storedBalanceApplied": max(
+                    money(transaction["stored_balance_applied"]), Decimal("0.00")
+                ),
+            })
+        elif transaction["transaction_type"] == "customer_payment":
+            payment = None
+            if transaction["payment_id"]:
+                payment = conn.execute(
+                    "SELECT id, status, allocation_mode, document_date FROM payment_receipts WHERE id = ?",
+                    (transaction["payment_id"],),
+                ).fetchone()
+            if payment and payment["status"] != "audited":
+                continue
+            document_date = (
+                (payment["document_date"] if payment else None)
+                or transaction["created_at"]
+                or ""
+            )
+            event.update({
+                "type": "payment",
+                "amount": max(-money(transaction["receivable_change"]), Decimal("0.00")),
+                "netChange": -max(-money(transaction["receivable_change"]), Decimal("0.00")),
+                "paymentId": payment["id"] if payment else transaction["payment_id"],
+                "manual": bool(payment and payment["allocation_mode"] == "manual"),
+                "documentDate": document_date,
+                "businessDate": document_date,
+            })
+        else:
+            returned = conn.execute(
+                """SELECT id, return_number, original_order_number, return_date,
+                          writeoff_amount, status
+                   FROM return_orders
+                   WHERE account_transaction_id = ? OR return_number = ?
+                   ORDER BY id DESC LIMIT 1""",
+                (transaction["id"], transaction["order_number"] or ""),
+            ).fetchone()
+            if returned and returned["status"] not in ("audited", "completed"):
+                continue
+            document_date = (
+                (returned["return_date"] if returned else None)
+                or transaction["created_at"]
+                or ""
+            )
+            amount = max(
+                money(returned["writeoff_amount"] if returned else -money(transaction["receivable_change"])),
+                Decimal("0.00"),
+            )
+            event.update({
+                "type": "return",
+                "amount": amount,
+                "originalOrderNo": returned["original_order_number"] if returned else "",
+                "documentDate": document_date,
+                "businessDate": document_date,
+                "netChange": -amount,
+            })
+        events.append(event)
+
+    hidden_ids = set()
+    if active_only and transactions:
+        hidden_ids = {
+            row["id"] for row in conn.execute(
+                f"SELECT id FROM ({HIDDEN_CUSTOMER_TRANSACTIONS_SQL}) WHERE customer_id = ?",
+                (customer_id,),
+            )
+        }
+        events = [
+            event for event in events
+            if not (
+                event.get("transaction")
+                and event["transaction"]["id"] in hidden_ids
+            )
+        ]
+
+    # Preserve the established fallback for older customers whose current
+    # balance has no matching document event; it remains an opening source.
+    event_change_total = sum(
+        (money(event.get("netChange")) for event in events), Decimal("0.00")
+    )
+    current_receivable = money(customer["receivable"])
+    if active_only and hidden_ids:
+        all_events = []
+        for transaction in transactions:
+            if transaction["id"] not in hidden_ids:
+                continue
+            change = money(transaction["receivable_change"])
+            if transaction["transaction_type"] == "customer_return":
+                returned = conn.execute(
+                    """SELECT writeoff_amount FROM return_orders
+                       WHERE account_transaction_id = ? OR return_number = ?
+                       ORDER BY id DESC LIMIT 1""",
+                    (transaction["id"], transaction["order_number"] or ""),
+                ).fetchone()
+                if returned:
+                    change = -money(returned["writeoff_amount"])
+            all_events.append(change)
+        current_receivable -= sum(all_events, Decimal("0.00"))
+
+    residual = current_receivable - event_change_total
+    if residual > 0:
+        events.append({
+            "date": opening_date,
+            "businessDate": opening_date,
+            "sortId": -1,
+            "type": "opening_residual",
+            "amount": residual,
+            "documentDate": opening_date,
+            "documentNo": "期初欠款" if initial_amount > 0 else "历史欠款调整",
+            "netChange": residual,
+        })
+
+    future_change = sum(
+        (
+            money(event.get("netChange"))
+            for event in events
+            if str(event.get("businessDate") or "")[:10] > cutoff
+        ),
+        Decimal("0.00"),
+    )
+    target = current_receivable - future_change
+    eligible = [
+        event for event in events
+        if str(event.get("businessDate") or "")[:10] <= cutoff
+    ]
+    eligible.sort(key=lambda item: (
+        _date_key(item.get("businessDate") or item.get("date")),
+        item["sortId"],
+    ))
+
+    documents = []
+    opening_sources = []
+    for event in eligible:
+        if event["type"] in ("initial", "opening_residual"):
+            opening_sources.append(_opening_source(
+                customer_id,
+                event["amount"],
+                event["documentDate"],
+                event.get("documentNo") or "期初欠款",
+            ))
+        elif event["type"] == "order":
+            key = source_key(event["sourceType"], event["sourceId"])
+            documents.append({
+                "key": key,
+                "sourceType": event["sourceType"],
+                "sourceId": event["sourceId"],
+                "documentNo": event["documentNo"],
+                "documentDate": event["documentDate"],
+                "amount": event["amount"],
+                "_outstanding": max(
+                    event["amount"] - event.get("storedBalanceApplied", Decimal("0.00")),
+                    Decimal("0.00"),
+                ),
+                "_sortId": event["sortId"],
+            })
+        elif event["type"] == "payment":
+            sources = documents + opening_sources
+            if event["manual"]:
+                for allocation in _receipt_allocations(conn, event["paymentId"]):
+                    _consume(
+                        sources,
+                        allocation["amount"],
+                        source_key(allocation["source_type"], allocation["source_id"]),
+                    )
+            else:
+                _consume(sources, event["amount"])
+        elif event["type"] == "return":
+            target_document = next(
+                (item for item in documents if item["documentNo"] == event["originalOrderNo"]),
+                None,
+            )
+            _consume(
+                documents + opening_sources,
+                event["amount"],
+                target_document["key"] if target_document else None,
+            )
+
+    _reconcile_final(
+        documents,
+        opening_sources,
+        target,
+        customer_id,
+        opening_date,
+        initial_amount > 0,
+    )
+
+    result = []
+    for document in sorted(
+        documents + opening_sources,
+        key=lambda item: (_date_key(item["documentDate"]), item["_sortId"], item["key"]),
+    ):
+        outstanding = max(document["_outstanding"], Decimal("0.00"))
+        if outstanding <= 0:
+            continue
+        document_date = str(document["documentDate"] or "")[:10]
+        result.append({
+            "sourceType": document["sourceType"],
+            "sourceId": document["sourceId"],
+            "documentNo": document["documentNo"],
+            "documentDate": document_date,
+            "amount": float(document["amount"]),
+            "outstandingAmount": float(outstanding),
+        })
+    if initial_amount > 0:
+        for document in result:
+            if document["sourceType"] == "initial":
+                document["documentNo"] = "期初欠款"
+    return result
+
+
 def validate_allocations(conn, customer_id, allocations, max_amount, min_amount=0):
     if not isinstance(allocations, list):
         raise ValueError("收款抵扣明细格式错误")
