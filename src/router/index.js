@@ -161,9 +161,33 @@ const routes = [
         meta: { requiresAuth: true }
       },
       {
+        path: 'inventory/stocktakes/new',
+        name: 'admin-inventory-stocktake-new',
+        component: () => import('@/views/admin/inventory/InventoryStocktakeEntry.vue'),
+        meta: { requiresAuth: true }
+      },
+      {
+        path: 'inventory/stocktakes/:id',
+        name: 'admin-inventory-stocktake-detail',
+        component: () => import('@/views/admin/inventory/InventoryStocktakeEntry.vue'),
+        meta: { requiresAuth: true }
+      },
+      {
         path: 'inventory/stocktakes',
         name: 'admin-inventory-stocktakes',
         component: () => import('@/views/admin/inventory/InventoryStocktakes.vue'),
+        meta: { requiresAuth: true }
+      },
+      {
+        path: 'inventory/transfers/new',
+        name: 'admin-inventory-transfer-new',
+        component: () => import('@/views/admin/inventory/WarehouseTransfers.vue'),
+        meta: { requiresAuth: true }
+      },
+      {
+        path: 'inventory/transfers/:id',
+        name: 'admin-inventory-transfer-detail',
+        component: () => import('@/views/admin/inventory/WarehouseTransfers.vue'),
         meta: { requiresAuth: true }
       },
       {

@@ -7,7 +7,7 @@ from flask import Flask, g
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from routes.warehouse_transfers import _create_transfer, _ensure_schema
+from routes.warehouse_transfers import _create_transfer, _ensure_schema, warehouse_transfers_bp
 from routes.stock_inbounds import stock_inbounds_bp
 from utils import db
 from utils.base_schema import initialize_base_schema
@@ -152,6 +152,76 @@ class WarehouseTransferTests(unittest.TestCase):
                     requestKey="second-request", items=[{"balanceId": 1, "quantity": 5}]
                 ))
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM warehouse_transfers").fetchone()[0], 1)
+
+    def test_transfer_balance_picker_returns_both_product_types_with_specs_and_units(self):
+        with db.get_db() as conn:
+            db._ensure_raw_material_products_schema(conn)
+            unit_id = conn.execute("INSERT INTO units (name) VALUES ('公斤')").lastrowid
+            conn.execute(
+                "UPDATE products SET unit_id=?, specification='型号甲', enable_attributes=1, "
+                "attribute_combinations='[{\"id\": 9, \"name\": \"属性甲\"}]' WHERE id=1",
+                (unit_id,),
+            )
+            conn.execute(
+                "UPDATE stock_balances SET variant_id=9 WHERE product_type='finished-product' AND product_id=1"
+            )
+            conn.execute(
+                "UPDATE stock_movements SET variant_id=9 WHERE product_type='finished-product' AND product_id=1"
+            )
+            conn.execute(
+                "INSERT INTO raw_material_products (id, code, name, specification, unit_id, enabled, warehouse_id, store_ids) "
+                "VALUES (1, 'RM-1', '原料甲', '型号乙', ?, 1, 1, '[1]')",
+                (unit_id,),
+            )
+            conn.execute(
+                "INSERT INTO stock_balances (product_type, product_id, variant_id, warehouse_id, store_id, "
+                "bin_code, batch_no, quantity) VALUES ('raw-material', 1, 0, 1, 1, 'R-01', 'R-B1', 7)"
+            )
+
+        app = Flask(__name__)
+        app.testing = True
+
+        @app.before_request
+        def set_user():
+            g.current_user = {
+                "id": 1, "displayName": "管理员", "username": "admin",
+                "canAccessAdmin": True, "isSuperAdmin": True,
+            }
+
+        app.register_blueprint(warehouse_transfers_bp)
+        client = app.test_client()
+        response = client.get("/api/warehouse-transfer-balances?storeId=1&warehouseId=1")
+        self.assertEqual(response.status_code, 200, response.get_json())
+        items = response.get_json()["items"]
+        self.assertEqual({item["productType"] for item in items}, {"finished-product", "raw-material"})
+        finished = next(item for item in items if item["productType"] == "finished-product")
+        raw = next(item for item in items if item["productType"] == "raw-material")
+        self.assertEqual(finished["variantName"], "属性甲")
+        self.assertEqual(finished["specification"], "型号甲")
+        self.assertEqual(finished["unit"], "公斤")
+        self.assertEqual(raw["productCode"], "RM-1")
+
+        response = client.post("/api/warehouse-transfers", json=self._payload(items=[
+            {"balanceId": finished["balanceId"], "quantity": 4},
+            {"balanceId": raw["balanceId"], "quantity": 2},
+        ]))
+        self.assertEqual(response.status_code, 201, response.get_json())
+        document = response.get_json()["transfer"]
+        result = client.get(f"/api/warehouse-transfers/{document['id']}")
+        self.assertEqual(result.status_code, 200, result.get_json())
+        lines = result.get_json()["transfer"]["items"]
+        self.assertEqual(
+            [(line["productType"], line["specification"], line["variantName"], line["unit"], line["quantity"]) for line in lines],
+            [("finished-product", "型号甲", "属性甲", "公斤", 4), ("raw-material", "型号乙", "", "公斤", 2)],
+        )
+        with db.get_db() as conn:
+            balances = conn.execute(
+                "SELECT product_type, warehouse_id, quantity FROM stock_balances ORDER BY product_type, warehouse_id"
+            ).fetchall()
+            self.assertEqual([tuple(row) for row in balances], [
+                ("finished-product", 1, 6), ("finished-product", 2, 6),
+                ("raw-material", 1, 5), ("raw-material", 2, 2),
+            ])
 
     def test_transfer_document_date_is_used_in_stock_movement_history(self):
         with db.get_db() as conn:

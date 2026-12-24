@@ -1,16 +1,16 @@
 """Same-store warehouse-to-warehouse inventory transfers."""
 
+import json
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, jsonify, request
 
 from utils.access_scope import accessible_scope_ids, can_access_scope
-from utils.auth import get_current_user, require_admin_permission, require_login
+from utils.auth import get_current_user, require_admin_permission
 from utils.db import get_db
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
 from utils.store_visibility import store_visibility_sql
-from utils.system_settings import stock_variant_id
 
 
 warehouse_transfers_bp = Blueprint("warehouse_transfers", __name__, url_prefix="/api")
@@ -116,12 +116,17 @@ def _serialize(conn, row, include_items=True):
         rows = conn.execute(
             """
             SELECT line.*, COALESCE(product.name, material.name, '') AS product_name,
-                   COALESCE(product.code, material.code, '') AS product_code
+                   COALESCE(product.code, material.code, '') AS product_code,
+                   COALESCE(product.specification, material.specification, '') AS specification,
+                   COALESCE(product_unit.name, material_unit.name, '') AS unit_name,
+                   COALESCE(product.attribute_combinations, material.attribute_combinations, '[]') AS attribute_combinations
             FROM warehouse_transfer_items AS line
             LEFT JOIN products AS product
               ON line.product_type = 'finished-product' AND product.id = line.product_id
+            LEFT JOIN units AS product_unit ON product_unit.id = product.unit_id
             LEFT JOIN raw_material_products AS material
               ON line.product_type = 'raw-material' AND material.id = line.product_id
+            LEFT JOIN units AS material_unit ON material_unit.id = material.unit_id
             WHERE line.transfer_id = ? ORDER BY line.line_no, line.id
             """,
             (item["id"],),
@@ -134,7 +139,10 @@ def _serialize(conn, row, include_items=True):
                 "productId": line["product_id"],
                 "productName": line["product_name"] or f"商品 #{line['product_id']}",
                 "productCode": line["product_code"] or "",
+                "specification": line["specification"] or "",
+                "unit": line["unit_name"] or "",
                 "variantId": line["variant_id"] or 0,
+                "variantName": _variant_name(line["attribute_combinations"], line["variant_id"]),
                 "binCode": line["bin_code"] or "",
                 "batchNo": line["batch_no"] or "",
                 "quantity": round(float(line["quantity"] or 0), 7),
@@ -143,6 +151,22 @@ def _serialize(conn, row, include_items=True):
             for line in rows
         ]
     return result
+
+
+def _variant_name(raw, variant_id):
+    if not variant_id:
+        return ""
+    try:
+        variants = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return ""
+    if not isinstance(variants, list):
+        return ""
+    return next(
+        (str(variant.get("name") or "") for variant in variants
+         if isinstance(variant, dict) and str(variant.get("id")) == str(variant_id)),
+        "",
+    )
 
 
 def _visible(row, user):
@@ -362,12 +386,17 @@ def list_transfer_balances():
                    COALESCE(balance.variant_id, 0) AS variant_id, balance.warehouse_id,
                    balance.store_id, balance.bin_code, balance.batch_no, balance.quantity,
                    COALESCE(product.name, material.name, '') AS product_name,
-                   COALESCE(product.code, material.code, '') AS product_code
+                   COALESCE(product.code, material.code, '') AS product_code,
+                   COALESCE(product.specification, material.specification, '') AS specification,
+                   COALESCE(product_unit.name, material_unit.name, '') AS unit_name,
+                   COALESCE(product.attribute_combinations, material.attribute_combinations, '[]') AS attribute_combinations
             FROM stock_balances AS balance
             LEFT JOIN products AS product
               ON balance.product_type = 'finished-product' AND product.id = balance.product_id
+            LEFT JOIN units AS product_unit ON product_unit.id = product.unit_id
             LEFT JOIN raw_material_products AS material
               ON balance.product_type = 'raw-material' AND material.id = balance.product_id
+            LEFT JOIN units AS material_unit ON material_unit.id = material.unit_id
             WHERE balance.store_id = ? AND balance.warehouse_id = ? AND balance.quantity > 0
             ORDER BY balance.product_type, product_name COLLATE NOCASE, balance.product_id,
                      balance.variant_id, balance.batch_no, balance.bin_code, balance.id
@@ -378,6 +407,7 @@ def list_transfer_balances():
             "success": True,
             "items": [
                 {
+                    "variantName": _variant_name(row["attribute_combinations"], row["variant_id"]),
                     "balanceId": row["balance_id"], "productType": row["product_type"],
                     "productId": row["product_id"], "variantId": row["variant_id"],
                     "warehouseId": row["warehouse_id"], "storeId": row["store_id"],
@@ -385,6 +415,8 @@ def list_transfer_balances():
                     "quantity": round(float(row["quantity"] or 0), 7),
                     "productName": row["product_name"] or f"商品 #{row['product_id']}",
                     "productCode": row["product_code"] or "",
+                    "specification": row["specification"] or "",
+                    "unit": row["unit_name"] or "",
                 }
                 for row in rows
             ],

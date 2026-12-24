@@ -1,28 +1,37 @@
 """Single-warehouse stocktake drafts and auditable inventory adjustments."""
 
 import json
+import sqlite3
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 
 from flask import Blueprint, jsonify, request
 
-from utils.access_scope import can_access_scope
-from utils.auth import current_identity, get_current_user, require_admin_permission
+from utils.access_scope import accessible_scope_ids, can_access_scope
+from utils.auth import admin_permission_granted, current_identity, get_current_user, require_admin_permission
 from utils.db import get_db
 from utils.permission_catalog import (
-ADMIN_AUDIT_NOTIFICATION_PERMISSIONS,
+    ADMIN_AUDIT_NOTIFICATION_PERMISSIONS,
     ADMIN_ROUTE_BRANCH_PERMISSIONS,
 )
+from utils.system_settings import attribute_stock_merged
 
 
 inventory_stocktakes_bp = Blueprint("inventory_stocktakes", __name__, url_prefix="/api")
 _EPSILON = Decimal("0.0000001")
+_PRODUCT_TABLES = {"finished-product": "products", "raw-material": "raw_material_products"}
+_MAX_SELECTED_ITEMS = 1000
 
 
 class StocktakeError(ValueError):
-    def __init__(self, message, status=400):
+    def __init__(self, message, status=400, **details):
         super().__init__(message)
         self.status = status
+        self.details = details
+
+    def response(self):
+        return jsonify({"success": False, "message": str(self), **self.details}), self.status
 
 
 def _now():
@@ -45,7 +54,9 @@ def _ensure_schema(conn):
             created_by TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
             audited_by TEXT,
-            audited_at TEXT
+            audited_at TEXT,
+            request_key TEXT,
+            request_fingerprint TEXT
         )
         """
     )
@@ -66,6 +77,7 @@ def _ensure_schema(conn):
             counted_at TEXT,
             expected_at_count REAL,
             applied_difference REAL,
+            remark TEXT NOT NULL DEFAULT '',
             UNIQUE(stocktake_id, product_type, product_id, variant_id, bin_code, batch_no)
         )
         """
@@ -78,26 +90,79 @@ def _ensure_schema(conn):
         "CREATE INDEX IF NOT EXISTS idx_stocktake_items_stocktake "
         "ON inventory_stocktake_items(stocktake_id, id)"
     )
+    for table, name, definition in (
+        ("inventory_stocktakes", "request_key", "TEXT"),
+        ("inventory_stocktakes", "request_fingerprint", "TEXT"),
+        ("inventory_stocktake_items", "remark", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if name not in {column["name"] for column in conn.execute(f"PRAGMA table_info({table})")}:
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+            except sqlite3.OperationalError as error:
+                # A simultaneous startup request may have already added the column.
+                if "duplicate column name" not in str(error).lower():
+                    raise
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_stocktakes_request_key "
+        "ON inventory_stocktakes(request_key) WHERE request_key IS NOT NULL"
+    )
 
 
-def _number(value, field):
+def _number(value, field, *, signed=False):
     try:
         number = Decimal(str(value))
     except (InvalidOperation, TypeError, ValueError):
         raise StocktakeError(f"{field}必须是有效数字")
-    if not number.is_finite() or number < 0:
-        raise StocktakeError(f"{field}必须是大于或等于零的有限数字")
-    return number.quantize(_EPSILON)
-
-
-def _positive_id(value, field):
+    if not number.is_finite() or (not signed and number < 0):
+        qualifier = "" if signed else "大于或等于零的"
+        raise StocktakeError(f"{field}必须是{qualifier}有限数字")
     try:
-        result = int(value)
+        return number.quantize(_EPSILON)
+    except InvalidOperation:
+        raise StocktakeError(f"{field}超出允许范围")
+
+
+def _positive_id(value, field, *, allow_zero=False):
+    try:
+        result = int(str(value))
     except (TypeError, ValueError):
-        result = 0
-    if result <= 0:
+        result = -1
+    if result < (0 if allow_zero else 1) or result > 2**63 - 1:
         raise StocktakeError(f"请选择有效的{field}")
     return result
+
+
+def _request_data():
+    data = request.get_json(silent=True)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise StocktakeError("盘点单数据格式不正确")
+    return data
+
+
+def _check_post_permission(data):
+    post = data.get("postStock", False)
+    if not isinstance(post, bool):
+        raise StocktakeError("过账选项格式不正确")
+    if post and not admin_permission_granted(ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["stock_inbound"]):
+        raise StocktakeError("无权审核并过账库存盘点单", 403)
+    return post
+
+
+def _check_document_version(data, document):
+    version = data.get("version")
+    if version is not None and _positive_id(version, "盘点单版本") != document["version"]:
+        raise StocktakeError("盘点单已被其他人修改，请刷新后重试", 409)
+
+
+def _selected_request_fingerprint(user, store_id, warehouse_id, document_date, remark, post, items):
+    payload = {
+        "userId": user.get("id") or user.get("username"),
+        "storeId": store_id, "warehouseId": warehouse_id, "documentDate": document_date,
+        "remark": remark, "postStock": post, "items": items,
+    }
+    return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def _check_scope(user, store_id, warehouse_id):
@@ -131,6 +196,197 @@ def _stocktake_row(conn, stocktake_id):
     return row
 
 
+def _json_list(value):
+    try:
+        entries = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return []
+    return entries if isinstance(entries, list) else []
+
+
+def _product_select(product_type):
+    return f"""
+        SELECT product.id, product.name, product.code, product.specification, product.enabled,
+               product.enable_attributes, product.attribute_combinations, product.store_ids,
+               product.warehouse_id, unit.name AS unit_name
+        FROM {_PRODUCT_TABLES[product_type]} AS product
+        LEFT JOIN units AS unit ON unit.id = product.unit_id
+    """
+
+
+def _product_row(conn, product_type, product_id):
+    return conn.execute(f"{_product_select(product_type)} WHERE product.id = ?", (product_id,)).fetchone()
+
+
+def _catalog_product_in_scope(product, store_id, warehouse_id):
+    if product is None or product["enabled"] == 0:
+        return False
+    try:
+        store_ids = json.loads(product["store_ids"] or "[]")
+    except (TypeError, ValueError):
+        return False
+    return (
+        isinstance(store_ids, list) and (not store_ids or str(store_id) in {str(value) for value in store_ids})
+        and (not product["warehouse_id"] or str(product["warehouse_id"]) == str(warehouse_id))
+    )
+
+
+def _product_variants(product, *, active_only=False):
+    if product is None:
+        return {}
+    variants = {}
+    for entry in _json_list(product["attribute_combinations"]):
+        if not isinstance(entry, dict) or (active_only and entry.get("enabled") in (False, 0, "0")):
+            continue
+        try:
+            identifier = _positive_id(entry.get("id"), "商品属性")
+        except StocktakeError:
+            continue
+        variants[identifier] = str(entry.get("name") or "")
+    return variants
+
+
+def _product_fields(product, product_id, variant_id, variants=None):
+    if variants is None:
+        variants = _product_variants(product)
+    return {
+        "productName": product["name"] if product else f"商品 #{product_id}",
+        "productCode": (product["code"] or "") if product else "",
+        "variantName": variants.get(variant_id, ""),
+        "specification": (product["specification"] or "") if product else "",
+        "unit": (product["unit_name"] or "") if product else "",
+    }
+
+
+def _stock_key(row):
+    return row["product_type"], row["product_id"], row["variant_id"], row["bin_code"], row["batch_no"]
+
+
+def _public_key(key):
+    product_type, product_id, variant_id, bin_code, batch_no = key
+    return {
+        "productType": product_type, "productId": product_id, "variantId": variant_id,
+        "binCode": bin_code, "batchNo": batch_no,
+    }
+
+
+def _balance_for_key(conn, store_id, warehouse_id, key):
+    return conn.execute(
+        """
+        SELECT * FROM stock_balances
+        WHERE store_id = ? AND warehouse_id = ? AND product_type = ? AND product_id = ?
+          AND variant_id = ? AND bin_code = ? AND batch_no = ?
+        """,
+        (store_id, warehouse_id, *key),
+    ).fetchone()
+
+
+def _book_quantity(balance):
+    return _number(balance["quantity"] if balance else 0, "账面数量", signed=True)
+
+
+def _book_changed(key, quantity, item_id=None):
+    return StocktakeError(
+        "该商品的账面库存已变动，请刷新账面数量后核对实盘数",
+        409, code="STOCKTAKE_BOOK_CHANGED", currentBookQuantity=float(quantity),
+        **_public_key(key), **({"itemId": item_id} if item_id is not None else {}),
+    )
+
+
+def _check_book_quantity(entry, key, quantity, item_id=None):
+    if entry.get("bookQuantity") is not None:
+        displayed = _number(entry["bookQuantity"], "账面数量", signed=True)
+        if displayed != quantity:
+            raise _book_changed(key, quantity, item_id)
+
+
+def _key_from_entry(entry):
+    product_type = str(entry.get("productType") or "").strip()
+    if product_type not in _PRODUCT_TABLES:
+        raise StocktakeError("请选择成品或原材料库存")
+    product_id = _positive_id(entry.get("productId"), "商品")
+    variant_id = _positive_id(entry.get("variantId") or 0, "商品属性", allow_zero=True)
+    bin_code = str(entry.get("binCode") or "").strip()
+    batch_no = str(entry.get("batchNo") or "").strip()
+    if len(bin_code) > 80 or len(batch_no) > 80:
+        raise StocktakeError("批次号和库位最多填写 80 个字符")
+    return product_type, product_id, variant_id, bin_code, batch_no
+
+
+def _resolve_selected_balance(conn, entry, store_id, warehouse_id, *, merged):
+    if entry.get("balanceId") not in (None, ""):
+        balance_id = _positive_id(entry["balanceId"], "库存明细")
+        balance = conn.execute(
+            "SELECT * FROM stock_balances WHERE id = ? AND store_id = ? AND warehouse_id = ?",
+            (balance_id, store_id, warehouse_id),
+        ).fetchone()
+        if balance is None:
+            if "productType" in entry and "productId" in entry:
+                key = _key_from_entry(entry)
+                raise _book_changed(key, _book_quantity(_balance_for_key(conn, store_id, warehouse_id, key)))
+            raise StocktakeError("该库存明细已不可用，请刷新后重新选择", 409, code="STOCKTAKE_BOOK_CHANGED")
+        key = _stock_key(balance)
+        for name, value in _public_key(key).items():
+            if name in entry and str(entry[name] or "") != str(value or ""):
+                raise StocktakeError("库存明细和商品规格、批次或库位不一致，请重新选择", 409)
+        return key, balance
+
+    key = _key_from_entry(entry)
+    balance = _balance_for_key(conn, store_id, warehouse_id, key)
+    if balance is not None:
+        return key, balance
+
+    product_type, product_id, variant_id, bin_code, batch_no = key
+    product = _product_row(conn, product_type, product_id)
+    if product is None:
+        raise StocktakeError("所选商品不存在，请刷新商品列表后重试", 404)
+    if not _catalog_product_in_scope(product, store_id, warehouse_id):
+        raise StocktakeError("所选商品未启用或未配置到当前门店和仓库")
+    variants = _product_variants(product, active_only=True) if product["enable_attributes"] else {}
+    if variant_id and variant_id not in variants:
+        raise StocktakeError("所选商品属性已不可用，请重新选择")
+    if not merged and variants and not variant_id:
+        raise StocktakeError("该商品需要选择属性规格")
+    if merged and variant_id:
+        key = product_type, product_id, 0, bin_code, batch_no
+        balance = _balance_for_key(conn, store_id, warehouse_id, key)
+    return key, balance
+
+
+def _selected_count_rows(conn, rows, store_id, warehouse_id):
+    if len(rows) > _MAX_SELECTED_ITEMS:
+        raise StocktakeError(f"单张盘点单最多录入 {_MAX_SELECTED_ITEMS} 条商品明细")
+    merged = attribute_stock_merged(conn)
+    result = {}
+    for entry in rows:
+        if not isinstance(entry, dict):
+            raise StocktakeError("盘点明细格式不正确")
+        key, balance = _resolve_selected_balance(conn, entry, store_id, warehouse_id, merged=merged)
+        if key in result:
+            raise StocktakeError("同一商品、规格、批次和库位只能录入一次")
+        book = _book_quantity(balance)
+        _check_book_quantity(entry, key, book)
+        counted = _number(entry.get("countedQuantity"), "实盘数量")
+        result[key] = (book, counted, str(entry.get("remark") or "").strip()[:500])
+    return result
+
+
+def _insert_selected_count_rows(conn, stocktake_id, rows, highwater, now):
+    conn.executemany(
+        """
+        INSERT INTO inventory_stocktake_items (
+            stocktake_id, product_type, product_id, variant_id, bin_code, batch_no,
+            snapshot_quantity, snapshot_movement_id, counted_quantity, counted_movement_id,
+            counted_at, expected_at_count, remark
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            (stocktake_id, *key, float(book), highwater, float(counted), highwater, now, float(book), remark)
+            for key, (book, counted, remark) in rows.items()
+        ),
+    )
+
+
 def _movement_delta(conn, item, end_id, document):
     row = conn.execute(
         """
@@ -149,27 +405,13 @@ def _movement_delta(conn, item, end_id, document):
     return Decimal(str(row or 0))
 
 
-def _serialize_item(conn, item, document):
-    product_table = "products" if item["product_type"] == "finished-product" else "raw_material_products"
-    product = conn.execute(
-        f"""
-        SELECT product.name, product.code, product.attribute_combinations, unit.name AS unit_name
-        FROM {product_table} AS product
-        LEFT JOIN units AS unit ON unit.id = product.unit_id
-        WHERE product.id = ?
-        """,
-        (item["product_id"],),
-    ).fetchone()
-    variant_name = ""
-    if product and item["variant_id"]:
-        try:
-            variants = json.loads(product["attribute_combinations"] or "[]")
-        except (TypeError, ValueError):
-            variants = []
-        if isinstance(variants, list):
-            variant_name = next((str(variant.get("name") or "") for variant in variants
-                                 if isinstance(variant, dict)
-                                 and str(variant.get("id")) == str(item["variant_id"])), "")
+def _serialize_item(conn, item, document, products):
+    key = _stock_key(item)
+    product_key = key[:2]
+    if product_key not in products:
+        product = (_product_row(conn, *product_key) if key[0] in _PRODUCT_TABLES else None)
+        products[product_key] = product, _product_variants(product)
+    product, variants = products[product_key]
     expected_at_count = item["expected_at_count"]
     difference = None
     if item["counted_quantity"] is not None:
@@ -182,23 +424,18 @@ def _serialize_item(conn, item, document):
         expected_at_count = float(expected)
     return {
         "id": item["id"],
-        "productType": item["product_type"],
-        "productId": item["product_id"],
-        "productName": product["name"] if product else f"商品#{item['product_id']}",
-        "productCode": (product["code"] or "") if product else "",
-        "variantName": variant_name,
-        "unit": (product["unit_name"] or "") if product else "",
-        "variantId": item["variant_id"],
+        **_public_key(key),
+        **_product_fields(product, key[1], key[2], variants),
         "warehouseId": document["warehouse_id"],
         "storeId": document["store_id"],
-        "binCode": item["bin_code"],
-        "batchNo": item["batch_no"],
         "snapshotQuantity": float(item["snapshot_quantity"]),
+        "bookQuantity": float(item["snapshot_quantity"]) if expected_at_count is None else expected_at_count,
         "expectedAtCount": expected_at_count,
         "countedQuantity": None if item["counted_quantity"] is None else float(item["counted_quantity"]),
         "difference": difference,
         "countedAt": item["counted_at"],
         "appliedDifference": None if item["applied_difference"] is None else float(item["applied_difference"]),
+        "remark": item["remark"] or "",
     }
 
 
@@ -223,33 +460,122 @@ def _serialize(conn, row, include_items=True):
             "SELECT * FROM inventory_stocktake_items WHERE stocktake_id = ? ORDER BY id",
             (row["id"],),
         ).fetchall()
-        document["items"] = [_serialize_item(conn, item, row) for item in items]
+        products = {}
+        document["items"] = [_serialize_item(conn, item, row, products) for item in items]
+        document["itemCount"] = len(items)
+        document["countedItemCount"] = sum(item["counted_quantity"] is not None for item in items)
+    else:
+        document["itemCount"] = row["item_count"]
+        document["countedItemCount"] = row["counted_item_count"]
     return document
 
 
 @inventory_stocktakes_bp.route("/inventory-stocktakes", methods=["GET"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stocktakes"])
 def list_stocktakes():
+    user = get_current_user()
+    conditions, parameters = [], []
+    for scope in ("store", "warehouse"):
+        ids = accessible_scope_ids(user, scope)
+        if ids is not None:
+            if not ids:
+                return jsonify({"success": True, "items": []})
+            conditions.append(f"d.{scope}_id IN ({','.join('?' for _ in ids)})")
+            parameters.extend(sorted(ids))
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     with get_db() as conn:
         _ensure_schema(conn)
-        user = get_current_user()
         rows = conn.execute(
-            "SELECT * FROM inventory_stocktakes ORDER BY document_date DESC, id DESC LIMIT 200"
+            f"""
+            SELECT d.*,
+                (SELECT COUNT(*) FROM inventory_stocktake_items WHERE stocktake_id = d.id) AS item_count,
+                (SELECT COUNT(counted_quantity) FROM inventory_stocktake_items WHERE stocktake_id = d.id) AS counted_item_count
+            FROM inventory_stocktakes d {where}
+            ORDER BY d.document_date DESC, d.id DESC LIMIT 200
+            """,
+            parameters,
         ).fetchall()
-        result = [
-            _serialize(conn, row, include_items=False)
-            for row in rows
-            if can_access_scope(user, "store", row["store_id"])
-            and can_access_scope(user, "warehouse", row["warehouse_id"])
-        ]
-        return jsonify({"success": True, "items": result})
+        return jsonify({"success": True, "items": [_serialize(conn, row, include_items=False) for row in rows]})
+
+
+@inventory_stocktakes_bp.route("/inventory-stocktakes/options", methods=["GET"])
+@require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stocktakes"])
+def stocktake_options():
+    """Provide live stock identities and eligible zero-book catalog entries for one warehouse."""
+    try:
+        store_id = _positive_id(request.args.get("storeId"), "门店")
+        warehouse_id = _positive_id(request.args.get("warehouseId"), "仓库")
+        selected_type = request.args.get("productType", "").strip()
+        search = request.args.get("search", "").strip().casefold()
+        if selected_type not in (*_PRODUCT_TABLES, "", "all"):
+            raise StocktakeError("请选择成品或原材料库存")
+        types = (selected_type,) if selected_type in _PRODUCT_TABLES else tuple(_PRODUCT_TABLES)
+        _check_scope(get_current_user(), store_id, warehouse_id)
+        with get_db() as conn:
+            _warehouse(conn, store_id, warehouse_id)
+            merged = attribute_stock_merged(conn)
+            products = {
+                product_type: {
+                    row["id"]: (row, _product_variants(row))
+                    for row in conn.execute(_product_select(product_type))
+                }
+                for product_type in types
+            }
+            type_placeholders = ",".join("?" for _ in types)
+            balances = conn.execute(
+                f"""
+                SELECT * FROM stock_balances
+                WHERE store_id = ? AND warehouse_id = ? AND product_type IN ({type_placeholders})
+                """,
+                (store_id, warehouse_id, *types),
+            )
+            options, represented = [], set()
+            for balance in balances:
+                key = _stock_key(balance)
+                product_type, product_id, variant_id = key[:3]
+                represented.add(key[:3])
+                product, variants = products[product_type].get(product_id, (None, {}))
+                options.append({
+                    "id": f"balance:{balance['id']}", "balanceId": balance["id"],
+                    "storeId": store_id, "warehouseId": warehouse_id,
+                    **_public_key(key), **_product_fields(product, product_id, variant_id, variants),
+                    "bookQuantity": float(_book_quantity(balance)),
+                })
+            for product_type, catalog in products.items():
+                for product_id, (product, variants) in catalog.items():
+                    if not _catalog_product_in_scope(product, store_id, warehouse_id):
+                        continue
+                    active_variants = (
+                        _product_variants(product, active_only=True)
+                        if not merged and product["enable_attributes"] else {}
+                    )
+                    for variant_id in active_variants or (0,):
+                        if (product_type, product_id, variant_id) in represented:
+                            continue
+                        key = (product_type, product_id, variant_id, "", "")
+                        options.append({
+                            "id": f"catalog:{product_type}:{product_id}:{variant_id}", "balanceId": None,
+                            "storeId": store_id, "warehouseId": warehouse_id,
+                            **_public_key(key), **_product_fields(product, product_id, variant_id, variants),
+                            "bookQuantity": 0,
+                        })
+            if search:
+                fields = ("productName", "productCode", "variantName", "specification", "batchNo", "binCode")
+                options = [option for option in options if any(search in str(option[name]).casefold() for name in fields)]
+            options.sort(key=lambda option: (
+                option["productType"], option["productName"], option["productId"], option["variantId"],
+                option["binCode"], option["batchNo"],
+            ))
+            return jsonify({"success": True, "data": options})
+    except StocktakeError as exc:
+        return exc.response()
 
 
 @inventory_stocktakes_bp.route("/inventory-stocktakes", methods=["POST"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stocktakes"])
 def create_stocktake():
-    data = request.get_json(silent=True) or {}
     try:
+        data = _request_data()
         store_id = _positive_id(data.get("storeId"), "门店")
         warehouse_id = _positive_id(data.get("warehouseId"), "仓库")
         document_date = str(data.get("documentDate") or date.today().isoformat()).strip()
@@ -258,28 +584,61 @@ def create_stocktake():
         except ValueError:
             raise StocktakeError("盘点日期格式必须为 YYYY-MM-DD")
         remark = str(data.get("remark") or "").strip()[:500]
+        post = _check_post_permission(data)
+        selected = "items" in data
+        items = data.get("items")
+        request_key = data.get("requestKey") if selected else None
+        if selected:
+            if not isinstance(items, list) or not items:
+                raise StocktakeError("请至少录入一条商品明细")
+            if len(items) > _MAX_SELECTED_ITEMS:
+                raise StocktakeError(f"单张盘点单最多录入 {_MAX_SELECTED_ITEMS} 条商品明细")
+            if not isinstance(request_key, str) or not request_key.strip() or len(request_key) > 100:
+                raise StocktakeError("缺少有效的盘点保存凭据，请重新打开录入")
+            request_key = request_key.strip()
+        elif post:
+            raise StocktakeError("请至少录入一条商品明细")
         user = get_current_user()
         _check_scope(user, store_id, warehouse_id)
+        fingerprint = (
+            _selected_request_fingerprint(user, store_id, warehouse_id, document_date, remark, post, items)
+            if selected else None
+        )
         with get_db() as conn:
             _ensure_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
+            if selected:
+                existing = conn.execute(
+                    "SELECT * FROM inventory_stocktakes WHERE request_key = ?", (request_key,)
+                ).fetchone()
+                if existing:
+                    if existing["request_fingerprint"] != fingerprint:
+                        raise StocktakeError(
+                            "该保存凭据已用于另一笔录入，请先查看已保存的盘点记录",
+                            409, code="STOCKTAKE_REQUEST_KEY_REUSED",
+                        )
+                    return jsonify({"success": True, "stocktake": _serialize(conn, existing), "created": False})
             _warehouse(conn, store_id, warehouse_id)
-            pending = conn.execute(
-                "SELECT 1 FROM inventory_stocktakes WHERE store_id = ? AND warehouse_id = ? AND status = 'draft' LIMIT 1",
-                (store_id, warehouse_id),
-            ).fetchone()
-            if pending:
-                raise StocktakeError("该仓库已有未完成盘点单，请先处理后再创建", 409)
+            if selected:
+                counted = _selected_count_rows(conn, items, store_id, warehouse_id)
+            else:
+                # Existing clients use a single draft for collecting the entire warehouse snapshot.
+                pending = conn.execute(
+                    "SELECT 1 FROM inventory_stocktakes WHERE store_id = ? AND warehouse_id = ? AND status = 'draft' LIMIT 1",
+                    (store_id, warehouse_id),
+                ).fetchone()
+                if pending:
+                    raise StocktakeError("该仓库已有未完成盘点单，请先处理后再创建", 409)
             highwater = conn.execute("SELECT COALESCE(MAX(id), 0) FROM stock_movements").fetchone()[0]
             now = _now()
             cursor = conn.execute(
                 """
                 INSERT INTO inventory_stocktakes (
                     document_no, store_id, warehouse_id, document_date, status,
-                    version, remark, created_by, created_at
-                ) VALUES ('PENDING', ?, ?, ?, 'draft', 1, ?, ?, ?)
+                    version, remark, created_by, created_at, request_key, request_fingerprint
+                ) VALUES ('PENDING', ?, ?, ?, 'draft', 1, ?, ?, ?, ?, ?)
                 """,
-                (store_id, warehouse_id, document_date, remark, current_identity(), now),
+                (store_id, warehouse_id, document_date, remark, current_identity(), now, request_key, fingerprint),
             )
             stocktake_id = cursor.lastrowid
             document_no = f"PD{document_date.replace('-', '')}-{stocktake_id:06d}"
@@ -287,26 +646,29 @@ def create_stocktake():
                 "UPDATE inventory_stocktakes SET document_no = ? WHERE id = ?",
                 (document_no, stocktake_id),
             )
-            conn.execute(
-                """
-                INSERT INTO inventory_stocktake_items (
-                    stocktake_id, product_type, product_id, variant_id, bin_code,
-                    batch_no, snapshot_quantity, snapshot_movement_id
+            if selected:
+                _insert_selected_count_rows(conn, stocktake_id, counted, highwater, now)
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO inventory_stocktake_items (
+                        stocktake_id, product_type, product_id, variant_id, bin_code,
+                        batch_no, snapshot_quantity, snapshot_movement_id
+                    )
+                    SELECT ?, product_type, product_id, variant_id, bin_code, batch_no,
+                           quantity, ?
+                    FROM stock_balances
+                    WHERE store_id = ? AND warehouse_id = ?
+                    ORDER BY product_type, product_id, variant_id, bin_code, batch_no
+                    """,
+                    (stocktake_id, highwater, store_id, warehouse_id),
                 )
-                SELECT ?, product_type, product_id, variant_id, bin_code, batch_no,
-                       quantity, ?
-                FROM stock_balances
-                WHERE store_id = ? AND warehouse_id = ?
-                ORDER BY product_type, product_id, variant_id, bin_code, batch_no
-                """,
-                (stocktake_id, highwater, store_id, warehouse_id),
-            )
-            row = conn.execute(
-                "SELECT * FROM inventory_stocktakes WHERE id = ?", (stocktake_id,)
-            ).fetchone()
-            return jsonify({"success": True, "stocktake": _serialize(conn, row)}), 201
+            row = _stocktake_row(conn, stocktake_id)
+            if post:
+                row = _audit_document(conn, row)
+            return jsonify({"success": True, "stocktake": _serialize(conn, row), "created": True}), 201
     except StocktakeError as exc:
-        return jsonify({"success": False, "message": str(exc)}), exc.status
+        return exc.response()
     except Exception as exc:
         return jsonify({"success": False, "message": "创建盘点单失败", "detail": str(exc)}), 500
 
@@ -320,60 +682,102 @@ def get_stocktake(stocktake_id):
             row = _stocktake_row(conn, stocktake_id)
             return jsonify({"success": True, "stocktake": _serialize(conn, row)})
     except StocktakeError as exc:
-        return jsonify({"success": False, "message": str(exc)}), exc.status
+        return exc.response()
 
 
 @inventory_stocktakes_bp.route("/inventory-stocktakes/<int:stocktake_id>/items", methods=["PUT"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stocktakes"])
 def save_stocktake_counts(stocktake_id):
-    data = request.get_json(silent=True) or {}
-    items = data.get("items")
-    if not isinstance(items, list) or not items:
-        return jsonify({"success": False, "message": "请提供要录入的盘点明细"}), 400
     try:
+        data = _request_data()
+        items = data.get("items", [])
+        new_items = data.get("newItems", [])
+        post = _check_post_permission(data)
+        if not isinstance(items, list) or not isinstance(new_items, list):
+            raise StocktakeError("盘点明细格式不正确")
+        if not items and not new_items and "remark" not in data and not post:
+            raise StocktakeError("请提供要录入的盘点明细")
         with get_db() as conn:
             _ensure_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
             row = _stocktake_row(conn, stocktake_id)
             if row["status"] != "draft":
                 raise StocktakeError("已审核盘点单不能修改", 409)
-            version = data.get("version")
-            if version is not None and int(version) != int(row["version"]):
-                raise StocktakeError("盘点单已被其他人修改，请刷新后重试", 409)
+            _check_document_version(data, row)
+            store_id, warehouse_id = row["store_id"], row["warehouse_id"]
             highwater = conn.execute("SELECT COALESCE(MAX(id), 0) FROM stock_movements").fetchone()[0]
             now = _now()
             seen = set()
             for entry in items:
                 if not isinstance(entry, dict):
                     raise StocktakeError("盘点明细格式不正确")
-                try:
-                    item_id = int(entry.get("itemId", entry.get("id")))
-                except (TypeError, ValueError):
-                    item_id = 0
-                if item_id <= 0 or item_id in seen:
-                    raise StocktakeError("盘点明细编号无效或重复")
+                item_id = _positive_id(entry.get("itemId", entry.get("id")), "盘点明细")
+                if item_id in seen:
+                    raise StocktakeError("盘点明细编号重复")
                 seen.add(item_id)
-                quantity = _number(entry.get("countedQuantity"), "实盘数量")
-                cursor = conn.execute(
-                    """
-                    UPDATE inventory_stocktake_items
-                    SET counted_quantity = ?, counted_movement_id = ?, counted_at = ?
-                    WHERE id = ? AND stocktake_id = ?
-                    """,
-                    (float(quantity), highwater, now, item_id, stocktake_id),
-                )
-                if cursor.rowcount != 1:
+                item = conn.execute(
+                    "SELECT * FROM inventory_stocktake_items WHERE id = ? AND stocktake_id = ?",
+                    (item_id, stocktake_id),
+                ).fetchone()
+                if item is None:
                     raise StocktakeError("盘点明细不存在或不属于该盘点单", 404)
-            conn.execute(
-                "UPDATE inventory_stocktakes SET version = version + 1 WHERE id = ?",
-                (stocktake_id,),
-            )
-            updated = conn.execute(
-                "SELECT * FROM inventory_stocktakes WHERE id = ?", (stocktake_id,)
-            ).fetchone()
+                recount = entry.get("recount", False)
+                if not isinstance(recount, bool):
+                    raise StocktakeError("重盘选项格式不正确")
+                if recount and ("countedQuantity" not in entry or entry.get("bookQuantity") is None):
+                    raise StocktakeError("重新盘点时请提供最新账面数量和实盘数量")
+                remark = (
+                    str(entry.get("remark") or "").strip()[:500] if "remark" in entry else item["remark"]
+                )
+                if "countedQuantity" in entry:
+                    quantity = _number(entry["countedQuantity"], "实盘数量")
+                    old_quantity = item["counted_quantity"]
+                    if recount or old_quantity is None or quantity != _number(old_quantity, "实盘数量"):
+                        key = _stock_key(item)
+                        book = _book_quantity(_balance_for_key(conn, store_id, warehouse_id, key))
+                        _check_book_quantity(entry, key, book, item_id)
+                        conn.execute(
+                            """
+                            UPDATE inventory_stocktake_items
+                            SET counted_quantity = ?, counted_movement_id = ?, counted_at = ?,
+                                expected_at_count = ?, remark = ?
+                            WHERE id = ? AND stocktake_id = ?
+                            """,
+                            (float(quantity), highwater, now, float(book), remark, item_id, stocktake_id),
+                        )
+                        continue
+                if remark != item["remark"]:
+                    conn.execute(
+                        "UPDATE inventory_stocktake_items SET remark = ? WHERE id = ? AND stocktake_id = ?",
+                        (remark, item_id, stocktake_id),
+                    )
+
+            counted = _selected_count_rows(conn, new_items, store_id, warehouse_id) if new_items else {}
+            for key in counted:
+                existing = conn.execute(
+                    """
+                    SELECT 1 FROM inventory_stocktake_items
+                    WHERE stocktake_id = ? AND product_type = ? AND product_id = ?
+                      AND variant_id = ? AND bin_code = ? AND batch_no = ?
+                    LIMIT 1
+                    """,
+                    (stocktake_id, *key),
+                ).fetchone()
+                if existing:
+                    raise StocktakeError("该商品批次和库位已在盘点明细中，请直接填写原有明细", 409)
+            if counted:
+                _insert_selected_count_rows(conn, stocktake_id, counted, highwater, now)
+            remark = str(data.get("remark") or "").strip()[:500] if "remark" in data else row["remark"]
+            if not post or remark != row["remark"]:
+                # Posting increments the same record version along with the status change.
+                conn.execute(
+                    "UPDATE inventory_stocktakes SET remark = ?, version = version + ? WHERE id = ?",
+                    (remark, 0 if post else 1, stocktake_id),
+                )
+            updated = _audit_document(conn, row) if post else _stocktake_row(conn, stocktake_id)
             return jsonify({"success": True, "stocktake": _serialize(conn, updated)})
     except StocktakeError as exc:
-        return jsonify({"success": False, "message": str(exc)}), exc.status
+        return exc.response()
     except Exception as exc:
         return jsonify({"success": False, "message": "保存盘点数量失败", "detail": str(exc)}), 500
 
@@ -381,8 +785,9 @@ def save_stocktake_counts(stocktake_id):
 def _apply_stocktake(conn, document, item_rows):
     now = _now()
     for item in item_rows:
-        expected = Decimal(str(item["snapshot_quantity"])) + _movement_delta(
-            conn, item, item["counted_movement_id"], document
+        expected = (
+            Decimal(str(item["expected_at_count"])) if item["expected_at_count"] is not None else
+            Decimal(str(item["snapshot_quantity"])) + _movement_delta(conn, item, item["counted_movement_id"], document)
         )
         difference = Decimal(str(item["counted_quantity"])) - expected
         difference = difference.quantize(_EPSILON)
@@ -438,40 +843,65 @@ def _apply_stocktake(conn, document, item_rows):
             )
 
 
+def _audit_document(conn, document):
+    items = conn.execute(
+        "SELECT * FROM inventory_stocktake_items WHERE stocktake_id = ? ORDER BY id",
+        (document["id"],),
+    ).fetchall()
+    if not items or any(item["counted_quantity"] is None or item["counted_movement_id"] is None for item in items):
+        raise StocktakeError("请先录入全部明细的实盘数量", 409)
+
+    # Keep ordinary movements after entry, but never apply two overlapping adjustments
+    # based on counts taken before the first adjustment posted.
+    conflict = conn.execute(
+        """
+        SELECT i.id, i.product_type, i.product_id, i.variant_id, i.bin_code, i.batch_no, m.source_document_no
+        FROM inventory_stocktake_items AS i
+        JOIN stock_movements AS m ON m.product_type = i.product_type AND m.product_id = i.product_id
+            AND m.variant_id = i.variant_id AND m.bin_code = i.bin_code AND m.batch_no = i.batch_no
+            AND m.id > i.counted_movement_id
+        WHERE i.stocktake_id = ? AND m.source_type = 'stocktake' AND m.source_document_id <> ?
+            AND m.store_id = ? AND m.warehouse_id = ?
+        ORDER BY m.id DESC LIMIT 1
+        """,
+        (document["id"], document["id"], document["store_id"], document["warehouse_id"]),
+    ).fetchone()
+    if conflict:
+        key = _stock_key(conflict)
+        balance = _balance_for_key(conn, document["store_id"], document["warehouse_id"], key)
+        raise StocktakeError(
+            "该商品在录入后已由另一张盘点单调整，请刷新账面数量并重新盘点此行",
+            409, code="STOCKTAKE_ALREADY_ADJUSTED", itemId=conflict["id"],
+            currentBookQuantity=float(_book_quantity(balance)), conflictingDocumentNo=conflict["source_document_no"],
+            **_public_key(key),
+        )
+
+    _apply_stocktake(conn, document, items)
+    conn.execute(
+        """
+        UPDATE inventory_stocktakes SET status = 'audited', version = version + 1,
+            audited_by = ?, audited_at = ? WHERE id = ? AND status = 'draft'
+        """,
+        (current_identity(), _now(), document["id"]),
+    )
+    return _stocktake_row(conn, document["id"])
+
+
 @inventory_stocktakes_bp.route("/inventory-stocktakes/<int:stocktake_id>/audit", methods=["POST"])
 @require_admin_permission(ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["stock_inbound"])
 def audit_stocktake(stocktake_id):
-    data = request.get_json(silent=True) or {}
     try:
+        data = _request_data()
         with get_db() as conn:
             _ensure_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
             document = _stocktake_row(conn, stocktake_id)
             if document["status"] == "audited":
                 return jsonify({"success": True, "message": "盘点单已审核", "stocktake": _serialize(conn, document)})
-            version = data.get("version")
-            if version is not None and int(version) != int(document["version"]):
-                raise StocktakeError("盘点单已被其他人修改，请刷新后重试", 409)
-            items = conn.execute(
-                "SELECT * FROM inventory_stocktake_items WHERE stocktake_id = ? ORDER BY id",
-                (stocktake_id,),
-            ).fetchall()
-            if any(item["counted_quantity"] is None or item["counted_movement_id"] is None for item in items):
-                raise StocktakeError("请先录入全部明细的实盘数量", 409)
-            _apply_stocktake(conn, document, items)
-            now = _now()
-            conn.execute(
-                """
-                UPDATE inventory_stocktakes SET status = 'audited', version = version + 1,
-                    audited_by = ?, audited_at = ? WHERE id = ? AND status = 'draft'
-                """,
-                (current_identity(), now, stocktake_id),
-            )
-            updated = conn.execute(
-                "SELECT * FROM inventory_stocktakes WHERE id = ?", (stocktake_id,)
-            ).fetchone()
+            _check_document_version(data, document)
+            updated = _audit_document(conn, document)
             return jsonify({"success": True, "message": "盘点审核成功，差异已调整", "stocktake": _serialize(conn, updated)})
     except StocktakeError as exc:
-        return jsonify({"success": False, "message": str(exc)}), exc.status
+        return exc.response()
     except Exception as exc:
         return jsonify({"success": False, "message": "盘点审核失败", "detail": str(exc)}), 500

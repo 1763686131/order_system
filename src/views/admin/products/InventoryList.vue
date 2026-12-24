@@ -43,10 +43,10 @@
         </div>
 
         <div class="action-buttons">
-          <button v-if="!isRawMaterial && canOpenStocktakes" class="btn btn-workflow" type="button" @click="openInventoryWorkflow('/admin/inventory/stocktakes')">
+          <button v-if="canOpenStocktakes" class="btn btn-workflow" type="button" @click="openInventoryWorkflow('/admin/inventory/stocktakes')">
             <ClipboardCheck :size="15" aria-hidden="true" />库存盘点
           </button>
-          <button v-if="!isRawMaterial && canOpenTransfers" class="btn btn-workflow" type="button" @click="openInventoryWorkflow('/admin/inventory/transfers')">
+          <button v-if="canOpenTransfers" class="btn btn-workflow" type="button" @click="openInventoryWorkflow('/admin/inventory/transfers')">
             <ArrowLeftRight :size="15" aria-hidden="true" />仓库调拨
           </button>
           <button class="btn btn-secondary icon-button" type="button" title="刷新列表" aria-label="刷新列表" :disabled="loading || deleting" @click="loadInventory">
@@ -833,6 +833,7 @@ const openInventoryWorkflow = path => {
   const query = {}
   if (storeId !== null && storeId !== undefined) query.storeId = String(storeId)
   if (filters.value.warehouseId !== null) query.warehouseId = String(filters.value.warehouseId)
+  if (isRawMaterial.value) query.productType = 'raw-material'
   void router.push({ path, query })
 }
 const getFormData = item => {

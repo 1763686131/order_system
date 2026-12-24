@@ -45,7 +45,8 @@ class InventoryStocktakeTests(unittest.TestCase):
 
         @self.app.before_request
         def set_user():
-            if request.headers.get("Test-Scope") == "warehouse-1":
+            scope = request.headers.get("Test-Scope")
+            if scope in ("warehouse-1", "entry-only"):
                 g.current_user = {
                     "id": 3,
                     "displayName": "仓库一",
@@ -56,7 +57,7 @@ class InventoryStocktakeTests(unittest.TestCase):
                     "warehouseIds": [1],
                     "permissions": [
                         ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stocktakes"],
-                        ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["stock_inbound"],
+                        *([ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["stock_inbound"]] if scope == "warehouse-1" else []),
                     ],
                 }
             else:
@@ -138,6 +139,171 @@ class InventoryStocktakeTests(unittest.TestCase):
                 (product, warehouse),
             ).fetchone()[0]
 
+    def _seed_raw(self, quantity):
+        with db.get_db() as conn:
+            db._ensure_raw_material_products_schema(conn)
+            unit_id = conn.execute("INSERT INTO units (name) VALUES ('千克')").lastrowid
+            conn.execute(
+                """
+                INSERT INTO raw_material_products (id, code, name, specification, unit_id, warehouse_id, store_ids, enabled)
+                VALUES (1, 'RM-001', '原料甲', '粉末', ?, 1, '[1]', 1)
+                """,
+                (unit_id,),
+            )
+            conn.execute(
+                """
+                INSERT INTO stock_balances (product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no, quantity)
+                VALUES ('raw-material', 1, 0, 1, 1, 'A-02', 'RM-B1', ?)
+                """,
+                (quantity,),
+            )
+
+    def _options(self, **query):
+        response = self.client.get("/api/inventory-stocktakes/options", query_string={"storeId": 1, "warehouseId": 1, **query})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        return response.get_json()["data"]
+
+    def _selected_payload(self, *items, request_key="selected-count-1", posted=True):
+        return {
+            "storeId": 1,
+            "warehouseId": 1,
+            "documentDate": "2026-12-24",
+            "requestKey": request_key,
+            "remark": "年末抽盘",
+            "items": list(items),
+            "postStock": posted,
+        }
+
+    def test_picker_includes_real_batch_and_zero_book_catalog_in_same_warehouse(self):
+        self._seed_finished(-4, bin_code="A-01", batch_no="FG-B1")
+        self._seed_raw(7)
+        options = self._options()
+        by_product = {(option["productType"], option["productId"], option["batchNo"]): option for option in options}
+        finished = by_product[("finished-product", 1, "FG-B1")]
+        self.assertEqual((finished["binCode"], finished["bookQuantity"]), ("A-01", -4))
+        self.assertIsNotNone(finished["balanceId"])
+        zero = by_product[("finished-product", 2, "")]
+        self.assertEqual(zero["bookQuantity"], 0)
+        self.assertIsNone(zero["balanceId"])
+        raw_options = self._options(productType="raw-material", search="RM-B1")
+        self.assertEqual(len(raw_options), 1)
+        self.assertEqual(
+            (raw_options[0]["productName"], raw_options[0]["specification"], raw_options[0]["unit"], raw_options[0]["bookQuantity"]),
+            ("原料甲", "粉末", "千克", 7),
+        )
+        response = self.client.get(
+            "/api/inventory-stocktakes/options?storeId=1&warehouseId=2",
+            headers={"Test-Scope": "warehouse-1"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_selected_save_posts_only_entered_rows_and_is_idempotent(self):
+        self._seed_finished(100)
+        self._seed_finished(18, product=2)
+        self._seed_raw(7)
+        by_product = {(option["productType"], option["productId"]): option for option in self._options()}
+        payload = self._selected_payload(
+            {**by_product["finished-product", 1], "countedQuantity": 97, "remark": "外箱破损"},
+            {**by_product["raw-material", 1], "countedQuantity": 0},
+        )
+        response = self.client.post("/api/inventory-stocktakes", json=payload)
+        self.assertEqual(response.status_code, 201, response.get_json())
+        posted = response.get_json()["stocktake"]
+        self.assertEqual(posted["status"], "audited")
+        self.assertEqual(posted["remark"], "年末抽盘")
+        self.assertEqual(
+            [(item["productType"], item["snapshotQuantity"], item["countedQuantity"], item["appliedDifference"], item["remark"])
+             for item in posted["items"]],
+            [("finished-product", 100, 97, -3, "外箱破损"), ("raw-material", 7, 0, -7, "")],
+        )
+        retry = self.client.post("/api/inventory-stocktakes", json=payload)
+        self.assertEqual(retry.status_code, 200, retry.get_json())
+        self.assertEqual(retry.get_json()["stocktake"]["id"], posted["id"])
+        changed = self.client.post("/api/inventory-stocktakes", json={**payload, "remark": "别的备注"})
+        self.assertEqual(changed.status_code, 409, changed.get_json())
+        self.assertEqual(changed.get_json()["code"], "STOCKTAKE_REQUEST_KEY_REUSED")
+        self.assertEqual(self._balance(), 97)
+        self.assertEqual(self._balance(product=2), 18)
+        with db.get_db() as conn:
+            self.assertEqual(conn.execute("SELECT quantity FROM stock_balances WHERE product_type='raw-material'").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM stock_movements WHERE source_type='stocktake'").fetchone()[0], 2)
+
+    def test_selected_save_rejects_stale_book_without_saving_any_line(self):
+        self._seed_finished(100)
+        options = {option["productId"]: option for option in self._options()}
+        self._movement("out", 10)
+        payload = self._selected_payload(
+            {**options[2], "countedQuantity": 5},
+            {**options[1], "countedQuantity": 97},
+        )
+        response = self.client.post("/api/inventory-stocktakes", json=payload)
+        self.assertEqual(response.status_code, 409, response.get_json())
+        response_body = response.get_json()
+        self.assertEqual(response_body["code"], "STOCKTAKE_BOOK_CHANGED")
+        self.assertEqual((response_body["productId"], response_body["currentBookQuantity"]), (1, 90))
+        self.assertEqual(self.client.get("/api/inventory-stocktakes").get_json()["items"], [])
+        with db.get_db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM stock_movements WHERE source_type='stocktake'").fetchone()[0], 0)
+            self.assertIsNone(conn.execute("SELECT quantity FROM stock_balances WHERE product_id=2").fetchone())
+
+    def test_entry_only_user_saves_complete_document_then_auditor_posts(self):
+        self._seed_finished(10)
+        option = next(option for option in self._options() if option["productId"] == 1)
+        payload = self._selected_payload({**option, "countedQuantity": 8, "remark": "初盘"})
+        headers = {"Test-Scope": "entry-only"}
+        denied = self.client.post("/api/inventory-stocktakes", json=payload, headers=headers)
+        self.assertEqual(denied.status_code, 403, denied.get_json())
+        self.assertEqual(self.client.get("/api/inventory-stocktakes").get_json()["items"], [])
+
+        draft = self.client.post("/api/inventory-stocktakes", json={**payload, "postStock": False}, headers=headers)
+        self.assertEqual(draft.status_code, 201, draft.get_json())
+        record = draft.get_json()["stocktake"]
+        self.assertEqual(record["status"], "draft")
+        self.assertEqual(self._balance(), 10)
+        summary = self.client.get("/api/inventory-stocktakes", headers=headers).get_json()["items"][0]
+        self.assertEqual((summary["itemCount"], summary["countedItemCount"]), (1, 1))
+
+        self._movement("in", 3)
+        post_data = {
+            "version": record["version"],
+            "items": [{"itemId": record["items"][0]["id"], "remark": "复核无误"}],
+            "postStock": True,
+        }
+        denied_put = self.client.put(f"/api/inventory-stocktakes/{record['id']}/items", json=post_data, headers=headers)
+        self.assertEqual(denied_put.status_code, 403, denied_put.get_json())
+        approved = self.client.put(f"/api/inventory-stocktakes/{record['id']}/items", json=post_data)
+        self.assertEqual(approved.status_code, 200, approved.get_json())
+        completed = approved.get_json()["stocktake"]
+        self.assertEqual(completed["status"], "audited")
+        self.assertEqual(completed["items"][0]["remark"], "复核无误")
+        self.assertEqual(self._balance(), 11)
+
+    def test_overlapping_documents_require_recount_after_first_adjusts_same_stock(self):
+        self._seed_finished(10)
+        draft = self._create()
+        draft = self._save_counts(draft, (draft["items"][0], 8))
+        option = next(option for option in self._options() if option["productId"] == 1)
+        posted = self.client.post("/api/inventory-stocktakes", json=self._selected_payload({**option, "countedQuantity": 8}))
+        self.assertEqual(posted.status_code, 201, posted.get_json())
+        result = self.client.put(
+            f"/api/inventory-stocktakes/{draft['id']}/items",
+            json={"items": [], "version": draft["version"], "postStock": True},
+        )
+        self.assertEqual(result.status_code, 409, result.get_json())
+        self.assertEqual(result.get_json()["code"], "STOCKTAKE_ALREADY_ADJUSTED")
+        self.assertEqual(self._balance(), 8)
+        recount = self.client.put(
+            f"/api/inventory-stocktakes/{draft['id']}/items",
+            json={
+                "items": [{"itemId": draft["items"][0]["id"], "countedQuantity": 8, "bookQuantity": 8, "recount": True}],
+                "version": draft["version"],
+                "postStock": True,
+            },
+        )
+        self.assertEqual(recount.status_code, 200, recount.get_json())
+        self.assertEqual(recount.get_json()["stocktake"]["items"][0]["appliedDifference"], 0)
+        self.assertEqual(self._balance(), 8)
+
     def test_draft_does_not_adjust_stock_and_audit_is_idempotent(self):
         self._seed_finished(100)
         stocktake = self._create()
@@ -186,6 +352,46 @@ class InventoryStocktakeTests(unittest.TestCase):
         self.assertEqual(item["productCode"], "SKU-001")
         self.assertEqual(item["variantName"], "红色 / 大号")
         self.assertEqual(item["unit"], "盒")
+
+    def test_draft_can_add_finished_and_raw_products_not_in_snapshot(self):
+        with db.get_db() as conn:
+            db._ensure_raw_material_products_schema(conn)
+            conn.execute(
+                "INSERT INTO raw_material_products (id, code, name, enabled) VALUES (1, 'RM-001', '原料甲', 1)"
+            )
+        stocktake = self._create()
+        response = self.client.put(
+            f"/api/inventory-stocktakes/{stocktake['id']}/items",
+            json={
+                "version": stocktake["version"],
+                "items": [],
+                "newItems": [
+                    {"productType": "finished-product", "productId": 2, "countedQuantity": 8},
+                    {"productType": "raw-material", "productId": 1, "countedQuantity": 12},
+                ],
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        saved = response.get_json()["stocktake"]
+        self.assertEqual(
+            {(item["productType"], item["productId"], item["countedQuantity"]) for item in saved["items"]},
+            {("finished-product", 2, 8), ("raw-material", 1, 12)},
+        )
+
+        audit = self.client.post(
+            f"/api/inventory-stocktakes/{stocktake['id']}/audit",
+            json={"version": saved["version"]},
+        )
+        self.assertEqual(audit.status_code, 200, audit.get_json())
+        with db.get_db() as conn:
+            quantities = {
+                (row["product_type"], row["product_id"]): row["quantity"]
+                for row in conn.execute(
+                    "SELECT product_type, product_id, quantity FROM stock_balances WHERE product_id IN (1, 2)"
+                )
+            }
+        self.assertEqual(quantities[("finished-product", 2)], 8)
+        self.assertEqual(quantities[("raw-material", 1)], 12)
 
     def test_movements_during_count_are_rebased_and_later_moves_are_preserved(self):
         self._seed_finished(100)
