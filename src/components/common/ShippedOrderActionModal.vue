@@ -1242,7 +1242,10 @@ const submitEditShipOrder = async () => {
   const carrier = carrierName.value.trim()
   const no = logisticsNo.value.trim()
   const method = shippingMethod.value
-  const recording = creating || currentMode.value === 'entry'
+  // 已审核销售单录物流时仅更新物流字段，保留原订单状态和审核状态。
+  const recording = creating || (
+    currentMode.value === 'entry' && Number(targetOrderLocal?.audit_state) !== 1
+  )
   const payload = {
     shipping_method: Number(method),
     shipping_custom: method === '4' ? shippingCustom.value.trim() : '',

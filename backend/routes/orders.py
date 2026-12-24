@@ -871,10 +871,10 @@ def update_order_audit_state(order_id, audited):
                     "success": False,
                     "message": "旧结构订单不支持销售单审核"
                 }), 409
-            if order['status'] != 'shipped':
+            if order['status'] not in {'shipped', 'completed'}:
                 return jsonify({
                     "success": False,
-                    "message": "只有已发货销售订单可以审核或反审核"
+                    "message": "只有已发货或已完成的销售订单可以审核或反审核"
                 }), 409
 
             if audited:
@@ -1236,7 +1236,7 @@ def update_order_status_only(order_id, req_data):
                 raise SalesStockError('单据的发货状态已变更，请刷新后再操作', code='stock_revision_changed')
         if _has_order_goods(changed_order) and ns is not None and req_data.get('audit_state'):
             return jsonify(success=False, message='销售订单审核请单独提交审核操作'), 400
-        if ns is not None and changed_order['audit_state'] == 1:
+        if transition and changed_order['audit_state'] == 1:
             return jsonify(success=False, message='已过账单据请先反审核，再修改订单状态'), 409
 
         user = get_current_user()

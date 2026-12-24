@@ -1009,7 +1009,7 @@
                 {{ orderActionLoading === 'force-complete' ? '处理中...' : '完成' }}
               </button>
               <div
-                v-else-if="mode === 'finance' && order.status === 'shipped' && !isOrderAudited(order) && mobileAuditOrderId === order.id && canAuditOrder(order)"
+                v-else-if="mode === 'finance' && isAuditableSalesOrder(order) && !isOrderAudited(order) && mobileAuditOrderId === order.id && canAuditOrder(order)"
                 class="audit-slide-row mobile-audit-slide-row"
               >
                 <div
@@ -1048,21 +1048,21 @@
                 </button>
               </div>
               <button
-                v-else-if="mode === 'finance' && order.status === 'shipped' && !isOrderAudited(order)"
+                v-else-if="mode === 'finance' && isAuditableSalesOrder(order) && !isOrderAudited(order)"
                 class="mobile-order-action button-audit"
                 type="button"
                 :disabled="orderActionLoading !== '' || !canAuditOrder(order)"
-                :title="canAuditOrder(order) ? '向右滑动确认审核' : '仅支持审核已发货的销售订单，且需具备审核权限'"
+                :title="canAuditOrder(order) ? '向右滑动确认审核' : '仅支持审核已发货或已完成的销售订单，且需具备审核权限'"
                 @click="handleMobileAuditOrder(order, $event)"
               >
                 <Check aria-hidden="true" />审核
               </button>
               <button
-                v-else-if="mode === 'finance' && order.status === 'shipped' && isOrderAudited(order)"
+                v-else-if="mode === 'finance' && isAuditableSalesOrder(order) && isOrderAudited(order)"
                 class="mobile-order-action button-reverse-audit"
                 type="button"
                 :disabled="orderActionLoading !== '' || !canReverseAuditOrder(order)"
-                :title="canReverseAuditOrder(order) ? '撤销订单审核' : '仅支持撤销已发货销售订单的审核，且需具备反审核权限'"
+                :title="canReverseAuditOrder(order) ? '撤销订单审核' : '仅支持撤销已发货或已完成销售订单的审核，且需具备反审核权限'"
                 @click="handleReverseAuditOrder(order)"
               >
                 <RotateCcw aria-hidden="true" /><span>{{ orderActionLoading === 'reverse-audit' ? '撤销中...' : '撤销审核' }}</span>
@@ -1076,7 +1076,7 @@
                 <FileText aria-hidden="true" />
                 详情
               </button>
-              <template v-if="!(mode === 'finance' && order.status === 'shipped' && mobileAuditOrderId === order.id && canAuditOrder(order))">
+              <template v-if="!(mode === 'finance' && isAuditableSalesOrder(order) && mobileAuditOrderId === order.id && canAuditOrder(order))">
                 <button
                   class="mobile-order-action"
                   type="button"
@@ -1190,7 +1190,7 @@
           修改订单
         </button>
         <button
-          v-if="mode === 'finance' && canReopenSalesOrders && actionMenuOrder.status === 'completed'"
+          v-if="mode === 'finance' && canReopenCompletedOrder(actionMenuOrder)"
           type="button"
           role="menuitem"
           @click="runActionMenuAction('reopen', actionMenuOrder)"
@@ -1590,8 +1590,7 @@
                 <button
                   v-if="
                     mode === 'finance' &&
-                    canReopenSalesOrders &&
-                    selectedOrder.status === 'completed'
+                    canReopenCompletedOrder(selectedOrder)
                   "
                   class="button button-reverse-audit"
                   type="button"
@@ -2824,6 +2823,7 @@ const isNewOrder = (order) => {
 const isSalesOrder = (order) => {
   return Boolean(String(order?.order_number || '').trim()) && isNewOrder(order)
 }
+const isAuditableSalesOrder = (order) => ['shipped', 'completed'].includes(order?.status)
 
 const isOrderAudited = (order) => Number(order?.audit_state) === 1
 const isSalesOrderLocked = (order) => isSalesOrder(order) && isOrderAudited(order)
@@ -3801,9 +3801,13 @@ const handleLogisticsAction = (order) => {
 const canAuditOrder = (order) => {
   return canAuditSalesOrders.value &&
     isSalesOrder(order) &&
-    order?.status === 'shipped' &&
+    isAuditableSalesOrder(order) &&
     !isOrderAudited(order)
 }
+
+const canReopenCompletedOrder = (order) => canReopenSalesOrders.value &&
+  order?.status === 'completed' &&
+  !isOrderAudited(order)
 
 const hasRowMenuActions = (order) => (
   (props.mode === 'logistics' && canEditLogistics(order)) ||
@@ -3811,7 +3815,7 @@ const hasRowMenuActions = (order) => (
     props.mode === 'finance' &&
     (
       (canEditSalesOrders.value && isSalesOrder(order) && !isOrderAudited(order)) ||
-      (canReopenSalesOrders.value && order.status === 'completed') ||
+      canReopenCompletedOrder(order) ||
       canAuditOrder(order)
     )
   )
@@ -3820,12 +3824,12 @@ const hasRowMenuActions = (order) => (
 const canReverseAuditOrder = (order) => {
   return canReverseAuditSalesOrders.value &&
     isSalesOrder(order) &&
-    order?.status === 'shipped' &&
+    isAuditableSalesOrder(order) &&
     isOrderAudited(order)
 }
 
 const updateOrderAuditState = async (order, audited) => {
-  if (!isSalesOrder(order) || order.status !== 'shipped') return
+  if (!isSalesOrder(order) || !isAuditableSalesOrder(order)) return
 
   const actionLabel = audited ? '审核' : '反审核'
   const nextStatusLabel = audited ? '已过帐' : getStatusText({ ...order, audit_state: 0 })
@@ -4028,7 +4032,7 @@ const toggleActionMenu = (order, event) => {
   const menuItemCount = props.mode === 'logistics'
     ? 1
     : Number(canEditSalesOrders.value && isSalesOrder(order) && !isOrderAudited(order)) +
-      Number(canReopenSalesOrders.value && order.status === 'completed') +
+      Number(canReopenCompletedOrder(order)) +
       Number(canAuditOrder(order))
   const menuHeight = menuItemCount * 36 + 12
   actionMenuTrigger = trigger
@@ -4064,8 +4068,7 @@ const runActionMenuAction = (action, order) => {
 }
 
 const handleUncompleteOrder = async (order) => {
-  if (!canReopenSalesOrders.value) return
-  if (!order || order.status !== 'completed') return
+  if (!canReopenCompletedOrder(order)) return
   const confirmed = await requestConfirmation({
     title: '确认撤销完成',
     message: `确定撤销订单 ${order.order_number || order.id} 的已完成状态吗？`,
