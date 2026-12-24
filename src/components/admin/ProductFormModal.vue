@@ -355,6 +355,9 @@
                       </div>
                     </div>
                   </div>
+                  <p v-if="legacyAttributeSelectionWarning" class="attribute-restore-warning" role="status">
+                    该商品的旧规格未记录属性维度，无法准确自动恢复。请核对并重新勾选属性后保存。
+                  </p>
                 </div>
               </div>
 
@@ -930,8 +933,10 @@ const selectedAttributes = computed(() => {
   return attributesList.value.filter(attr => attr.selected)
 })
 
-// 生成当前选中的属性组合名称
-const selectedAttributeCombinationNames = computed(() => {
+const legacyAttributeSelectionWarning = ref(false)
+
+// 规格名称用于展示，维度和选项 ID 用于准确匹配，避免跨维度同名选项混淆。
+const selectedAttributeCombinationDefinitions = computed(() => {
   const selected = selectedAttributes.value
   if (selected.length === 0) return []
 
@@ -943,21 +948,49 @@ const selectedAttributeCombinationNames = computed(() => {
   // 如果有任何属性没有选中选项，返回空
   if (selectedOptions.some(opts => opts.length === 0)) return []
 
-  // 生成笛卡尔积组合
-  return cartesianProduct(selectedOptions).map(combo => combo.map(opt => opt.name).join(' / '))
+  return cartesianProduct(selectedOptions).map(combo => ({
+    name: combo.map(opt => opt.name).join(' / '),
+    attributeSelections: combo.map((option, index) => ({
+      attributeId: Number(selected[index].id),
+      optionId: Number(option.id)
+    }))
+  }))
 })
 
+const attributeSelectionKey = selections => (Array.isArray(selections) ? selections : [])
+  .map(selection => ({
+    attributeId: Number(selection?.attributeId),
+    optionId: Number(selection?.optionId)
+  }))
+  .filter(selection => Number.isInteger(selection.attributeId) && selection.attributeId > 0
+    && Number.isInteger(selection.optionId) && selection.optionId > 0)
+  .sort((left, right) => left.attributeId - right.attributeId)
+  .map(selection => `${selection.attributeId}:${selection.optionId}`)
+  .join('|')
+
 // 把当前组合物化到表单数据，确保价格、条码和换算编辑都能响应并保存。
-watch(selectedAttributeCombinationNames, names => {
+watch(selectedAttributeCombinationDefinitions, definitions => {
   const existing = Array.isArray(formData.attributeCombinations) ? formData.attributeCombinations : []
-  const existingByName = new Map(existing.map(combo => [combo.name, combo]))
+  const existingBySelection = new Map()
+  const legacyByName = new Map()
+  const duplicateLegacyNames = new Set()
+  existing.forEach(combo => {
+    const key = attributeSelectionKey(combo?.attributeSelections)
+    if (key) existingBySelection.set(key, combo)
+    else if (legacyByName.has(combo?.name)) duplicateLegacyNames.add(combo?.name)
+    else legacyByName.set(combo?.name, combo)
+  })
+  duplicateLegacyNames.forEach(name => legacyByName.delete(name))
   const validIds = existing.map(combo => Number(combo?.id)).filter(id => Number.isInteger(id) && id > 0)
   let nextId = Math.max(0, ...validIds) + 1
   const usedIds = new Set()
 
   const current = [...existing]
-  names.forEach(name => {
-    const combo = existingByName.get(name)
+  let addedCombination = false
+  definitions.forEach(definition => {
+    const { name, attributeSelections } = definition
+    const key = attributeSelectionKey(attributeSelections)
+    const combo = existingBySelection.get(key) || legacyByName.get(name)
     let id = Number(combo?.id)
     if (!Number.isInteger(id) || id <= 0 || usedIds.has(id)) {
       while (usedIds.has(nextId)) nextId += 1
@@ -968,6 +1001,8 @@ watch(selectedAttributeCombinationNames, names => {
 
     if (combo) {
       combo.id = id
+      combo.name = name
+      combo.attributeSelections = attributeSelections.map(selection => ({ ...selection }))
       if (!Array.isArray(combo.unitConversions)) combo.unitConversions = []
       return
     }
@@ -975,6 +1010,7 @@ watch(selectedAttributeCombinationNames, names => {
     const newCombo = {
       id,
       name,
+      attributeSelections: attributeSelections.map(selection => ({ ...selection })),
       purchasePrice: '',
       wholesalePrice: '',
       retailPrice: '',
@@ -985,17 +1021,25 @@ watch(selectedAttributeCombinationNames, names => {
       barcodeEnabled: false
     }
     current.push(newCombo)
-    existingByName.set(name, newCombo)
+    existingBySelection.set(key, newCombo)
+    addedCombination = true
   })
-  if (current.length !== existing.length || existing.some(combo => !Number.isInteger(Number(combo?.id)) || Number(combo.id) <= 0)) {
+  if (addedCombination || existing.some(combo => !Number.isInteger(Number(combo?.id)) || Number(combo.id) <= 0)) {
     formData.attributeCombinations = current
   }
 }, { immediate: true })
 
 // 属性组合直接使用表单中的响应式对象，改动会保留在单据提交数据中。
 const selectedAttributeCombinations = computed(() => {
-  const byName = new Map(formData.attributeCombinations.map(combo => [combo.name, combo]))
-  return selectedAttributeCombinationNames.value.map(name => byName.get(name)).filter(Boolean)
+  const bySelection = new Map(formData.attributeCombinations.map(combo => [
+    attributeSelectionKey(combo?.attributeSelections), combo
+  ]).filter(([key]) => key))
+  return selectedAttributeCombinationDefinitions.value.map(definition => {
+    const key = attributeSelectionKey(definition.attributeSelections)
+    return bySelection.get(key) || formData.attributeCombinations.find(combo => (
+      !attributeSelectionKey(combo?.attributeSelections) && combo?.name === definition.name
+    ))
+  }).filter(Boolean)
 })
 
 const findSelectedCombination = combinationId => selectedAttributeCombinations.value.find(
@@ -1525,33 +1569,70 @@ const open = (product = null) => {
 const restoreAttributeSelections = (combinations) => {
   if (!combinations || combinations.length === 0) return
 
-  // 从属性组合中提取所有使用的属性和选项
-  const usedAttributes = new Set()
-  const usedOptions = new Set()
-
-  combinations.forEach(combo => {
-    // 属性组合名称格式：颜色 / 尺寸
-    const parts = combo.name.split(' / ')
-    parts.forEach(part => {
-      usedOptions.add(part.trim())
-    })
-  })
-
-  // 遍历属性列表，标记选中状态
   attributesList.value.forEach(attr => {
-    let hasSelectedOption = false
+    attr.selected = false
+    attr.options.forEach(option => { option.selected = false })
+  })
+  legacyAttributeSelectionWarning.value = false
 
-    attr.options.forEach(option => {
-      if (usedOptions.has(option.name)) {
-        option.selected = true
-        hasSelectedOption = true
-      }
-    })
+  const restoreSelection = selection => {
+    const attribute = attributesList.value.find(attr => String(attr.id) === String(selection?.attributeId))
+    const option = attribute?.options.find(item => String(item.id) === String(selection?.optionId))
+    if (!attribute || !option) return false
+    attribute.selected = true
+    option.selected = true
+    return true
+  }
 
-    // 如果该属性有选中的选项，则选中该属性
-    if (hasSelectedOption) {
-      attr.selected = true
+  const legacyCombinations = []
+  combinations.forEach(combo => {
+    const selections = Array.isArray(combo?.attributeSelections) ? combo.attributeSelections : []
+    if (selections.length) {
+      selections.forEach(restoreSelection)
+      return
     }
+    legacyCombinations.push(combo)
+  })
+  if (!legacyCombinations.length) return
+
+  // 旧数据只有拼接名称。只有当所有组合能唯一对应到一组维度时才自动恢复。
+  const rows = legacyCombinations.map(combo => String(combo?.name || '').split(' / ').map(part => part.trim()))
+  const columnCount = rows[0]?.length || 0
+  if (!columnCount || rows.some(row => row.length !== columnCount || row.some(part => !part))) {
+    legacyAttributeSelectionWarning.value = true
+    return
+  }
+
+  const candidatesByPosition = Array.from({ length: columnCount }, (_, position) => (
+    attributesList.value
+      .map((attribute, index) => ({ attribute, index }))
+      .filter(({ attribute }) => rows.every(row => (
+        attribute.options.some(option => option.name === row[position])
+      )))
+  ))
+  const mappings = []
+  const findMappings = (position, lastIndex, selected) => {
+    if (mappings.length > 1) return
+    if (position === columnCount) {
+      mappings.push([...selected])
+      return
+    }
+    candidatesByPosition[position].forEach(candidate => {
+      if (candidate.index <= lastIndex) return
+      findMappings(position + 1, candidate.index, [...selected, candidate.attribute])
+    })
+  }
+  findMappings(0, -1, [])
+
+  if (mappings.length !== 1) {
+    legacyAttributeSelectionWarning.value = true
+    return
+  }
+
+  mappings[0].forEach((attribute, position) => {
+    attribute.selected = true
+    const names = new Set(rows.map(row => row[position]))
+    attribute.options.forEach(option => { option.selected = names.has(option.name) })
   })
 }
 
@@ -4212,6 +4293,17 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.attribute-restore-warning {
+  margin: 10px 0 0;
+  padding: 9px 11px;
+  border: 1px solid #f2d49a;
+  border-radius: 8px;
+  background: #fff9eb;
+  color: #8a5a12;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .attr-group-card {
