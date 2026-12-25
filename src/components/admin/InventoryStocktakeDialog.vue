@@ -13,9 +13,6 @@
             <ClipboardList :size="19" aria-hidden="true" />
             <h2 id="stocktake-dialog-title">{{ title }}</h2>
             <span v-if="readOnly" class="posted-tag">已过账</span>
-            <button v-if="editable" class="sheet-button primary choose-button" type="button" :disabled="!canPick" @click="openPicker(null, $event.currentTarget)">
-              <Plus :size="15" aria-hidden="true" />选择商品
-            </button>
           </div>
           <button class="close-button" type="button" aria-label="关闭盘点单" title="关闭" :disabled="busy" @click="requestClose">
             <X :size="20" aria-hidden="true" />
@@ -87,13 +84,13 @@
               <table v-table-layout="lineTableLayout" class="products-table" aria-label="盘点商品明细">
                 <colgroup>
                   <col data-column-key="index" data-min-width="36" class="index-col" /><col data-column-key="actions" data-min-width="59" class="action-col" /><col data-column-key="product" data-min-width="96" class="product-col" /><col data-column-key="attribute" class="attribute-col" />
-                  <col data-column-key="specification" class="spec-col" /><col data-column-key="unit" class="unit-col" /><col data-column-key="warehouse" class="warehouse-col" /><col data-column-key="batch-location" class="batch-col" />
+                  <col data-column-key="specification" class="spec-col" /><col data-column-key="unit" class="unit-col" /><col data-column-key="warehouse" class="warehouse-col" /><col data-column-key="category" class="category-col" /><col data-column-key="batch-location" class="batch-col" />
                   <col data-column-key="book" class="book-col" /><col data-column-key="counted" class="count-col" /><col data-column-key="result" class="result-col" /><col data-column-key="difference" class="diff-col" /><col data-column-key="remark" class="remark-col" />
                 </colgroup>
                 <thead>
                   <tr>
                     <th data-column-key="index" scope="col" class="center">序号</th><th data-column-key="actions" scope="col" class="center" :data-column-hideable="editable ? 'false' : undefined">操作</th><th data-column-key="product" scope="col" data-column-hideable="false">商品信息 <b v-if="editable">*</b></th>
-                    <th data-column-key="attribute" scope="col">辅助属性</th><th data-column-key="specification" scope="col">规格型号</th><th data-column-key="unit" scope="col">单位</th><th data-column-key="warehouse" scope="col">所属仓库</th><th data-column-key="batch-location" scope="col">批次 / 库位</th>
+                    <th data-column-key="attribute" scope="col">型号编码</th><th data-column-key="specification" scope="col">属性规格</th><th data-column-key="unit" scope="col">单位</th><th data-column-key="warehouse" scope="col">所属仓库</th><th data-column-key="category" scope="col">分类</th><th data-column-key="batch-location" scope="col">批次 / 库位</th>
                     <th data-column-key="book" scope="col" class="numeric">账面数量</th><th data-column-key="counted" scope="col" class="numeric" data-min-width="76" :data-column-hideable="editable ? 'false' : undefined">实际数量 <b v-if="editable">*</b></th><th data-column-key="result" scope="col">盈亏类型</th>
                     <th data-column-key="difference" scope="col" class="numeric">盈亏数量</th><th data-column-key="remark" scope="col">行备注</th>
                   </tr>
@@ -118,12 +115,28 @@
                         @keydown.down.prevent="openPicker(row, $event.currentTarget)"
                       />
                       <strong v-else class="product-name" :title="row.product?.productName">{{ row.product?.productName }}</strong>
-                      <span v-if="row.product" class="product-meta"><span class="product-type" :class="{ raw: row.product.productType === 'raw-material' }">{{ typeLabel(row.product.productType) }}</span><small :title="row.product.productCode">{{ row.product.productCode }}</small></span>
                     </td>
-                    <td :title="row.product?.variantName"><span class="cell-text">{{ row.product?.variantName || (row.product ? '—' : '') }}</span></td>
-                    <td :title="row.product?.specification"><span class="cell-text">{{ row.product?.specification || (row.product ? '—' : '') }}</span></td>
+                    <td :title="row.product?.modelCode || row.product?.productCode"><span class="cell-text">{{ row.product?.modelCode || row.product?.productCode || (row.product ? '—' : '') }}</span></td>
+                    <td :title="row.product?.attributeSpecification || row.product?.variantName">
+                      <select v-if="editable && row.product && !row.itemId && variantOptions(row).length > 1"
+                        class="variant-entry" :value="Number(row.product.selectedVariantId ?? row.product.variantId) || 0" :disabled="busy"
+                        :aria-label="`第 ${index + 1} 行属性规格`" @change="changeVariant(row, $event.target.value)">
+                        <option v-for="variant in variantOptions(row)" :key="variant.variantId" :value="variant.variantId">
+                          {{ variant.name || (variant.variantId ? `属性 #${variant.variantId}` : '无属性') }}
+                        </option>
+                      </select>
+                      <select v-else-if="editable && row.product && !row.itemId && variantOptions(row).length === 1"
+                        class="variant-entry" :value="Number(row.product.selectedVariantId ?? row.product.variantId) || 0" :disabled="busy"
+                        :aria-label="`第 ${index + 1} 行属性规格`" @change="changeVariant(row, $event.target.value)">
+                        <option v-for="variant in variantOptions(row)" :key="variant.variantId" :value="variant.variantId">
+                          {{ variant.name || (variant.variantId ? `属性 #${variant.variantId}` : '无属性') }}
+                        </option>
+                      </select>
+                      <span v-else class="cell-text">{{ row.product?.attributeSpecification || row.product?.variantName || (row.product ? '—' : '') }}</span>
+                    </td>
                     <td>{{ row.product?.unit || (row.product ? '—' : '') }}</td>
                     <td><span class="cell-text" :title="row.product ? warehouseName(form.warehouseId) : ''">{{ row.product ? warehouseName(form.warehouseId) : '' }}</span></td>
+                    <td><span class="cell-text" :title="row.product?.categoryName">{{ row.product?.categoryName || (row.product ? '—' : '') }}</span></td>
                     <td class="batch-cell">
                       <span class="cell-text" :title="row.product?.batchNo">{{ row.product?.batchNo || (row.product && !row.product.binCode ? '—' : '') }}</span>
                       <small v-if="row.product?.binCode" class="cell-text" :title="row.product.binCode">{{ row.product.binCode }}</small>
@@ -140,11 +153,11 @@
                       <span v-else class="cell-text" :title="row.remark">{{ row.remark }}</span>
                     </td>
                   </tr>
-                  <tr v-if="readOnly && !rows.length"><td class="empty-cell" colspan="13">这张盘点单没有商品明细。</td></tr>
+                  <tr v-if="readOnly && !rows.length"><td class="empty-cell" colspan="14">这张盘点单没有商品明细。</td></tr>
                 </tbody>
                 <tfoot>
                   <tr>
-                    <th scope="row" colspan="8">合计 <small>{{ countedRows.length }} / {{ selectedRows.length }} 行已录入</small></th>
+                    <th scope="row" colspan="9">合计 <small>{{ countedRows.length }} / {{ selectedRows.length }} 行已录入</small></th>
                     <td class="numeric" :title="bookTotals.title">{{ bookTotals.label }}</td>
                     <td class="numeric" :title="countTotals.title">{{ countTotals.label }}</td>
                     <td></td><td class="numeric" :title="diffTotals.title">{{ diffTotals.label }}</td><td></td>
@@ -222,7 +235,8 @@ const willPost = computed(() => userStore.hasPerm('admin.inventory.stock_inbound
 const filteredOptions = computed(() => {
   const terms = picker.keyword.toLocaleLowerCase().split(/\s+/).filter(Boolean)
   return options.value.filter(option => option.productType === picker.type && terms.every(term =>
-    [option.productName, option.productCode, option.specification, option.variantName, option.batchNo, option.binCode]
+    [option.productName, option.productCode, option.modelCode,
+      option.attributeSpecification || option.variantName, option.categoryName, option.batchNo, option.binCode]
       .some(value => String(value ?? '').toLocaleLowerCase().includes(term))))
 })
 const pickerItems = computed(() => filteredOptions.value.slice(0, 100))
@@ -359,7 +373,65 @@ function focusNextCount(index) {
   } else if (canPick.value) addRow(index)
 }
 function optionKey(option) {
-  return JSON.stringify([option.productType, Number(option.productId), Number(option.variantId) || 0, option.batchNo || '', option.binCode || ''])
+  return JSON.stringify([option.productType, Number(option.productId), Number(option.stockVariantId ?? option.variantId) || 0, option.batchNo || '', option.binCode || ''])
+}
+function variantOptions(row) {
+  if (!row.product) return []
+  if (row.product.attributeStockMerged && Array.isArray(row.product.attributeOptions) && row.product.attributeOptions.length) {
+    return row.product.attributeOptions
+      .filter(option => Number(option.variantId) === Number(row.product.selectedVariantId)
+        || !isUsedByAnotherRow({ ...row.product, variantId: option.variantId, stockVariantId: 0 }, row.key))
+      .map(option => ({ ...option, attributeSpecification: option.name, variantName: option.name }))
+  }
+  const byVariant = new Map()
+  options.value
+    .filter(option => option.productType === row.product.productType && Number(option.productId) === Number(row.product.productId))
+    .filter(option => !isUsedByAnotherRow(option, row.key))
+    .forEach(option => {
+      const variantId = Number(option.selectedVariantId ?? option.variantId) || 0
+      const current = byVariant.get(variantId)
+      if (!current || (option.batchNo === row.product.batchNo && option.binCode === row.product.binCode)) {
+        byVariant.set(variantId, option)
+      }
+    })
+  return [...byVariant.values()]
+}
+function changeVariant(row, value) {
+  const variantId = Number(value) || 0
+  if (row.product?.attributeStockMerged && Array.isArray(row.product.attributeOptions) && row.product.attributeOptions.length) {
+    const selected = row.product.attributeOptions.find(option => Number(option.variantId) === variantId)
+    if (!selected) return
+    row.product = {
+      ...row.product,
+      variantId: Number(row.product.stockVariantId ?? row.product.variantId) || 0,
+      stockVariantId: Number(row.product.stockVariantId ?? row.product.variantId) || 0,
+      selectedVariantId: variantId,
+      attributeSpecification: selected.name || '',
+      variantName: selected.name || ''
+    }
+    row.countedQuantity = ''
+    return
+  }
+  if (Array.isArray(row.product?.attributeOptions) && row.product.attributeOptions.length) {
+    const candidate = options.value.find(option => option.productType === row.product.productType
+      && Number(option.productId) === Number(row.product.productId)
+      && (Number(option.selectedVariantId ?? option.variantId) || 0) === variantId
+      && option.batchNo === row.product.batchNo && option.binCode === row.product.binCode
+      && !isUsedByAnotherRow(option, row.key))
+    if (candidate) {
+      row.product = candidate
+      row.countedQuantity = ''
+    }
+    return
+  }
+  const candidates = options.value.filter(option => option.productType === row.product?.productType
+    && Number(option.productId) === Number(row.product?.productId)
+    && (Number(option.selectedVariantId ?? option.variantId) || 0) === variantId
+    && !isUsedByAnotherRow(option, row.key))
+  const option = candidates.find(item => item.batchNo === row.product?.batchNo && item.binCode === row.product?.binCode) || candidates[0]
+  if (!option) return
+  row.product = option
+  row.countedQuantity = ''
 }
 async function loadOptions(force = false) {
   if (!form.storeId || !form.warehouseId) return false
@@ -417,14 +489,21 @@ function setPickerType(type) {
   pickerSearch.value?.focus()
 }
 function chosenInAnotherRow(option) {
+  return isUsedByAnotherRow(option, picker.rowKey)
+}
+function isUsedByAnotherRow(option, rowKey) {
   const key = optionKey(option)
-  return selectedRows.value.some(row => row.key !== picker.rowKey && optionKey(row.product) === key)
+  return selectedRows.value.some(row => row.key !== rowKey && optionKey(row.product) === key)
 }
 function chooseOption(option) {
   const row = rows.value.find(row => row.key === picker.rowKey)
   if (!row || row.itemId || chosenInAnotherRow(option)) return
   const same = row.product && optionKey(row.product) === optionKey(option)
-  row.product = option
+  const selectedVariantId = same ? Number(row.product.selectedVariantId) || 0 : 0
+  const selectedVariant = option.attributeOptions?.find(item => Number(item.variantId) === selectedVariantId)
+  row.product = option.attributeStockMerged && selectedVariant
+    ? { ...option, selectedVariantId, attributeSpecification: selectedVariant.name || '', variantName: selectedVariant.name || '' }
+    : option
   row.unavailable = false
   if (!same) {
     row.countedQuantity = ''
@@ -437,9 +516,6 @@ function pickFirstResult() {
   if (optionsLoading.value || optionsError.value) return
   const first = filteredOptions.value.find(option => !chosenInAnotherRow(option))
   if (first) chooseOption(first)
-}
-function typeLabel(type) {
-  return type === 'raw-material' ? '原材料' : '成品'
 }
 function validCount(row) {
   return row.countedQuantity !== '' && row.countedQuantity !== null && row.countedQuantity !== undefined
@@ -497,7 +573,13 @@ async function refreshBookQuantities() {
       if (row.itemId && !isRecount && !row.recount) continue
       const latest = latestOptions.get(optionKey(row.product))
       row.unavailable = !latest
-      if (latest) row.product = latest
+      if (latest) {
+        const selectedVariantId = Number(row.product.selectedVariantId) || 0
+        const selectedVariant = latest.attributeOptions?.find(option => Number(option.variantId) === selectedVariantId)
+        row.product = latest.attributeStockMerged && selectedVariant
+          ? { ...latest, selectedVariantId, attributeSpecification: selectedVariant.name || '', variantName: selectedVariant.name || '' }
+          : latest
+      }
       else missing = true
       if (isRecount && latest) {
         row.countedQuantity = ''
@@ -520,8 +602,18 @@ async function refreshBookQuantities() {
   if (recountRow) nextTick(() => focusCount(recountRow))
 }
 function newItem(row) {
-  const { balanceId, productType, productId, variantId, batchNo, binCode, bookQuantity } = row.product
-  return { balanceId, productType, productId, variantId, batchNo, binCode, bookQuantity, countedQuantity: row.countedQuantity, remark: row.remark }
+  const { balanceId, productType, productId, variantId, stockVariantId, selectedVariantId, attributeStockMerged, batchNo, binCode, bookQuantity } = row.product
+  const selectedId = Number(selectedVariantId ?? variantId) || 0
+  return {
+    balanceId, productType, productId,
+    variantId: Number(stockVariantId ?? variantId) || 0,
+    stockVariantId: Number(stockVariantId ?? variantId) || 0,
+    selectedVariantId: selectedId,
+    attributeStockMerged: Boolean(attributeStockMerged),
+    batchNo, binCode, bookQuantity,
+    countedQuantity: row.countedQuantity,
+    remark: row.remark
+  }
 }
 async function save() {
   if (!editable.value || busy.value || picker.open || stockConflict.value) return
@@ -634,7 +726,7 @@ onBeforeUnmount(() => {
 .attribute-col { width: 8%; }
 .spec-col { width: 9%; }
 .unit-col { width: 52px; }
-.warehouse-col, .batch-col { width: 8%; }
+.warehouse-col, .category-col, .batch-col { width: 8%; }
 .book-col, .count-col, .diff-col { width: 7%; }
 .result-col { width: 65px; }
 .products-table th, .products-table td { height: 43px; padding: 4px 8px; border-right: 1px solid #e8edf0; border-bottom: 1px solid #e8edf0; text-align: left; }
@@ -651,17 +743,15 @@ onBeforeUnmount(() => {
 .row-button:hover:not(:disabled) { background: #e6f3ed; }
 .row-button.remove:hover:not(:disabled) { background: #fce7e8; }
 .row-button:disabled { opacity: .45; cursor: not-allowed; }
-.product-name, .cell-text, .product-meta small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.product-name, .cell-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .products-table .product-entry { padding-inline: 7px; border-color: #d7e1e6; background: #fff; color: #08765a; font-weight: 650; text-overflow: ellipsis; cursor: pointer; }
 .products-table .product-entry:hover:not(:disabled) { border-color: #8cc5b5; }
 .products-table .product-entry:disabled { opacity: .55; cursor: not-allowed; }
-.product-meta { display: flex; align-items: center; gap: 5px; margin-top: 2px; color: #62717f; }
-.product-type { padding: 1px 4px; border-radius: 3px; color: #08765a; background: #e6f6f0; font-size: 10px; white-space: nowrap; }
-.product-type.raw { color: #8b570b; background: #fff2dc; }
 .batch-cell small { color: #62717f; }
-.products-table td input { width: 100%; height: 28px; min-width: 0; padding: 0 4px; border: 1px solid transparent; border-radius: 3px; outline: none; color: #17212b; background: transparent; font: inherit; }
+.products-table td input, .products-table td select { width: 100%; height: 28px; min-width: 0; padding: 0 4px; border: 1px solid transparent; border-radius: 3px; outline: none; color: #17212b; background: transparent; font: inherit; }
 .products-table td input:hover { border-color: #d7e1e6; }
-.products-table td input:focus { border-color: #0f9f78; background: #fff; box-shadow: 0 0 0 1px #c6e9dc; }
+.products-table td input:focus, .products-table td select:focus { border-color: #0f9f78; background: #fff; box-shadow: 0 0 0 1px #c6e9dc; }
+.products-table td select.variant-entry { color: #17212b; cursor: pointer; }
 .products-table .actual-cell input { border-color: #c9e1d9; color: #08765a; text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; }
 .products-table td input::placeholder { color: #85929c; font-weight: 400; }
 .products-table td input[type="number"] { appearance: textfield; }

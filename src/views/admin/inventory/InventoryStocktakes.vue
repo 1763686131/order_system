@@ -10,8 +10,12 @@
           </div>
         </div>
         <div class="record-actions">
-          <button class="list-button" type="button" :disabled="loading || loadingScope" @click="refresh">
+          <button class="list-button" type="button" :disabled="loading || loadingScope || deleting" @click="refresh">
             <RefreshCw :size="15" aria-hidden="true" />刷新
+          </button>
+          <button v-if="selectedDeletableIds.length" class="list-button danger" type="button"
+            :disabled="deleting || loading || loadingScope" @click="deleteSelected">
+            <Trash2 :size="15" aria-hidden="true" />删除（{{ selectedDeletableIds.length }}）
           </button>
           <button class="list-button primary" type="button" :disabled="loadingScope" @click="openNewEntry">
             <Plus :size="16" aria-hidden="true" />新建盘点单
@@ -46,24 +50,69 @@
       <p v-if="listError" class="page-message error" role="alert">{{ listError }}</p>
 
       <div class="list-scroll" :aria-busy="loading">
-        <table class="record-table" aria-label="盘点单据">
+        <table v-table-layout="{ storageKey: 'inventory-stocktakes-list', resizeMode: 'fit', minWidth: 52 }" class="record-table" aria-label="盘点单据">
+          <colgroup>
+            <col data-column-key="selection" data-column-fixed="start" data-column-hideable="false" data-resizable="false" style="width: 48px" />
+            <col data-column-key="document-no" style="width: 156px" />
+            <col data-column-key="date" style="width: 118px" />
+            <col data-column-key="store" style="width: 110px" />
+            <col data-column-key="warehouse" style="width: 130px" />
+            <col data-column-key="status" style="width: 94px" />
+            <col data-column-key="creator" style="width: 105px" />
+            <col data-column-key="remark" style="width: 150px" />
+            <col data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" style="width: 166px" />
+          </colgroup>
           <thead>
-            <tr><th scope="col">单据编号</th><th scope="col">单据日期</th><th scope="col">门店</th><th scope="col">仓库</th><th scope="col">状态</th><th scope="col">制单人</th><th scope="col">备注</th><th scope="col">操作</th></tr>
+            <tr>
+              <th data-column-key="selection" data-column-fixed="start" data-column-hideable="false" data-resizable="false" class="selection-cell" scope="col">
+                <input type="checkbox" aria-label="选择全部未审核盘点单" :checked="isAllSelected"
+                  :indeterminate="isPartiallySelected" :disabled="!selectableRecords.length" @change="toggleSelectAll" />
+              </th>
+              <th data-column-key="document-no" scope="col" :aria-sort="sortKey === 'document-no' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'">
+                <button class="sort-button" type="button" :aria-label="sortLabel('document-no')" @click="toggleSort('document-no')">
+                  单据编号 <span class="sort-indicator" :class="{ active: sortKey === 'document-no' }">{{ sortKey === 'document-no' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕' }}</span>
+                </button>
+              </th>
+              <th data-column-key="date" scope="col" :aria-sort="sortKey === 'date' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'">
+                <button class="sort-button" type="button" :aria-label="sortLabel('date')" @click="toggleSort('date')">
+                  单据日期 <span class="sort-indicator" :class="{ active: sortKey === 'date' }">{{ sortKey === 'date' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕' }}</span>
+                </button>
+              </th>
+              <th data-column-key="store" scope="col">门店</th>
+              <th data-column-key="warehouse" scope="col">仓库</th>
+              <th data-column-key="status" scope="col">状态</th>
+              <th data-column-key="creator" scope="col">制单人</th>
+              <th data-column-key="remark" scope="col">备注</th>
+              <th data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" scope="col">操作</th>
+            </tr>
           </thead>
           <tbody>
-            <tr v-if="loading && !records.length"><td class="list-empty" colspan="8">正在加载盘点单据…</td></tr>
+            <tr v-if="loading && !records.length"><td class="list-empty" colspan="9">正在加载盘点单据…</td></tr>
             <tr v-else-if="!filteredRecords.length">
-              <td class="list-empty" colspan="8">{{ listError ? '盘点单据暂不可用' : records.length ? '没有符合筛选条件的盘点单据' : '暂无盘点单据，点击「新建盘点单」开始录入。' }}</td>
+              <td class="list-empty" colspan="9">{{ listError ? '盘点单据暂不可用' : records.length ? '没有符合筛选条件的盘点单据' : '暂无盘点单据，点击「新建盘点单」开始录入。' }}</td>
             </tr>
             <tr v-for="record in filteredRecords" :key="record.id">
-              <td><button class="record-link document-no" type="button" @click="openRecord(record.id)">{{ record.documentNo }}</button></td>
-              <td>{{ record.documentDate }}</td>
-              <td>{{ storeName(record.storeId) }}</td>
-              <td>{{ warehouseName(record.warehouseId) }}</td>
-              <td><span class="record-status" :class="{ posted: record.status === 'audited' }">{{ statusLabel(record) }}</span></td>
-              <td>{{ record.createdBy || '—' }}</td>
-              <td><span class="remark-preview" :title="record.remark">{{ record.remark || '—' }}</span></td>
-              <td><button class="record-link" type="button" @click="openRecord(record.id)">{{ record.status === 'audited' ? '查看' : '打开单据' }}</button></td>
+              <td data-column-key="selection" class="selection-cell" @click.stop>
+                <input type="checkbox" :checked="isSelected(record.id)" :disabled="record.status === 'audited'"
+                  :aria-label="'选择盘点单 ' + record.documentNo"
+                  :title="record.status === 'audited' ? '已审核单据不能删除' : '选择此盘点单'"
+                  @change="toggleSelection(record.id)" />
+              </td>
+              <td data-column-key="document-no"><button class="record-link document-no" type="button" @click="openRecord(record.id)">{{ record.documentNo }}</button></td>
+              <td data-column-key="date">{{ record.documentDate }}</td>
+              <td data-column-key="store">{{ storeName(record.storeId) }}</td>
+              <td data-column-key="warehouse">{{ warehouseName(record.warehouseId) }}</td>
+              <td data-column-key="status"><span class="record-status" :class="{ posted: record.status === 'audited' }">{{ statusLabel(record) }}</span></td>
+              <td data-column-key="creator">{{ record.createdBy || '—' }}</td>
+              <td data-column-key="remark"><span class="remark-preview" :title="record.remark">{{ record.remark || '—' }}</span></td>
+              <td data-column-key="actions">
+                <div class="action-buttons">
+                <button v-if="canAudit(record)" class="record-link audit-link" type="button" :disabled="auditBusy === record.id" @click="auditRecord(record)">
+                  {{ auditBusy === record.id ? '审核中…' : '审核' }}
+                </button>
+                <button class="record-link" type="button" @click="openRecord(record.id)">{{ record.status === 'audited' ? '查看' : '打开单据' }}</button>
+                </div>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -75,7 +124,7 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ClipboardList, Plus, RefreshCw, Search } from '@lucide/vue'
+import { ClipboardList, Plus, RefreshCw, Search, Trash2 } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
@@ -92,6 +141,11 @@ const loadingScope = ref(false)
 const listError = ref('')
 const scopeError = ref('')
 const notice = ref('')
+const selectedIds = ref([])
+const deleting = ref(false)
+const auditBusy = ref(null)
+const sortKey = ref('date')
+const sortOrder = ref('desc')
 
 const activeStores = computed(() => stores.value.filter(store => store.status !== 'inactive' &&
   (userStore.isSuperAdmin || userStore.allStores || userStore.storeIds.some(id => Number(id) === Number(store.id)))))
@@ -99,11 +153,26 @@ const activeWarehouses = computed(() => warehouses.value.filter(warehouse => war
   (userStore.isSuperAdmin || userStore.allWarehouses || userStore.warehouseIds.some(id => Number(id) === Number(warehouse.id)))))
 const filteredRecords = computed(() => {
   const keyword = filter.keyword.toLocaleLowerCase()
-  return records.value.filter(record =>
+  const filtered = records.value.filter(record =>
     (filter.storeId === null || filter.storeId === Number(record.storeId)) &&
     (!filter.status || filter.status === record.status) &&
     (!keyword || [record.documentNo, storeName(record.storeId), warehouseName(record.warehouseId), record.createdBy, record.remark]
       .some(value => String(value ?? '').toLocaleLowerCase().includes(keyword))))
+  return filtered.sort((left, right) => {
+    const a = sortKey.value === 'date' ? String(left.documentDate || '') : String(left.documentNo || '')
+    const b = sortKey.value === 'date' ? String(right.documentDate || '') : String(right.documentNo || '')
+    const comparison = a.localeCompare(b, 'zh-CN', { numeric: true })
+    return sortOrder.value === 'asc' ? comparison : -comparison
+  })
+})
+const selectableRecords = computed(() => filteredRecords.value.filter(record => record.status !== 'audited'))
+const selectedDeletableIds = computed(() => selectedIds.value.filter(id =>
+  records.value.some(record => record.id === id && record.status !== 'audited')))
+const isAllSelected = computed(() => selectableRecords.value.length > 0 &&
+  selectableRecords.value.every(record => selectedIds.value.includes(record.id)))
+const isPartiallySelected = computed(() => {
+  const selected = selectableRecords.value.filter(record => selectedIds.value.includes(record.id)).length
+  return selected > 0 && selected < selectableRecords.value.length
 })
 
 function storeName(id) {
@@ -115,6 +184,70 @@ function warehouseName(id) {
 function statusLabel(record) {
   if (record.status === 'audited') return '已过账'
   return record.itemCount > 0 && record.countedItemCount === record.itemCount ? '待审核' : '未过账'
+}
+function canAudit(record) {
+  return record.status !== 'audited' &&
+    record.itemCount > 0 && record.countedItemCount === record.itemCount &&
+    userStore.hasPerm('admin.inventory.stock_inbound.audit')
+}
+function isSelected(id) {
+  return selectedIds.value.includes(id)
+}
+function toggleSelection(id) {
+  selectedIds.value = isSelected(id)
+    ? selectedIds.value.filter(item => item !== id)
+    : [...selectedIds.value, id]
+}
+function toggleSelectAll() {
+  const ids = selectableRecords.value.map(record => record.id)
+  selectedIds.value = isAllSelected.value
+    ? selectedIds.value.filter(id => !ids.includes(id))
+    : [...new Set([...selectedIds.value, ...ids])]
+}
+function toggleSort(key) {
+  if (sortKey.value === key) sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
+  else {
+    sortKey.value = key
+    sortOrder.value = key === 'date' ? 'desc' : 'asc'
+  }
+}
+function sortLabel(key) {
+  const label = key === 'date' ? '单据日期' : '单据编号'
+  return label + '，当前' + (sortKey.value === key ? (sortOrder.value === 'asc' ? '升序' : '降序') : '未排序') + '，点击切换'
+}
+async function auditRecord(record) {
+  if (!canAudit(record) || auditBusy.value) return
+  auditBusy.value = record.id
+  try {
+    const result = await request.post('/inventory-stocktakes/' + record.id + '/audit', { version: record.version })
+    const updated = result?.stocktake
+    if (updated) {
+      const index = records.value.findIndex(item => item.id === record.id)
+      if (index >= 0) records.value.splice(index, 1, updated)
+    }
+    selectedIds.value = selectedIds.value.filter(id => id !== record.id)
+    notice.value = '盘点单 ' + record.documentNo + ' 已审核。'
+  } catch (error) {
+    listError.value = error?.response?.data?.message || '盘点审核失败，请刷新后重试。'
+  } finally {
+    auditBusy.value = null
+  }
+}
+async function deleteSelected() {
+  const ids = selectedDeletableIds.value
+  if (!ids.length || deleting.value) return
+  if (!window.confirm('确定删除选中的 ' + ids.length + ' 张未审核盘点单吗？')) return
+  deleting.value = true
+  try {
+    await request.post('/inventory-stocktakes/bulk-delete', { ids })
+    records.value = records.value.filter(record => !ids.includes(record.id))
+    selectedIds.value = selectedIds.value.filter(id => !ids.includes(id))
+    notice.value = '已删除 ' + ids.length + ' 张盘点单。'
+  } catch (error) {
+    listError.value = error?.response?.data?.message || '删除盘点单失败，请刷新后重试。'
+  } finally {
+    deleting.value = false
+  }
 }
 async function loadScope() {
   loadingScope.value = true
@@ -144,6 +277,7 @@ async function loadRecords() {
 }
 function refresh() {
   notice.value = ''
+  selectedIds.value = []
   return Promise.all([loadRecords(), loadScope()])
 }
 function openNewEntry() {
@@ -184,6 +318,8 @@ onMounted(async () => {
 .list-button:hover:not(:disabled) { background: #f3f7f8; }
 .list-button.primary { color: #fff; background: #08765a; border-color: #08765a; font-weight: 600; }
 .list-button.primary:hover:not(:disabled) { background: #07634c; }
+.list-button.danger { color: #a72e24; border-color: #efc5c2; background: #fff8f7; }
+.list-button.danger:hover:not(:disabled) { color: #8f2720; border-color: #dfaaa5; background: #fff0ef; }
 .list-button:disabled { opacity: .55; cursor: not-allowed; }
 .filter-field, .search { display: flex; align-items: center; gap: 7px; color: #62717f; font-size: 12px; }
 .filter-field select { padding: 0 24px 0 9px; }
@@ -191,13 +327,22 @@ onMounted(async () => {
 .search input { width: 100%; min-width: 0; border: 0; outline: none; font: inherit; color: #17212b; background: transparent; }
 .search:focus-within { border-color: #0f9f78; }
 .list-scroll { overflow-x: auto; }
-.record-table { width: 100%; min-width: 750px; border-collapse: collapse; font-size: 12px; white-space: nowrap; }
-.record-table th, .record-table td { height: 43px; padding: 7px 13px; text-align: left; border-top: 1px solid #edf1f3; }
-.record-table th { height: 36px; color: #596a77; background: #f7f9fa; font-weight: 600; }
+.record-table { width: 100%; min-width: 1077px; table-layout: fixed; border-collapse: collapse; font-size: 12px; white-space: nowrap; }
+.record-table th, .record-table td { height: 43px; padding: 7px 10px; overflow: hidden; text-overflow: ellipsis; text-align: left; border-top: 1px solid #edf1f3; }
+.record-table th { position: sticky; top: 0; z-index: 1; height: 36px; color: #596a77; background: #f7f9fa; font-weight: 600; }
 .record-table tbody tr:hover { background: #f4fbf8; }
+.record-table .selection-cell { padding-inline: 5px; text-align: center; }
+.record-table .selection-cell input { width: 15px; height: 15px; margin: 0; accent-color: #08765a; vertical-align: middle; }
+.sort-button { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.sort-button:hover { color: #08765a; }
+.sort-indicator { color: #9aa7af; font-size: 13px; line-height: 1; }
+.sort-indicator.active { color: #08765a; }
+.action-buttons { display: flex; align-items: center; gap: 14px; }
+.audit-link { color: #986009; }
 .record-table .list-empty { height: 145px; color: #62717f; text-align: center; }
 .record-link { padding: 3px 0; color: #08765a; background: none; border: 0; font: inherit; font-weight: 600; cursor: pointer; }
 .record-link:hover { text-decoration: underline; }
+.record-link:disabled { opacity: .55; cursor: default; text-decoration: none; }
 .document-no { font-variant-numeric: tabular-nums; }
 .record-status { display: inline-block; padding: 3px 8px; border-radius: 999px; color: #855407; background: #fff4df; font-size: 11px; font-weight: 600; }
 .record-status.posted { color: #16694d; background: #e7f6ee; }

@@ -69,6 +69,7 @@ def _ensure_schema(conn):
             product_type TEXT NOT NULL,
             product_id INTEGER NOT NULL,
             variant_id INTEGER NOT NULL DEFAULT 0,
+            selected_variant_id INTEGER NOT NULL DEFAULT 0,
             bin_code TEXT NOT NULL DEFAULT '',
             batch_no TEXT NOT NULL DEFAULT '',
             snapshot_quantity REAL NOT NULL DEFAULT 0,
@@ -95,6 +96,7 @@ def _ensure_schema(conn):
         ("inventory_stocktakes", "request_key", "TEXT"),
         ("inventory_stocktakes", "request_fingerprint", "TEXT"),
         ("inventory_stocktake_items", "remark", "TEXT NOT NULL DEFAULT ''"),
+        ("inventory_stocktake_items", "selected_variant_id", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if name not in {column["name"] for column in conn.execute(f"PRAGMA table_info({table})")}:
             try:
@@ -209,7 +211,8 @@ def _product_select(product_type):
     return f"""
         SELECT product.id, product.name, product.code, product.specification, product.enabled,
                product.enable_attributes, product.attribute_combinations, product.store_ids,
-               product.warehouse_id, unit.name AS unit_name
+               product.warehouse_id, product.category, product.warehouse_categories,
+               unit.name AS unit_name
         FROM {_PRODUCT_TABLES[product_type]} AS product
         LEFT JOIN units AS unit ON unit.id = product.unit_id
     """
@@ -247,14 +250,61 @@ def _product_variants(product, *, active_only=False):
     return variants
 
 
-def _product_fields(product, product_id, variant_id, variants=None):
+def _warehouse_category_names(conn, warehouse_id):
+    row = conn.execute("SELECT categories FROM warehouses WHERE id = ?", (warehouse_id,)).fetchone()
+    if row is None:
+        return {}
+    categories = _json_list(row["categories"])
+    return {
+        str(category.get("id")): str(category.get("name") or "")
+        for category in categories if isinstance(category, dict) and category.get("id") is not None
+    }
+
+
+def _product_fields(product, product_id, variant_id, variants=None, category_names=None, warehouse_id=None):
     if variants is None:
         variants = _product_variants(product)
+    model_code = (product["code"] or "") if product else ""
+    attribute_specification = variants.get(variant_id, "")
+    category_id = product["category"] if product else None
+    category_ids = []
+    if product:
+        try:
+            assignments = json.loads(product["warehouse_categories"] or "{}")
+        except (TypeError, ValueError):
+            assignments = {}
+        assigned_categories = (
+            assignments.get(str(warehouse_id), []) if isinstance(assignments, dict) else []
+        )
+        if isinstance(assigned_categories, list) and assigned_categories:
+            category_ids = assigned_categories
+        elif warehouse_id is None or str(product["warehouse_id"] or "") == str(warehouse_id):
+            category_ids = [category_id] if category_id is not None else []
+    category_name = "、".join(
+        category_names.get(str(identifier), "")
+        for identifier in category_ids
+        if category_names and category_names.get(str(identifier), "")
+    )
+    category_id = category_ids[0] if category_ids else None
+    attribute_options = _product_variants(product, active_only=True)
+    if product and product["enable_attributes"] and not variant_id:
+        attribute_options = {0: "请选择属性", **attribute_options}
+    if variant_id and variant_id not in attribute_options and attribute_specification:
+        attribute_options[variant_id] = attribute_specification
     return {
         "productName": product["name"] if product else f"商品 #{product_id}",
         "productCode": (product["code"] or "") if product else "",
-        "variantName": variants.get(variant_id, ""),
-        "specification": (product["specification"] or "") if product else "",
+        "modelCode": model_code,
+        "attributeSpecification": attribute_specification,
+        "variantName": attribute_specification,
+        "specification": attribute_specification,
+        "attributeOptions": [
+            {"variantId": identifier, "name": name}
+            for identifier, name in attribute_options.items()
+        ],
+        "categoryId": category_id,
+        "categoryIds": category_ids,
+        "categoryName": category_name,
         "unit": (product["unit_name"] or "") if product else "",
     }
 
@@ -315,6 +365,14 @@ def _key_from_entry(entry):
 
 
 def _resolve_selected_balance(conn, entry, store_id, warehouse_id, *, merged):
+    selected_variant_id = _positive_id(
+        entry.get("selectedVariantId", entry.get("variantId")) or 0,
+        "商品属性", allow_zero=True,
+    )
+    stock_variant_id = _positive_id(
+        entry.get("stockVariantId", 0 if merged else selected_variant_id) or 0,
+        "商品库存属性", allow_zero=True,
+    )
     if entry.get("balanceId") not in (None, ""):
         balance_id = _positive_id(entry["balanceId"], "库存明细")
         balance = conn.execute(
@@ -324,34 +382,45 @@ def _resolve_selected_balance(conn, entry, store_id, warehouse_id, *, merged):
         if balance is None:
             if "productType" in entry and "productId" in entry:
                 key = _key_from_entry(entry)
+                key = (key[0], key[1], stock_variant_id, key[3], key[4])
                 raise _book_changed(key, _book_quantity(_balance_for_key(conn, store_id, warehouse_id, key)))
             raise StocktakeError("该库存明细已不可用，请刷新后重新选择", 409, code="STOCKTAKE_BOOK_CHANGED")
         key = _stock_key(balance)
-        for name, value in _public_key(key).items():
+        expected_key = (key[0], key[1], stock_variant_id, key[3], key[4])
+        if key[2] != stock_variant_id:
+            raise StocktakeError("库存明细和商品属性不一致，请重新选择", 409)
+        for name, value in _public_key(expected_key).items():
             if name in entry and str(entry[name] or "") != str(value or ""):
+                if name == "variantId" and "stockVariantId" in entry and str(entry[name] or "") == str(selected_variant_id or ""):
+                    continue
                 raise StocktakeError("库存明细和商品规格、批次或库位不一致，请重新选择", 409)
-        return key, balance
+        product = _product_row(conn, key[0], key[1])
+        variants = _product_variants(product, active_only=True) if product and product["enable_attributes"] else {}
+        if selected_variant_id and selected_variant_id not in variants:
+            raise StocktakeError("所选商品属性已不可用，请重新选择")
+        if not merged and selected_variant_id != stock_variant_id:
+            raise StocktakeError("商品属性与库存明细不一致，请重新选择", 409)
+        return key, balance, selected_variant_id
 
     key = _key_from_entry(entry)
-    balance = _balance_for_key(conn, store_id, warehouse_id, key)
-    if balance is not None:
-        return key, balance
-
-    product_type, product_id, variant_id, bin_code, batch_no = key
+    product_type, product_id, _, bin_code, batch_no = key
     product = _product_row(conn, product_type, product_id)
     if product is None:
         raise StocktakeError("所选商品不存在，请刷新商品列表后重试", 404)
     if not _catalog_product_in_scope(product, store_id, warehouse_id):
         raise StocktakeError("所选商品未启用或未配置到当前门店和仓库")
     variants = _product_variants(product, active_only=True) if product["enable_attributes"] else {}
-    if variant_id and variant_id not in variants:
+    if selected_variant_id and selected_variant_id not in variants:
         raise StocktakeError("所选商品属性已不可用，请重新选择")
-    if not merged and variants and not variant_id:
+    if not merged and variants and not selected_variant_id:
         raise StocktakeError("该商品需要选择属性规格")
-    if merged and variant_id:
-        key = product_type, product_id, 0, bin_code, batch_no
-        balance = _balance_for_key(conn, store_id, warehouse_id, key)
-    return key, balance
+    if not merged and selected_variant_id != stock_variant_id:
+        raise StocktakeError("商品属性与库存明细不一致，请重新选择", 409)
+    if merged and stock_variant_id:
+        raise StocktakeError("商品库存属性与系统设置不一致，请重新选择", 409)
+    key = (product_type, product_id, stock_variant_id, bin_code, batch_no)
+    balance = _balance_for_key(conn, store_id, warehouse_id, key)
+    return key, balance, selected_variant_id
 
 
 def _selected_count_rows(conn, rows, store_id, warehouse_id):
@@ -362,13 +431,17 @@ def _selected_count_rows(conn, rows, store_id, warehouse_id):
     for entry in rows:
         if not isinstance(entry, dict):
             raise StocktakeError("盘点明细格式不正确")
-        key, balance = _resolve_selected_balance(conn, entry, store_id, warehouse_id, merged=merged)
+        key, balance, selected_variant_id = _resolve_selected_balance(
+            conn, entry, store_id, warehouse_id, merged=merged
+        )
         if key in result:
             raise StocktakeError("同一商品、规格、批次和库位只能录入一次")
         book = _book_quantity(balance)
         _check_book_quantity(entry, key, book)
         counted = _number(entry.get("countedQuantity"), "实盘数量")
-        result[key] = (book, counted, str(entry.get("remark") or "").strip()[:500])
+        result[key] = (
+            book, counted, str(entry.get("remark") or "").strip()[:500], selected_variant_id
+        )
     return result
 
 
@@ -377,13 +450,14 @@ def _insert_selected_count_rows(conn, stocktake_id, rows, highwater, now):
         """
         INSERT INTO inventory_stocktake_items (
             stocktake_id, product_type, product_id, variant_id, bin_code, batch_no,
-            snapshot_quantity, snapshot_movement_id, counted_quantity, counted_movement_id,
+            selected_variant_id, snapshot_quantity, snapshot_movement_id, counted_quantity, counted_movement_id,
             counted_at, expected_at_count, remark
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            (stocktake_id, *key, float(book), highwater, float(counted), highwater, now, float(book), remark)
-            for key, (book, counted, remark) in rows.items()
+            (stocktake_id, *key, selected_variant_id, float(book), highwater,
+             float(counted), highwater, now, float(book), remark)
+            for key, (book, counted, remark, selected_variant_id) in rows.items()
         ),
     )
 
@@ -406,7 +480,7 @@ def _movement_delta(conn, item, end_id, document):
     return Decimal(str(row or 0))
 
 
-def _serialize_item(conn, item, document, products):
+def _serialize_item(conn, item, document, products, category_names=None):
     key = _stock_key(item)
     product_key = key[:2]
     if product_key not in products:
@@ -426,7 +500,13 @@ def _serialize_item(conn, item, document, products):
     return {
         "id": item["id"],
         **_public_key(key),
-        **_product_fields(product, key[1], key[2], variants),
+        **_product_fields(
+            product, key[1], item["selected_variant_id"] or key[2], variants,
+            category_names,
+            document["warehouse_id"],
+        ),
+        "selectedVariantId": item["selected_variant_id"] or key[2],
+        "attributeStockMerged": attribute_stock_merged(conn),
         "warehouseId": document["warehouse_id"],
         "storeId": document["store_id"],
         "snapshotQuantity": float(item["snapshot_quantity"]),
@@ -462,7 +542,10 @@ def _serialize(conn, row, include_items=True):
             (row["id"],),
         ).fetchall()
         products = {}
-        document["items"] = [_serialize_item(conn, item, row, products) for item in items]
+        category_names = _warehouse_category_names(conn, row["warehouse_id"])
+        document["items"] = [
+            _serialize_item(conn, item, row, products, category_names) for item in items
+        ]
         document["itemCount"] = len(items)
         document["countedItemCount"] = sum(item["counted_quantity"] is not None for item in items)
     else:
@@ -514,6 +597,7 @@ def stocktake_options():
         _check_scope(get_current_user(), store_id, warehouse_id)
         with get_db() as conn:
             _warehouse(conn, store_id, warehouse_id)
+            category_names = _warehouse_category_names(conn, warehouse_id)
             merged = attribute_stock_merged(conn)
             products = {
                 product_type: {
@@ -539,7 +623,12 @@ def stocktake_options():
                 options.append({
                     "id": f"balance:{balance['id']}", "balanceId": balance["id"],
                     "storeId": store_id, "warehouseId": warehouse_id,
-                    **_public_key(key), **_product_fields(product, product_id, variant_id, variants),
+                    **_public_key(key), **_product_fields(
+                        product, product_id, variant_id, variants, category_names, warehouse_id
+                    ),
+                    "stockVariantId": variant_id,
+                    "selectedVariantId": variant_id,
+                    "attributeStockMerged": merged,
                     "bookQuantity": float(_book_quantity(balance)),
                 })
             for product_type, catalog in products.items():
@@ -557,7 +646,12 @@ def stocktake_options():
                         options.append({
                             "id": f"catalog:{product_type}:{product_id}:{variant_id}", "balanceId": None,
                             "storeId": store_id, "warehouseId": warehouse_id,
-                            **_public_key(key), **_product_fields(product, product_id, variant_id, variants),
+                            **_public_key(key), **_product_fields(
+                                product, product_id, variant_id, variants, category_names, warehouse_id
+                            ),
+                            "stockVariantId": variant_id,
+                            "selectedVariantId": variant_id,
+                            "attributeStockMerged": merged,
                             "bookQuantity": 0,
                         })
             if search:
@@ -693,6 +787,52 @@ def get_stocktake(stocktake_id):
             return jsonify({"success": True, "stocktake": _serialize(conn, row)})
     except StocktakeError as exc:
         return exc.response()
+
+
+@inventory_stocktakes_bp.route("/inventory-stocktakes/bulk-delete", methods=["POST"])
+@require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stocktakes"])
+def delete_stocktakes():
+    try:
+        data = _request_data()
+        raw_ids = data.get("ids")
+        if not isinstance(raw_ids, list) or not 1 <= len(raw_ids) <= 500:
+            raise StocktakeError("请提交 1 至 500 个盘点单编号")
+        ids = [_positive_id(value, "盘点单") for value in raw_ids]
+        if len(set(ids)) != len(ids):
+            raise StocktakeError("盘点单编号不能重复")
+
+        with get_db() as conn:
+            _ensure_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            placeholders = ",".join("?" for _ in ids)
+            documents = conn.execute(
+                f"SELECT * FROM inventory_stocktakes WHERE id IN ({placeholders})",
+                ids,
+            ).fetchall()
+            if len(documents) != len(ids):
+                raise StocktakeError("部分盘点单不存在，请刷新列表后重试", 404)
+            for document in documents:
+                _check_scope(get_current_user(), document["store_id"], document["warehouse_id"])
+            audited = [document["document_no"] for document in documents if document["status"] != "draft"]
+            if audited:
+                raise StocktakeError(
+                    "只有未审核的盘点单可以删除：" + "、".join(audited), 409,
+                    documentNos=audited,
+                )
+
+            conn.execute(
+                f"DELETE FROM inventory_stocktake_items WHERE stocktake_id IN ({placeholders})",
+                ids,
+            )
+            conn.execute(
+                f"DELETE FROM inventory_stocktakes WHERE id IN ({placeholders}) AND status = 'draft'",
+                ids,
+            )
+            return jsonify({"success": True, "message": f"已删除 {len(ids)} 张未审核盘点单", "deletedIds": ids})
+    except StocktakeError as exc:
+        return exc.response()
+    except Exception as exc:
+        return jsonify({"success": False, "message": "批量删除盘点单失败", "detail": str(exc)}), 500
 
 
 @inventory_stocktakes_bp.route("/inventory-stocktakes/<int:stocktake_id>/items", methods=["PUT"])

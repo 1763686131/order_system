@@ -23,10 +23,10 @@
               @click.stop="selectItem(item)">{{ item.productName }}</button>
             <small v-if="itemDisabled(item)" class="already-selected">已录入</small>
           </td>
-          <td data-column-key="code" :title="item.productCode">{{ item.productCode || '—' }}</td>
           <td data-column-key="type"><span class="stock-type" :class="{ raw: item.productType === 'raw-material' }">{{ item.productType === 'raw-material' ? '原材料' : '成品' }}</span></td>
-          <td data-column-key="specification" :title="item.specification">{{ item.specification || '—' }}</td>
-          <td data-column-key="attributes" :title="item.variantName">{{ item.variantName || (item.variantId ? '属性 #' + item.variantId : '—') }}</td>
+          <td data-column-key="model-code" :title="item.modelCode || item.productCode">{{ item.modelCode || item.productCode || '—' }}</td>
+          <td data-column-key="attributes" :title="attributeLabel(item)">{{ attributeLabel(item) }}</td>
+          <td data-column-key="category" :title="item.categoryName">{{ item.categoryName || '—' }}</td>
           <td data-column-key="batch" :title="item.batchNo">{{ item.batchNo || '—' }}</td>
           <td data-column-key="bin" :title="item.binCode">{{ item.binCode || '—' }}</td>
           <td data-column-key="quantity" class="numeric" :title="formatQuantity(item[quantityField])">{{ formatQuantity(item[quantityField]) }}</td>
@@ -62,18 +62,24 @@ const tableLayout = computed(() => ({
   structureKey: JSON.stringify([props.quantityLabel, props.loading, ...props.items.map(props.itemKey)])
 }))
 const columns = computed(() => [
-  { key: 'name', label: '商品名称', width: 158, minWidth: 90 },
-  { key: 'code', label: '商品编码', width: 86, minWidth: 66 },
-  { key: 'type', label: '库存类型', width: 78, minWidth: 62 },
-  { key: 'specification', label: '规格型号', width: 94, minWidth: 66 },
-  { key: 'attributes', label: '辅助属性', width: 98, minWidth: 66 },
-  { key: 'batch', label: '批次号', width: 70, minWidth: 54 },
-  { key: 'bin', label: '库位', width: 70 },
+  { key: 'name', label: '商品名称', width: 150, minWidth: 90 },
+  { key: 'type', label: '库存类型', width: 76, minWidth: 62 },
+  { key: 'model-code', label: '型号编码', width: 92, minWidth: 66 },
+  { key: 'attributes', label: '属性规格', width: 102, minWidth: 66 },
+  { key: 'category', label: '分类', width: 82, minWidth: 56 },
+  { key: 'batch', label: '批次号', width: 72, minWidth: 54 },
+  { key: 'bin', label: '库位', width: 66, minWidth: 48 },
   { key: 'quantity', label: props.quantityLabel, width: 92, minWidth: 70 },
   { key: 'unit', label: '单位', width: 54, minWidth: 44 }
 ])
 const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 7 })
 const formatQuantity = value => numberFormat.format(Number(value ?? 0))
+function attributeLabel(item) {
+  const selected = item.attributeSpecification || item.variantName
+  if (selected) return selected
+  const available = (item.attributeOptions || []).map(option => option.name).filter(name => name && name !== '请选择属性')
+  return available.join('、') || (item.variantId ? '属性 #' + item.variantId : '—')
+}
 
 function selectItem(item) {
   if (!props.itemDisabled(item)) emit('select', item)
