@@ -25,7 +25,7 @@
           </td>
           <td data-column-key="type"><span class="stock-type" :class="{ raw: item.productType === 'raw-material' }">{{ item.productType === 'raw-material' ? '原材料' : '成品' }}</span></td>
           <td data-column-key="model-code" :title="item.modelCode || item.productCode">{{ item.modelCode || item.productCode || '—' }}</td>
-          <td data-column-key="attributes" :title="attributeLabel(item)">{{ attributeLabel(item) }}</td>
+          <td v-if="showAttributes" data-column-key="attributes" :title="attributeLabel(item)">{{ attributeLabel(item) }}</td>
           <td data-column-key="category" :title="item.categoryName">{{ item.categoryName || '—' }}</td>
           <td data-column-key="batch" :title="item.batchNo">{{ item.batchNo || '—' }}</td>
           <td data-column-key="bin" :title="item.binCode">{{ item.binCode || '—' }}</td>
@@ -49,6 +49,7 @@ const props = defineProps({
   label: { type: String, required: true },
   quantityField: { type: String, required: true },
   quantityLabel: { type: String, required: true },
+  showAttributes: { type: Boolean, default: true },
   emptyMessage: { type: String, required: true },
   loading: Boolean,
   loadingMessage: { type: String, default: '正在加载商品…' },
@@ -59,7 +60,7 @@ const tableLayout = computed(() => ({
   storageKey: props.storageKey,
   resizeMode: 'fit',
   minWidth: 50,
-  structureKey: JSON.stringify([props.quantityLabel, props.loading, ...props.items.map(props.itemKey)])
+  structureKey: JSON.stringify([props.quantityLabel, props.loading, props.showAttributes, ...props.items.map(props.itemKey)])
 }))
 const columns = computed(() => [
   { key: 'name', label: '商品名称', width: 150, minWidth: 90 },
@@ -71,7 +72,7 @@ const columns = computed(() => [
   { key: 'bin', label: '库位', width: 66, minWidth: 48 },
   { key: 'quantity', label: props.quantityLabel, width: 92, minWidth: 70 },
   { key: 'unit', label: '单位', width: 54, minWidth: 44 }
-])
+].filter(column => props.showAttributes || column.key !== 'attributes'))
 const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 7 })
 const formatQuantity = value => numberFormat.format(Number(value ?? 0))
 function attributeLabel(item) {

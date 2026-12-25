@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections import defaultdict
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
@@ -19,7 +20,12 @@ from utils.system_settings import attribute_stock_merged
 warehouse_transfers_bp = Blueprint("warehouse_transfers", __name__, url_prefix="/api")
 TRANSFER_SOURCE = "warehouse_transfer"
 EPSILON = Decimal("0.0000001")
-_PRODUCT_TABLES = {"finished-product": "products", "raw-material": "raw_material_products"}
+
+
+class _TransferStockModeChanged(ValueError):
+    def __init__(self, merged):
+        super().__init__("属性库存口径已变更，请刷新商品后按当前口径重新录入。")
+        self.merged = merged
 
 
 def _ensure_schema(conn):
@@ -102,7 +108,10 @@ def _positive_quantity(value):
         raise ValueError("调拨数量必须是有效数字")
     if not quantity.is_finite() or quantity <= 0:
         raise ValueError("调拨数量必须大于 0")
-    return quantity.quantize(EPSILON)
+    quantity = quantity.quantize(EPSILON)
+    if not quantity:
+        raise ValueError("调拨数量必须大于 0")
+    return quantity
 
 
 def _parse_date(value):
@@ -113,7 +122,7 @@ def _parse_date(value):
         raise ValueError("单据日期格式应为 YYYY-MM-DD")
 
 
-def _variant_map(raw, *, active_only=False):
+def _variant_map(raw):
     try:
         variants = json.loads(raw or "[]")
     except (TypeError, ValueError):
@@ -122,7 +131,7 @@ def _variant_map(raw, *, active_only=False):
         return {}
     result = {}
     for variant in variants:
-        if not isinstance(variant, dict) or (active_only and variant.get("enabled") in (False, 0, "0")):
+        if not isinstance(variant, dict):
             continue
         try:
             variant_id = int(str(variant.get("id")))
@@ -246,31 +255,15 @@ def _serialize_transfer_line(line, category_names, warehouse_id):
     }
 
 
-def _selected_attribute(conn, balance, value, merged, line_no):
+def _check_selected_attribute(value, variant_id, line_no):
     if value is None:
-        return None, None
+        return
     try:
-        variant_id = int(str(value))
+        submitted_variant_id = int(str(value))
     except (TypeError, ValueError):
         raise ValueError(f"第 {line_no} 行请选择有效的属性规格")
-    stock_variant_id = balance["variant_id"] or 0
-    if variant_id == stock_variant_id:
-        return None, None
-    if stock_variant_id or not merged:
+    if submitted_variant_id != variant_id:
         raise ValueError(f"第 {line_no} 行属性规格与调出库存不一致，请重新选择")
-
-    table = _PRODUCT_TABLES.get(balance["product_type"])
-    product = conn.execute(
-        f"SELECT enable_attributes, attribute_combinations FROM {table} WHERE id = ?",
-        (balance["product_id"],),
-    ).fetchone() if table else None
-    variants = (
-        _variant_map(product["attribute_combinations"], active_only=True)
-        if product and product["enable_attributes"] else {}
-    )
-    if variant_id not in variants:
-        raise ValueError(f"第 {line_no} 行属性规格不存在或已停用，请重新选择")
-    return variant_id, variants[variant_id]
 
 
 def _visible(row, user):
@@ -298,30 +291,160 @@ def _source_unit_price(conn, balance_id):
     return float(row or 0)
 
 
-def _check_finished_reservations(conn, location, transfer_quantity):
+def _check_finished_reservations(conn, location, transfer_quantity, *, merged):
     product_type, product_id, variant_id, store_id, warehouse_id = location
     if product_type != "finished-product":
         return
     stock = conn.execute(
         """
         SELECT COALESCE(SUM(quantity), 0) FROM stock_balances
-        WHERE product_type = ? AND product_id = ? AND COALESCE(variant_id, 0) = ?
+        WHERE product_type = ? AND product_id = ? AND (? OR variant_id = ?)
           AND store_id = ? AND warehouse_id = ?
         """,
-        (product_type, product_id, variant_id, store_id, warehouse_id),
+        (product_type, product_id, int(merged), variant_id, store_id, warehouse_id),
     ).fetchone()[0]
     reserved = conn.execute(
         """
         SELECT COALESCE(SUM(quantity), 0) FROM sales_stock_reservations
-        WHERE product_id = ? AND COALESCE(variant_id, 0) = ?
+        WHERE product_id = ? AND (? OR variant_id = ?)
           AND store_id = ? AND warehouse_id = ?
         """,
-        (
-            product_id, variant_id, store_id, warehouse_id,
-        ),
+        (product_id, int(merged), variant_id, store_id, warehouse_id),
     ).fetchone()[0]
     if Decimal(str(stock or 0)) - transfer_quantity < Decimal(str(reserved or 0)) - EPSILON:
         raise ValueError("调出后会影响该仓库的销售预占，请减少调拨数量")
+
+
+def _stock_mode(conn, data):
+    merged = attribute_stock_merged(conn)
+    if "attributeStockMerged" in data:
+        submitted = data["attributeStockMerged"]
+        if not isinstance(submitted, bool):
+            raise ValueError("属性库存口径格式不正确")
+        if submitted != merged:
+            raise _TransferStockModeChanged(merged)
+    return merged
+
+
+def _lot_key(row, merged):
+    return (
+        row["product_type"], row["product_id"], 0 if merged else row["variant_id"],
+        row["store_id"], row["warehouse_id"], row["bin_code"], row["batch_no"],
+    )
+
+
+def _lot_rows(conn, lot):
+    product_type, product_id, _, store_id, warehouse_id, bin_code, batch_no = lot
+    return conn.execute(
+        """
+        SELECT * FROM stock_balances
+        WHERE product_type = ? AND product_id = ? AND store_id = ? AND warehouse_id = ?
+          AND bin_code = ? AND batch_no = ?
+        ORDER BY id
+        """,
+        (product_type, product_id, store_id, warehouse_id, bin_code, batch_no),
+    ).fetchall()
+
+
+def _prepare_transfer_lines(conn, items, store_id, warehouse_id, *, merged):
+    lots_by_id, rows_by_lot = {}, {}
+    requested_by_lot = defaultdict(Decimal)
+    normalized = []
+    for index, raw in enumerate(items, 1):
+        if not isinstance(raw, dict):
+            raise ValueError(f"第 {index} 行调拨明细无效")
+        balance_id = _positive_id(raw.get("balanceId"), f"第 {index} 行库存")
+        quantity = _positive_quantity(raw.get("quantity"))
+        if balance_id not in lots_by_id:
+            row = conn.execute("SELECT * FROM stock_balances WHERE id = ?", (balance_id,)).fetchone()
+            if not row or row["warehouse_id"] != warehouse_id or row["store_id"] != store_id:
+                raise ValueError("库存明细已变化或不属于当前调出仓库，请刷新后重试")
+            lot = _lot_key(row, merged)
+            if lot not in rows_by_lot:
+                rows_by_lot[lot] = _lot_rows(conn, lot) if merged else [row]
+            lots_by_id[balance_id] = lot
+        lot = lots_by_id[balance_id]
+        _check_selected_attribute(raw.get("selectedVariantId"), lot[2], index)
+        requested_by_lot[lot] += quantity
+        normalized.append((lot, quantity, _clean_text(raw.get("remark"), 500)))
+
+    balances_remaining, lots_remaining = {}, {}
+    requested_by_location = defaultdict(Decimal)
+    for lot, rows in rows_by_lot.items():
+        for row in rows:
+            balances_remaining[row["id"]] = Decimal(str(row["quantity"]))
+        # A negative legacy variant is part of the shared lot's ledger balance.
+        lot_quantity = sum(balances_remaining[row["id"]] for row in rows)
+        requested = requested_by_lot[lot]
+        if lot_quantity.quantize(EPSILON) < requested:
+            raise ValueError("调拨数量超过调出仓当前库存，请刷新库存后重试")
+        lots_remaining[lot] = lot_quantity
+        requested_by_location[lot[:5]] += min(requested, lot_quantity)
+    for location, quantity in requested_by_location.items():
+        _check_finished_reservations(conn, location, quantity, merged=merged)
+
+    prices = {}
+    lines = []
+    for lot, requested, remark in normalized:
+        # Match the picker precision for validation but cap the movement at the real
+        # on-hand quantity when its SQLite representation rounded up on display.
+        quantity = min(requested, lots_remaining[lot])
+        lots_remaining[lot] -= quantity
+        remaining = quantity
+        allocations = []
+        # Only positive physical rows can be moved. Keep their original variant,
+        # batch and bin in both warehouses so a later mode switch retains provenance.
+        for row in rows_by_lot[lot]:
+            if remaining <= 0:
+                break
+            balance_id = row["id"]
+            allocated = min(balances_remaining[balance_id], remaining)
+            if allocated <= 0:
+                continue
+            if balance_id not in prices:
+                prices[balance_id] = _source_unit_price(conn, balance_id)
+            allocations.append((row, allocated, prices[balance_id]))
+            balances_remaining[balance_id] -= allocated
+            remaining -= allocated
+        lines.append((lot, quantity, remark, allocations))
+    return lines
+
+
+def _post_transfer_allocation(conn, row, quantity, unit_price, destination_id, transfer_id, document_no, item_id, now):
+    product_type, product_id, variant_id, store_id, source_id, bin_code, batch_no = _lot_key(row, False)
+    conn.execute(
+        "UPDATE stock_balances SET quantity = quantity - ?, updated_at = ? WHERE id = ?",
+        (float(quantity), now, row["id"]),
+    )
+    conn.execute(
+        """
+        INSERT INTO stock_balances (
+            product_type, product_id, variant_id, warehouse_id, store_id,
+            bin_code, batch_no, quantity, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
+        DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity,
+                      updated_at = excluded.updated_at
+        """,
+        (product_type, product_id, variant_id, destination_id, store_id, bin_code, batch_no, float(quantity), now),
+    )
+    for movement_type, warehouse_id in (("out", source_id), ("in", destination_id)):
+        conn.execute(
+            """
+            INSERT INTO stock_movements (
+                movement_type, receipt_type, source_type, source_document_id,
+                source_document_no, source_item_id, product_type, product_id,
+                variant_id, warehouse_id, store_id, bin_code, batch_no,
+                quantity, unit_price, tax_rate, total_amount, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+            """,
+            (
+                movement_type, product_type, TRANSFER_SOURCE, transfer_id, document_no,
+                item_id, product_type, product_id, variant_id, warehouse_id, store_id,
+                bin_code, batch_no, float(quantity), unit_price,
+                round(float(quantity) * unit_price, 2), now,
+            ),
+        )
 
 
 def _create_transfer(conn, user, data):
@@ -361,48 +484,8 @@ def _create_transfer(conn, user, data):
     if not can_access_scope(user, "warehouse", source_id) or not can_access_scope(user, "warehouse", destination_id):
         raise PermissionError("无权操作调出或调入仓库")
 
-    normalized = []
-    requested_by_balance = {}
-    for index, raw in enumerate(items, 1):
-        if not isinstance(raw, dict):
-            raise ValueError(f"第 {index} 行调拨明细无效")
-        balance_id = _positive_id(raw.get("balanceId"), f"第 {index} 行库存")
-        quantity = _positive_quantity(raw.get("quantity"))
-        remark = _clean_text(raw.get("remark"), 500)
-        requested_by_balance[balance_id] = requested_by_balance.get(balance_id, Decimal("0")) + quantity
-        normalized.append((balance_id, quantity, raw.get("selectedVariantId"), remark))
-
-    balances = {}
-    requested_by_location = {}
-    for balance_id in requested_by_balance:
-        row = conn.execute(
-            "SELECT * FROM stock_balances WHERE id = ?", (balance_id,)
-        ).fetchone()
-        if (
-            not row or row["warehouse_id"] != source_id or row["store_id"] != store_id
-            or Decimal(str(row["quantity"] or 0)) <= 0
-        ):
-            raise ValueError("库存明细已变化或不属于当前调出仓库，请刷新后重试")
-        if Decimal(str(row["quantity"] or 0)) + EPSILON < requested_by_balance[balance_id]:
-            raise ValueError("调拨数量超过调出仓当前库存，请刷新库存后重试")
-        balances[balance_id] = row
-        location = (
-            row["product_type"], row["product_id"], row["variant_id"] or 0,
-            row["store_id"], row["warehouse_id"],
-        )
-        requested_by_location[location] = requested_by_location.get(location, Decimal("0")) + requested_by_balance[balance_id]
-    for location, quantity in requested_by_location.items():
-        _check_finished_reservations(conn, location, quantity)
-
-    merged = attribute_stock_merged(conn)
-    lines = [
-        (
-            balance_id, quantity,
-            *_selected_attribute(conn, balances[balance_id], selected_id, merged, line_no),
-            remark,
-        )
-        for line_no, (balance_id, quantity, selected_id, remark) in enumerate(normalized, 1)
-    ]
+    merged = _stock_mode(conn, data)
+    lines = _prepare_transfer_lines(conn, items, store_id, source_id, merged=merged)
 
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     created_by = str(user.get("displayName") or user.get("name") or user.get("username") or "")[:120]
@@ -425,59 +508,32 @@ def _create_transfer(conn, user, data):
     )
     conn.execute("UPDATE warehouse_transfers SET document_no = ? WHERE id = ?", (document_no, transfer_id))
 
-    for line_no, (balance_id, quantity, selected_id, selected_name, remark) in enumerate(lines, 1):
-        balance_row = balances[balance_id]
-        product_type = balance_row["product_type"]
-        product_id = int(balance_row["product_id"])
-        variant_id = int(balance_row["variant_id"] or 0)
-        bin_code = balance_row["bin_code"] or ""
-        batch_no = balance_row["batch_no"] or ""
-        unit_price = _source_unit_price(conn, balance_id)
+    for line_no, (lot, quantity, remark, allocations) in enumerate(lines, 1):
+        product_type, product_id, variant_id, _, _, bin_code, batch_no = lot
+        unit_price = sum(allocated * Decimal(str(price)) for _, allocated, price in allocations) / quantity
         item_cursor = conn.execute(
             """
             INSERT INTO warehouse_transfer_items (
-                transfer_id, line_no, product_type, product_id, variant_id,
-                selected_variant_id, selected_variant_name, bin_code, batch_no, quantity, unit_price, remark
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                transfer_id, line_no, product_type, product_id, variant_id, bin_code, batch_no,
+                quantity, unit_price, remark
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (transfer_id, line_no, product_type, product_id, variant_id,
-             selected_id, selected_name, bin_code, batch_no, float(quantity), unit_price, remark),
+            (transfer_id, line_no, product_type, product_id, variant_id, bin_code, batch_no,
+             float(quantity), float(unit_price), remark),
         )
-        item_id = item_cursor.lastrowid
-        conn.execute(
-            "UPDATE stock_balances SET quantity = quantity - ?, updated_at = ? WHERE id = ?",
-            (float(quantity), now, balance_id),
-        )
-        conn.execute(
-            """
-            INSERT INTO stock_balances (
-                product_type, product_id, variant_id, warehouse_id, store_id,
-                bin_code, batch_no, quantity, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
-            DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity,
-                          updated_at = excluded.updated_at
-            """,
-            (product_type, product_id, variant_id, destination_id, store_id, bin_code, batch_no, float(quantity), now),
-        )
-        for movement_type, warehouse_id in (("out", source_id), ("in", destination_id)):
-            conn.execute(
-                """
-                INSERT INTO stock_movements (
-                    movement_type, receipt_type, source_type, source_document_id,
-                    source_document_no, source_item_id, product_type, product_id,
-                    variant_id, warehouse_id, store_id, bin_code, batch_no,
-                    quantity, unit_price, tax_rate, total_amount, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
-                """,
-                (
-                    movement_type, product_type, TRANSFER_SOURCE, transfer_id, document_no,
-                    item_id, product_type, product_id, variant_id, warehouse_id, store_id,
-                    bin_code, batch_no, float(quantity), unit_price,
-                    round(float(quantity) * unit_price, 2), now,
-                ),
+        for row, allocated, price in allocations:
+            _post_transfer_allocation(
+                conn, row, allocated, price, destination_id, transfer_id, document_no, item_cursor.lastrowid, now,
             )
-    conn.execute("DELETE FROM stock_balances WHERE ABS(quantity) < 0.0000001")
+    if not merged:
+        conn.executemany(
+            """
+            DELETE FROM stock_balances
+            WHERE product_type = ? AND product_id = ? AND variant_id = ? AND store_id = ?
+              AND warehouse_id IN (?, ?) AND bin_code = ? AND batch_no = ? AND ABS(quantity) < 0.0000001
+            """,
+            [(*lot[:5], destination_id, *lot[5:]) for lot in dict.fromkeys(line[0] for line in lines)],
+        )
     row = conn.execute("SELECT * FROM warehouse_transfers WHERE id = ?", (transfer_id,)).fetchone()
     return _serialize(conn, row), True
 
@@ -493,63 +549,64 @@ def list_transfer_balances():
     if not can_access_scope(user, "store", store_id) or not can_access_scope(user, "warehouse", warehouse_id):
         return jsonify({"success": False, "message": "无权查看该仓库库存"}), 403
     with get_db() as conn:
-        _ensure_schema(conn)
+        conn.execute("BEGIN")
         warehouse = conn.execute(
             "SELECT store_id FROM warehouses WHERE id = ?", (warehouse_id,)
         ).fetchone()
         if not warehouse or int(warehouse["store_id"] or 0) != int(store_id):
             return jsonify({"success": False, "message": "仓库不属于所选门店"}), 400
+        merged = attribute_stock_merged(conn)
         rows = conn.execute(
             """
-            SELECT balance.id AS balance_id, balance.product_type, balance.product_id,
-                   COALESCE(balance.variant_id, 0) AS variant_id, balance.warehouse_id,
-                   balance.store_id, balance.bin_code, balance.batch_no, balance.quantity,
+            WITH lots AS (
+                SELECT MIN(id) AS balance_id, product_type, product_id,
+                       CASE WHEN :merged THEN 0 ELSE variant_id END AS stock_variant_id,
+                       warehouse_id, store_id, bin_code, batch_no, SUM(quantity) AS quantity
+                FROM stock_balances
+                WHERE store_id = :store_id AND warehouse_id = :warehouse_id
+                GROUP BY product_type, product_id, stock_variant_id, warehouse_id, store_id, bin_code, batch_no
+                HAVING SUM(quantity) > 0
+            )
+            SELECT balance.*, balance.stock_variant_id AS variant_id,
                    COALESCE(product.name, material.name, '') AS product_name,
                    COALESCE(product.code, material.code, '') AS product_code,
                    COALESCE(product.specification, material.specification, '') AS specification,
                    COALESCE(product_unit.name, material_unit.name, '') AS unit_name,
                    COALESCE(product.attribute_combinations, material.attribute_combinations, '[]') AS attribute_combinations,
-                   COALESCE(product.enable_attributes, material.enable_attributes, 0) AS enable_attributes,
                    COALESCE(product.category, material.category) AS category_id,
                    COALESCE(product.warehouse_categories, material.warehouse_categories, '{}') AS warehouse_categories,
                    COALESCE(product.warehouse_id, material.warehouse_id) AS product_warehouse_id
-            FROM stock_balances AS balance
+            FROM lots AS balance
             LEFT JOIN products AS product
               ON balance.product_type = 'finished-product' AND product.id = balance.product_id
             LEFT JOIN units AS product_unit ON product_unit.id = product.unit_id
             LEFT JOIN raw_material_products AS material
               ON balance.product_type = 'raw-material' AND material.id = balance.product_id
             LEFT JOIN units AS material_unit ON material_unit.id = material.unit_id
-            WHERE balance.store_id = ? AND balance.warehouse_id = ? AND balance.quantity > 0
             ORDER BY balance.product_type, product_name COLLATE NOCASE, balance.product_id,
-                     balance.variant_id, balance.batch_no, balance.bin_code, balance.id
+                     balance.stock_variant_id, balance.batch_no, balance.bin_code, balance.balance_id
             """,
-            (store_id, warehouse_id),
+            {"store_id": store_id, "warehouse_id": warehouse_id, "merged": merged},
         ).fetchall()
         category_names = _warehouse_category_names(conn, warehouse_id)
-        merged = attribute_stock_merged(conn)
-        return jsonify({
+        response = jsonify({
             "success": True,
+            "attributeStockMerged": merged,
             "items": [
                 _serialize_transfer_balance(row, category_names, warehouse_id, merged)
                 for row in rows
             ],
         })
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
 
 def _serialize_transfer_balance(row, category_names, warehouse_id, merged):
     variant_id = row["variant_id"] or 0
     variant_name = _variant_map(row["attribute_combinations"]).get(variant_id, "") if variant_id else ""
-    attribute_options = (
-        _variant_map(row["attribute_combinations"], active_only=True)
-        if merged and not variant_id and row["enable_attributes"] else {}
-    )
     return {
         **_product_fields(row, warehouse_id, category_names, variant_name),
-        "attributeOptions": [
-            {"variantId": identifier, "name": name}
-            for identifier, name in attribute_options.items()
-        ],
+        "attributeOptions": [],
         "attributeStockMerged": merged,
         "balanceId": row["balance_id"],
         "warehouseId": row["warehouse_id"], "storeId": row["store_id"],
@@ -619,6 +676,13 @@ def create_transfer():
         return jsonify({"success": False, "message": str(exc)}), 403
     except DocumentNumberError as exc:
         return jsonify(exc.payload), exc.status
+    except _TransferStockModeChanged as exc:
+        return jsonify({
+            "success": False,
+            "message": str(exc),
+            "code": "TRANSFER_STOCK_MODE_CHANGED",
+            "attributeStockMerged": exc.merged,
+        }), 409
     except (ValueError, InvalidOperation) as exc:
         return jsonify({"success": False, "message": str(exc)}), 400
     except Exception as exc:

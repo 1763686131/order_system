@@ -84,6 +84,20 @@ class WarehouseTransferTests(unittest.TestCase):
             **overrides,
         }
 
+    def _client(self):
+        app = Flask(__name__)
+        app.testing = True
+
+        @app.before_request
+        def set_user():
+            g.current_user = {
+                "id": 1, "displayName": "管理员", "username": "admin",
+                "canAccessAdmin": True, "isSuperAdmin": True,
+            }
+
+        app.register_blueprint(warehouse_transfers_bp)
+        return app.test_client()
+
     def test_posts_two_traceable_movements_and_preserves_total_quantity(self):
         with db.get_db() as conn:
             _ensure_schema(conn)
@@ -160,18 +174,24 @@ class WarehouseTransferTests(unittest.TestCase):
 
     def test_transfer_balance_picker_returns_both_product_types_with_specs_and_units(self):
         with db.get_db() as conn:
+            set_setting(ATTRIBUTE_STOCK_MERGED_KEY, "0", conn=conn)
             db._ensure_raw_material_products_schema(conn)
             unit_id = conn.execute("INSERT INTO units (name) VALUES ('公斤')").lastrowid
             conn.execute(
                 "UPDATE products SET unit_id=?, specification='型号甲', enable_attributes=1, "
-                "attribute_combinations='[{\"id\": 9, \"name\": \"属性甲\"}]' WHERE id=1",
-                (unit_id,),
+                "attribute_combinations=? WHERE id=1",
+                (unit_id, json.dumps([{"id": 9, "name": "属性甲"}, {"id": 10, "name": "属性乙"}])),
             )
             conn.execute(
                 "UPDATE stock_balances SET variant_id=9 WHERE product_type='finished-product' AND product_id=1"
             )
             conn.execute(
                 "UPDATE stock_movements SET variant_id=9 WHERE product_type='finished-product' AND product_id=1"
+            )
+            conn.execute(
+                """INSERT INTO stock_balances (
+                       product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no, quantity
+                   ) VALUES ('finished-product', 1, 10, 1, 1, 'A-01', 'B-1', 7)"""
             )
             conn.execute(
                 "INSERT INTO raw_material_products (id, code, name, specification, unit_id, enabled, warehouse_id, store_ids) "
@@ -183,30 +203,32 @@ class WarehouseTransferTests(unittest.TestCase):
                 "bin_code, batch_no, quantity) VALUES ('raw-material', 1, 0, 1, 1, 'R-01', 'R-B1', 7)"
             )
 
-        app = Flask(__name__)
-        app.testing = True
-
-        @app.before_request
-        def set_user():
-            g.current_user = {
-                "id": 1, "displayName": "管理员", "username": "admin",
-                "canAccessAdmin": True, "isSuperAdmin": True,
-            }
-
-        app.register_blueprint(warehouse_transfers_bp)
-        client = app.test_client()
+        client = self._client()
         response = client.get("/api/warehouse-transfer-balances?storeId=1&warehouseId=1")
         self.assertEqual(response.status_code, 200, response.get_json())
-        items = response.get_json()["items"]
+        loaded = response.get_json()
+        self.assertIs(loaded["attributeStockMerged"], False)
+        items = loaded["items"]
         self.assertEqual({item["productType"] for item in items}, {"finished-product", "raw-material"})
         finished = next(item for item in items if item["productType"] == "finished-product")
         raw = next(item for item in items if item["productType"] == "raw-material")
+        self.assertEqual(
+            [(item["variantId"], item["variantName"], item["quantity"]) for item in items
+             if item["productType"] == "finished-product"],
+            [(9, "属性甲", 10), (10, "属性乙", 7)],
+        )
         self.assertEqual(finished["variantName"], "属性甲")
         self.assertEqual(finished["specification"], "型号甲")
         self.assertEqual(finished["unit"], "公斤")
         self.assertEqual(raw["productCode"], "RM-1")
 
+        rejected = client.post("/api/warehouse-transfers", json=self._payload(
+            attributeStockMerged=False, items=[{"balanceId": finished["balanceId"], "quantity": 11}],
+        ))
+        self.assertEqual(rejected.status_code, 400, rejected.get_json())
+
         response = client.post("/api/warehouse-transfers", json=self._payload(
+            attributeStockMerged=False,
             remark="整单调拨说明",
             items=[
                 {"balanceId": finished["balanceId"], "quantity": 4, "remark": "首行搬运说明"},
@@ -229,11 +251,12 @@ class WarehouseTransferTests(unittest.TestCase):
         )
         with db.get_db() as conn:
             balances = conn.execute(
-                "SELECT product_type, warehouse_id, quantity FROM stock_balances ORDER BY product_type, warehouse_id"
+                "SELECT product_type, warehouse_id, variant_id, quantity "
+                "FROM stock_balances ORDER BY product_type, warehouse_id, variant_id"
             ).fetchall()
             self.assertEqual([tuple(row) for row in balances], [
-                ("finished-product", 1, 6), ("finished-product", 2, 6),
-                ("raw-material", 1, 5), ("raw-material", 2, 2),
+                ("finished-product", 1, 9, 6), ("finished-product", 1, 10, 7), ("finished-product", 2, 9, 6),
+                ("raw-material", 1, 0, 5), ("raw-material", 2, 0, 2),
             ])
 
     def test_legacy_transfer_lines_get_an_empty_remark_after_schema_upgrade(self):
@@ -251,7 +274,7 @@ class WarehouseTransferTests(unittest.TestCase):
         self.assertEqual(existing["items"][0]["quantity"], 4)
         self.assertEqual(existing["items"][0]["remark"], "")
 
-    def test_merged_stock_keeps_selected_attribute_on_document_and_moves_shared_inventory(self):
+    def test_merged_stock_moves_net_lot_quantity_and_preserves_actual_allocations_and_cost(self):
         with db.get_db() as conn:
             set_setting(ATTRIBUTE_STOCK_MERGED_KEY, "1", conn=conn)
             conn.execute(
@@ -266,52 +289,187 @@ class WarehouseTransferTests(unittest.TestCase):
                     {"id": 10, "name": "已停用属性", "enabled": False},
                 ]), json.dumps({"1": [17]})),
             )
+            legacy_id = conn.execute(
+                """INSERT INTO stock_balances (
+                       product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no, quantity
+                   ) VALUES ('finished-product', 1, 9, 1, 1, 'A-01', 'B-1', 9)"""
+            ).lastrowid
+            conn.execute(
+                """INSERT INTO stock_balances (
+                       product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no, quantity
+                   ) VALUES ('finished-product', 1, 10, 1, 1, 'A-01', 'B-1', -5),
+                            ('finished-product', 1, 9, 1, 1, 'A-02', 'B-2', 2)"""
+            )
+            conn.execute(
+                """INSERT INTO stock_movements (
+                       movement_type, receipt_type, source_type, source_document_id, source_document_no,
+                       product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no,
+                       quantity, unit_price, total_amount
+                   ) VALUES ('in', 'finished-product', 'stock_inbound', 8, 'RK-8', 'finished-product', 1, 9,
+                             1, 1, 'A-01', 'B-1', 9, 8, 72)"""
+            )
+            conn.execute(
+                "INSERT INTO orders (id, title, status, store_id, warehouse_id, order_number) "
+                "VALUES (1, '测试销售单', 'pending', 1, 1, 'SO-1')"
+            )
+            conn.execute("INSERT INTO sales_order_stock (order_id) VALUES (1)")
+            conn.execute(
+                "INSERT INTO sales_stock_reservations (order_id, product_id, variant_id, store_id, warehouse_id, quantity) "
+                "VALUES (1, 1, 0, 1, 1, 3), (1, 1, 9, 1, 1, 1)"
+            )
 
-        app = Flask(__name__)
-        app.testing = True
-
-        @app.before_request
-        def set_user():
-            g.current_user = {"id": 1, "isSuperAdmin": True, "canAccessAdmin": True}
-
-        app.register_blueprint(warehouse_transfers_bp)
-        client = app.test_client()
-        response = client.get("/api/warehouse-transfer-balances?storeId=1&warehouseId=1")
+        client = self._client()
+        picker_url = "/api/warehouse-transfer-balances?storeId=1&warehouseId=1"
+        response = client.get(picker_url)
         self.assertEqual(response.status_code, 200, response.get_json())
-        balance = response.get_json()["items"][0]
-        self.assertEqual(balance["variantId"], 0)
-        self.assertEqual(balance["attributeOptions"], [{"variantId": 9, "name": "属性甲"}])
+        loaded = response.get_json()
+        self.assertIs(loaded["attributeStockMerged"], True)
+        self.assertEqual(
+            [(item["variantId"], item["batchNo"], item["binCode"], item["quantity"]) for item in loaded["items"]],
+            [(0, "B-1", "A-01", 14), (0, "B-2", "A-02", 2)],
+        )
+        balance = loaded["items"][0]
+        self.assertEqual(balance["balanceId"], 1)
+        self.assertEqual(balance["attributeOptions"], [])
+        self.assertEqual(balance["attributeSpecification"], "")
         self.assertEqual((balance["productCode"], balance["modelCode"]), ("P-1", "P-1"))
         self.assertEqual(balance["categoryName"], "调出分类")
 
-        item = {"balanceId": balance["balanceId"], "quantity": 4}
-        rejected = client.post("/api/warehouse-transfers", json=self._payload(items=[
-            {**item, "selectedVariantId": 10},
-        ]))
-        self.assertEqual(rejected.status_code, 400, rejected.get_json())
+        def post(items):
+            return client.post("/api/warehouse-transfers", json=self._payload(attributeStockMerged=True, items=items))
 
-        response = client.post("/api/warehouse-transfers", json=self._payload(items=[
-            {**item, "selectedVariantId": 9},
-        ]))
+        item = {"balanceId": balance["balanceId"], "quantity": 12, "remark": "整批搬运"}
+        invalid_attribute = post([{**item, "selectedVariantId": 9}])
+        self.assertEqual(invalid_attribute.status_code, 400, invalid_attribute.get_json())
+        overdraw = post([{**item, "quantity": 8}, {"balanceId": legacy_id, "quantity": 7}])
+        self.assertEqual(overdraw.status_code, 400, overdraw.get_json())
+        self.assertIn("超过", overdraw.get_json()["message"])
+        reservation_conflict = post([{**item, "quantity": 13}])
+        self.assertEqual(reservation_conflict.status_code, 400, reservation_conflict.get_json())
+        self.assertIn("销售预占", reservation_conflict.get_json()["message"])
+
+        response = post([item])
         self.assertEqual(response.status_code, 201, response.get_json())
         transfer_id = response.get_json()["transfer"]["id"]
         response = client.get(f"/api/warehouse-transfers/{transfer_id}")
         self.assertEqual(response.status_code, 200, response.get_json())
         line = response.get_json()["transfer"]["items"][0]
-        self.assertEqual((line["variantId"], line["selectedVariantId"]), (0, 9))
-        self.assertEqual((line["attributeSpecification"], line["variantName"]), ("属性甲", "属性甲"))
+        self.assertEqual((line["variantId"], line["selectedVariantId"]), (0, 0))
+        self.assertEqual(line["attributeSpecification"], "")
         self.assertEqual(line["categoryName"], "调出分类")
+        self.assertEqual((line["quantity"], line["unitPrice"], line["remark"]), (12, 5.5, "整批搬运"))
+        refreshed = client.get(picker_url).get_json()["items"][0]
+        self.assertEqual((refreshed["balanceId"], refreshed["quantity"]), (1, 2))
 
         with db.get_db() as conn:
             balances = conn.execute(
-                "SELECT warehouse_id, variant_id, quantity FROM stock_balances ORDER BY warehouse_id"
+                "SELECT warehouse_id, batch_no, variant_id, quantity FROM stock_balances "
+                "ORDER BY warehouse_id, batch_no, variant_id"
             ).fetchall()
-            self.assertEqual([tuple(row) for row in balances], [(1, 0, 6), (2, 0, 6)])
+            self.assertEqual([tuple(row) for row in balances], [
+                (1, "B-1", 0, 0), (1, "B-1", 9, 7), (1, "B-1", 10, -5), (1, "B-2", 9, 2),
+                (2, "B-1", 0, 12), (2, "B-1", 9, 2),
+            ])
             movements = conn.execute(
-                "SELECT movement_type, warehouse_id, variant_id, quantity FROM stock_movements "
-                "WHERE source_type = 'warehouse_transfer' ORDER BY warehouse_id"
+                "SELECT movement_type, warehouse_id, variant_id, quantity, unit_price, total_amount, source_item_id "
+                "FROM stock_movements WHERE source_type = 'warehouse_transfer' ORDER BY warehouse_id, variant_id"
             ).fetchall()
-            self.assertEqual([tuple(row) for row in movements], [("out", 1, 0, 4), ("in", 2, 0, 4)])
+            self.assertEqual([tuple(row) for row in movements], [
+                ("out", 1, 0, 10, 5, 50, line["id"]), ("out", 1, 9, 2, 8, 16, line["id"]),
+                ("in", 2, 0, 10, 5, 50, line["id"]), ("in", 2, 9, 2, 8, 16, line["id"]),
+            ])
+
+    def test_merged_raw_material_balance_can_be_selected_without_a_shared_physical_row(self):
+        with db.get_db() as conn:
+            conn.execute(
+                "INSERT INTO raw_material_products (id, code, name) VALUES (1, 'RM-1', '原料甲')"
+            )
+            first_id = conn.execute(
+                """INSERT INTO stock_balances (
+                       product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no, quantity
+                   ) VALUES ('raw-material', 1, 9, 1, 1, 'A-01', 'B-1', 3)"""
+            ).lastrowid
+            second_id = conn.execute(
+                """INSERT INTO stock_balances (
+                       product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no, quantity
+                   ) VALUES ('raw-material', 1, 10, 1, 1, 'A-01', 'B-1', 4)"""
+            ).lastrowid
+        client = self._client()
+        loaded = client.get("/api/warehouse-transfer-balances?storeId=1&warehouseId=1").get_json()
+        raw = [item for item in loaded["items"] if item["productType"] == "raw-material"]
+        self.assertEqual([(item["balanceId"], item["variantId"], item["quantity"]) for item in raw], [(first_id, 0, 7)])
+        response = client.post("/api/warehouse-transfers", json=self._payload(
+            attributeStockMerged=True,
+            items=[{"balanceId": second_id, "quantity": 2}, {"balanceId": first_id, "quantity": 4}],
+        ))
+        self.assertEqual(response.status_code, 201, response.get_json())
+        lines = response.get_json()["transfer"]["items"]
+        self.assertEqual([(line["variantId"], line["quantity"]) for line in lines], [(0, 2), (0, 4)])
+        with db.get_db() as conn:
+            stock = conn.execute(
+                "SELECT warehouse_id, variant_id, quantity FROM stock_balances "
+                "WHERE product_type = 'raw-material' ORDER BY warehouse_id, variant_id"
+            ).fetchall()
+            self.assertEqual([tuple(row) for row in stock], [(1, 9, 0), (1, 10, 1), (2, 9, 3), (2, 10, 3)])
+
+    def test_mode_change_rejects_stale_draft_but_keeps_idempotency_and_history(self):
+        client = self._client()
+        empty_picker_url = "/api/warehouse-transfer-balances?storeId=2&warehouseId=3"
+        self.assertEqual(client.get(empty_picker_url).get_json(), {
+            "success": True, "attributeStockMerged": True, "items": [],
+        })
+        payload = self._payload(attributeStockMerged=True)
+        response = client.post("/api/warehouse-transfers", json=payload)
+        self.assertEqual(response.status_code, 201, response.get_json())
+        transfer_id = response.get_json()["transfer"]["id"]
+        with db.get_db() as conn:
+            # A document created before shared inventory stopped storing a selected variant.
+            conn.execute(
+                "UPDATE warehouse_transfer_items SET selected_variant_id = 9, selected_variant_name = '历史属性' "
+                "WHERE transfer_id = ?",
+                (transfer_id,),
+            )
+            set_setting(ATTRIBUTE_STOCK_MERGED_KEY, "0", conn=conn)
+
+        self.assertEqual(client.get(empty_picker_url).get_json(), {
+            "success": True, "attributeStockMerged": False, "items": [],
+        })
+        changed = client.post("/api/warehouse-transfers", json={**payload, "requestKey": "stale-draft"})
+        self.assertEqual(changed.status_code, 409, changed.get_json())
+        self.assertEqual(changed.get_json()["code"], "TRANSFER_STOCK_MODE_CHANGED")
+        self.assertIs(changed.get_json()["attributeStockMerged"], False)
+        retry = client.post("/api/warehouse-transfers", json=payload)
+        self.assertEqual(retry.status_code, 200, retry.get_json())
+        self.assertEqual(retry.get_json()["transfer"]["id"], transfer_id)
+        self.assertIs(retry.get_json()["created"], False)
+        line = client.get(f"/api/warehouse-transfers/{transfer_id}").get_json()["transfer"]["items"][0]
+        self.assertEqual((line["variantId"], line["selectedVariantId"], line["attributeSpecification"]), (0, 9, "历史属性"))
+        with db.get_db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM warehouse_transfers").fetchone()[0], 1)
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM stock_movements WHERE source_type='warehouse_transfer'").fetchone()[0],
+                2,
+            )
+
+    def test_quantity_at_display_precision_moves_the_actual_balance_without_overdrawing(self):
+        with db.get_db() as conn:
+            conn.execute("UPDATE stock_balances SET quantity = 0.3 - 0.2 WHERE id = 1")
+            actual_quantity = conn.execute("SELECT quantity FROM stock_balances WHERE id = 1").fetchone()[0]
+            self.assertLess(actual_quantity, 0.1)
+        client = self._client()
+        balance = client.get("/api/warehouse-transfer-balances?storeId=1&warehouseId=1").get_json()["items"][0]
+        self.assertEqual(balance["quantity"], 0.1)
+        response = client.post("/api/warehouse-transfers", json=self._payload(
+            attributeStockMerged=True, items=[{"balanceId": balance["balanceId"], "quantity": balance["quantity"]}],
+        ))
+        self.assertEqual(response.status_code, 201, response.get_json())
+        self.assertEqual(response.get_json()["transfer"]["items"][0]["quantity"], 0.1)
+        with db.get_db() as conn:
+            remaining = conn.execute("SELECT quantity FROM stock_balances WHERE id = 1").fetchone()[0]
+            moved = conn.execute(
+                "SELECT quantity FROM stock_movements WHERE source_type = 'warehouse_transfer' AND movement_type = 'out'"
+            ).fetchone()[0]
+            self.assertEqual((remaining, moved), (0, actual_quantity))
 
     def test_transfer_document_date_is_used_in_stock_movement_history(self):
         with db.get_db() as conn:

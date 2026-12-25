@@ -13,6 +13,7 @@ from utils import db
 from utils.base_schema import initialize_base_schema
 from utils.document_numbers import save_document_number_rules
 from utils.permission_catalog import ADMIN_AUDIT_NOTIFICATION_PERMISSIONS, ADMIN_ROUTE_BRANCH_PERMISSIONS
+from utils.system_settings import ATTRIBUTE_STOCK_MERGED_KEY, set_setting
 
 
 class InventoryStocktakeTests(unittest.TestCase):
@@ -85,11 +86,12 @@ class InventoryStocktakeTests(unittest.TestCase):
                 (product, variant, warehouse, store, bin_code, batch_no, quantity),
             )
             conn.execute(
-                "INSERT INTO inventory (product_id, stock, min_stock, max_stock) VALUES (?, ?, 0, 0)",
+                "INSERT INTO inventory (product_id, stock, min_stock, max_stock) VALUES (?, ?, 0, 0) "
+                "ON CONFLICT(product_id) DO UPDATE SET stock = stock + excluded.stock",
                 (product, quantity),
             )
 
-    def _movement(self, movement_type, quantity, *, product=1, warehouse=1, store=1, bin_code="", batch_no=""):
+    def _movement(self, movement_type, quantity, *, product=1, variant=0, warehouse=1, store=1, bin_code="", batch_no=""):
         with db.get_db() as conn:
             conn.execute(
                 """
@@ -98,14 +100,15 @@ class InventoryStocktakeTests(unittest.TestCase):
                     source_document_no, product_type, product_id, variant_id,
                     warehouse_id, store_id, bin_code, batch_no, quantity, created_at
                 ) VALUES (?, 'finished-product', 'test', 900, 'TEST-900',
-                    'finished-product', ?, 0, ?, ?, ?, ?, ?, '2026-12-24 10:00:00')
+                    'finished-product', ?, ?, ?, ?, ?, ?, ?, '2026-12-24 10:00:00')
                 """,
-                (movement_type, product, warehouse, store, bin_code, batch_no, quantity),
+                (movement_type, product, variant, warehouse, store, bin_code, batch_no, quantity),
             )
             sign = 1 if movement_type == "in" else -1
             conn.execute(
-                "UPDATE stock_balances SET quantity = quantity + ? WHERE product_type='finished-product' AND product_id=? AND warehouse_id=? AND store_id=? AND bin_code=? AND batch_no=?",
-                (sign * quantity, product, warehouse, store, bin_code, batch_no),
+                "UPDATE stock_balances SET quantity = quantity + ? WHERE product_type='finished-product' "
+                "AND product_id=? AND variant_id=? AND warehouse_id=? AND store_id=? AND bin_code=? AND batch_no=?",
+                (sign * quantity, product, variant, warehouse, store, bin_code, batch_no),
             )
             conn.execute(
                 "UPDATE inventory SET stock = stock + ? WHERE product_id = ?", (sign * quantity, product)
@@ -160,9 +163,23 @@ class InventoryStocktakeTests(unittest.TestCase):
             )
 
     def _options(self, **query):
+        return self._options_response(**query)["data"]
+
+    def _options_response(self, **query):
         response = self.client.get("/api/inventory-stocktakes/options", query_string={"storeId": 1, "warehouseId": 1, **query})
         self.assertEqual(response.status_code, 200, response.get_json())
-        return response.get_json()["data"]
+        return response.get_json()
+
+    def _set_stock_mode(self, merged):
+        with db.get_db() as conn:
+            set_setting(ATTRIBUTE_STOCK_MERGED_KEY, "1" if merged else "0", conn=conn)
+
+    def _enable_product_variants(self):
+        with db.get_db() as conn:
+            conn.execute(
+                "UPDATE products SET enable_attributes=1, attribute_combinations=? WHERE id=1",
+                ('[{"id": 12, "name": "红色"}, {"id": 13, "name": "蓝色"}]',),
+            )
 
     def _selected_payload(self, *items, request_key="selected-count-1", posted=True):
         return {
@@ -364,6 +381,7 @@ class InventoryStocktakeTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM stock_movements WHERE source_type='stocktake'").fetchone()[0], 1)
 
     def test_count_rows_include_product_code_variant_name_and_unit(self):
+        self._set_stock_mode(False)
         with db.get_db() as conn:
             conn.execute("INSERT INTO units (id, name) VALUES (7, '盒')")
             conn.execute(
@@ -377,6 +395,127 @@ class InventoryStocktakeTests(unittest.TestCase):
         self.assertEqual(item["productCode"], "SKU-001")
         self.assertEqual(item["variantName"], "红色 / 大号")
         self.assertEqual(item["unit"], "盒")
+
+    def test_merged_count_uses_one_product_balance_per_lot_and_preserves_later_movements(self):
+        self._enable_product_variants()
+        self._seed_finished(3, bin_code="A-01", batch_no="B-1")
+        self._seed_finished(7, variant=12, bin_code="A-01", batch_no="B-1")
+        self._seed_finished(5, variant=13, bin_code="A-01", batch_no="B-1")
+        self._seed_finished(2, variant=13, bin_code="A-02", batch_no="B-1")
+        options = self._options_response(productType="finished-product")
+        self.assertIs(options["attributeStockMerged"], True)
+        self.assertIs(self._options_response(productType="raw-material")["attributeStockMerged"], True)
+        self.assertEqual(self._options_response(productType="raw-material")["data"], [])
+        buckets = [option for option in options["data"] if option["productId"] == 1]
+        self.assertEqual(
+            [(option["binCode"], option["variantId"], option["bookQuantity"]) for option in buckets],
+            [("A-01", 0, 15), ("A-02", 0, 2)],
+        )
+        self.assertTrue(all(not option["attributeOptions"] for option in buckets))
+
+        include_variant = self.client.post("/api/inventory-stocktakes", json={
+            **self._selected_payload({**buckets[0], "selectedVariantId": 12, "countedQuantity": 13}),
+            "attributeStockMerged": True,
+        })
+        self.assertEqual(include_variant.status_code, 409, include_variant.get_json())
+        draft = self._create(**{
+            **self._selected_payload({**buckets[0], "countedQuantity": 13}, posted=False),
+            "attributeStockMerged": True,
+        })
+        self.assertEqual(draft["items"][0]["snapshotQuantity"], 15)
+        self.assertEqual(draft["items"][0]["variantName"], "")
+
+        self._movement("in", 4, variant=12, bin_code="A-01", batch_no="B-1")
+        audit = self.client.post(
+            f"/api/inventory-stocktakes/{draft['id']}/audit",
+            json={"version": draft["version"], "attributeStockMerged": True},
+        )
+        self.assertEqual(audit.status_code, 200, audit.get_json())
+        item = audit.get_json()["stocktake"]["items"][0]
+        self.assertEqual((item["variantId"], item["selectedVariantId"], item["appliedDifference"]), (0, 0, -2))
+        with db.get_db() as conn:
+            balances = conn.execute(
+                "SELECT bin_code, variant_id, quantity FROM stock_balances ORDER BY bin_code, variant_id"
+            ).fetchall()
+            self.assertEqual([tuple(row) for row in balances], [
+                ("A-01", 0, 1), ("A-01", 12, 11), ("A-01", 13, 5), ("A-02", 13, 2),
+            ])
+
+    def test_split_count_only_adjusts_the_selected_attribute(self):
+        self._set_stock_mode(False)
+        self._enable_product_variants()
+        self._seed_finished(7, variant=12)
+        self._seed_finished(5, variant=13)
+        options = self._options_response(productType="finished-product")
+        self.assertIs(options["attributeStockMerged"], False)
+        buckets = [option for option in options["data"] if option["productId"] == 1]
+        self.assertEqual(
+            [(option["variantId"], option["bookQuantity"], option["variantName"]) for option in buckets],
+            [(12, 7, "红色"), (13, 5, "蓝色")],
+        )
+        document = self._create(**{
+            **self._selected_payload({**buckets[1], "countedQuantity": 4}),
+            "attributeStockMerged": False,
+        })
+        self.assertIs(document["documentAttributeStockMerged"], False)
+        self.assertEqual((document["items"][0]["variantId"], document["items"][0]["appliedDifference"]), (13, -1))
+        with db.get_db() as conn:
+            balances = conn.execute("SELECT variant_id, quantity FROM stock_balances ORDER BY variant_id").fetchall()
+            self.assertEqual([tuple(row) for row in balances], [(12, 7), (13, 4)])
+
+    def test_mode_change_blocks_stale_create_and_rejects_reinterpreting_saved_counts(self):
+        self._seed_finished(10)
+        option = self._options()[0]
+        payload = self._selected_payload({**option, "countedQuantity": 9}, posted=False)
+        draft = self._create(**{**payload, "attributeStockMerged": True})
+        self._set_stock_mode(False)
+
+        stale = self.client.post("/api/inventory-stocktakes", json={
+            **payload, "requestKey": "stale-form", "attributeStockMerged": True,
+        })
+        self.assertEqual(stale.status_code, 409, stale.get_json())
+        self.assertEqual(stale.get_json()["code"], "STOCKTAKE_MODE_CHANGED")
+        self.assertIs(stale.get_json()["attributeStockMerged"], False)
+
+        result = self.client.get(f"/api/inventory-stocktakes/{draft['id']}")
+        stored = result.get_json()["stocktake"]
+        self.assertIs(stored["attributeStockMerged"], False)
+        self.assertIs(stored["documentAttributeStockMerged"], True)
+        audit = self.client.post(
+            f"/api/inventory-stocktakes/{draft['id']}/audit",
+            json={"version": draft["version"], "attributeStockMerged": False},
+        )
+        self.assertEqual(audit.status_code, 409, audit.get_json())
+        self.assertEqual(audit.get_json()["code"], "STOCKTAKE_MODE_CHANGED")
+        self.assertEqual(self._balance(), 10)
+
+    def test_old_variant_draft_can_be_completed_under_its_original_scope(self):
+        self._set_stock_mode(False)
+        self._enable_product_variants()
+        self._seed_finished(7, variant=12)
+        self._seed_finished(5, variant=13)
+        draft = self._create()
+        draft = self._save_counts(draft, (draft["items"][0], 6), (draft["items"][1], 5))
+        with db.get_db() as conn:
+            conn.execute("ALTER TABLE inventory_stocktakes DROP COLUMN attribute_stock_merged")
+
+        self._set_stock_mode(True)
+        response = self.client.get(f"/api/inventory-stocktakes/{draft['id']}")
+        self.assertEqual(response.status_code, 200, response.get_json())
+        historic = response.get_json()["stocktake"]
+        self.assertIs(historic["documentAttributeStockMerged"], False)
+        self.assertEqual([(i["variantId"], i["snapshotQuantity"]) for i in historic["items"]], [(12, 7), (13, 5)])
+        path = f"/api/inventory-stocktakes/{draft['id']}/audit"
+        audit = self.client.post(path, json={"version": draft["version"], "attributeStockMerged": True})
+        self.assertEqual(audit.status_code, 409, audit.get_json())
+        self.assertEqual(audit.get_json()["code"], "STOCKTAKE_MODE_CHANGED")
+
+        self._set_stock_mode(False)
+        audit = self.client.post(path, json={"version": draft["version"], "attributeStockMerged": False})
+        self.assertEqual(audit.status_code, 200, audit.get_json())
+        with db.get_db() as conn:
+            balances = conn.execute("SELECT variant_id, quantity FROM stock_balances ORDER BY variant_id").fetchall()
+            self.assertEqual([tuple(row) for row in balances], [(12, 6), (13, 5)])
 
     def test_draft_can_add_finished_and_raw_products_not_in_snapshot(self):
         with db.get_db() as conn:

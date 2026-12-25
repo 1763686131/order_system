@@ -50,8 +50,8 @@ const switches = [
     hint: '开启后，库存不足也可提交并审核原材料出库单，缺口按门店及仓库记为负库存。关闭后库存不足会拦截审核，已有负库存保留。'
   },
   {
-    key: 'attributeStockMerged', title: '属性库存合并开关', scope: '入库与出库', icon: Layers,
-    hint: '开启后，商品的所有属性共用商品总库存，选择任意属性均从总库存入库或扣减。关闭后，有属性的商品必须选择具体属性，按属性分别入库和出库。切换模式不会自动拆分现有总库存，请先核对并按属性补录库存。'
+    key: 'attributeStockMerged', title: '属性库存合并开关', scope: '出入库、盘点与调拨', icon: Layers,
+    hint: '开启后，各属性共用商品库存，盘点和调拨按商品汇总。关闭后，有属性的商品按具体属性记录出入库、盘点和调拨。切换模式不会自动拆分现有总库存，请先核对库存。'
   }
 ]
 const endpoint = '/settings/parameters'

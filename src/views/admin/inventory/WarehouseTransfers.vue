@@ -104,6 +104,7 @@
             <p v-if="editing && referenceError" class="inline-message error" role="alert">{{ referenceError }}</p>
             <p v-else-if="editing && !loadingReferences && !canPick" class="sheet-tip">没有可用的调出范围，请先选择有权限的门店和仓库。</p>
             <p v-else-if="editing && form.sourceWarehouseId && !destinationWarehouses.length" class="sheet-tip">当前门店没有其他可访问的启用仓库。</p>
+            <p v-if="editing && staleModeRows.length" class="inline-message error" role="alert">属性库存合并设置已变更，请重新选择标记行的商品并填写调拨数量。</p>
 
             <section v-if="editing && pickerTarget != null" class="product-picker" :style="pickerStyle" role="dialog" aria-label="选择调拨商品">
               <div class="picker-toolbar">
@@ -114,7 +115,7 @@
                 </div>
                 <label class="search-field">
                   <Search :size="15" aria-hidden="true" />
-                  <input ref="pickerSearch" v-model.trim="pickerQuery" type="search" aria-label="搜索调出库存" placeholder="搜索名称、编码、属性、分类或批次" :disabled="saving" @keydown.enter.prevent />
+                  <input ref="pickerSearch" v-model.trim="pickerQuery" type="search" aria-label="搜索调出库存" :placeholder="showAttributeColumn ? '搜索名称、编码、属性、分类或批次' : '搜索名称、编码、分类或批次'" :disabled="saving" @keydown.enter.prevent />
                 </label>
                 <button class="sheet-button icon-button" type="button" aria-label="刷新调出库存" title="刷新调出库存" :disabled="loadingBalances || saving" @click="loadBalances()">
                   <RefreshCw :size="15" aria-hidden="true" />
@@ -126,7 +127,7 @@
               <p v-if="balancesError" class="inline-message error" role="alert">{{ balancesError }}</p>
               <InventoryProductPickerTable
                 :items="pickerBalances" :item-key="balanceKey" :item-disabled="isSelected"
-                :loading="loadingBalances" loading-message="正在读取调出仓库存…"
+                :loading="loadingBalances" :show-attributes="showAttributeColumn" loading-message="正在读取调出仓库存…"
                 :empty-message="balancesError ? '调出仓库存暂不可用' : emptyPickerMessage"
                 label="调拨商品选择列表" storage-key="inventory-transfer-product-picker"
                 quantity-field="quantity" quantity-label="在库数量" @select="selectProduct"
@@ -137,7 +138,7 @@
               <table v-table-layout="lineTableLayout" class="products-table" aria-label="调拨商品明细">
                 <colgroup>
                   <col data-column-key="index" data-min-width="36" class="sequence-column" /><col v-if="editing" data-column-key="actions" data-min-width="60" class="actions-column" /><col data-column-key="product" data-min-width="96" class="product-column" />
-                  <col data-column-key="model-code" class="model-column" /><col data-column-key="specification" class="spec-column" /><col data-column-key="unit" class="unit-column" />
+                  <col data-column-key="model-code" class="model-column" /><col v-if="showAttributeColumn" data-column-key="specification" class="spec-column" /><col data-column-key="unit" class="unit-column" />
                   <col data-column-key="warehouse" class="warehouse-column" /><col data-column-key="category" class="category-column" /><col data-column-key="type" class="type-column" />
                   <col data-column-key="batch" class="batch-column" /><col data-column-key="bin" class="bin-column" />
                   <col v-if="editing" data-column-key="available" class="number-column" /><col data-column-key="quantity" class="number-column" />
@@ -146,7 +147,7 @@
                 <thead>
                   <tr>
                     <th data-column-key="index" scope="col" class="center-cell">序号</th><th v-if="editing" data-column-key="actions" scope="col" class="center-cell" data-column-hideable="false">操作</th><th data-column-key="product" scope="col" data-column-hideable="false">商品信息 <b v-if="editing">*</b></th>
-                    <th data-column-key="model-code" scope="col">型号编码</th><th data-column-key="specification" scope="col">属性规格</th><th data-column-key="unit" scope="col">单位</th>
+                    <th data-column-key="model-code" scope="col">型号编码</th><th v-if="showAttributeColumn" data-column-key="specification" scope="col">属性规格</th><th data-column-key="unit" scope="col">单位</th>
                     <th data-column-key="warehouse" scope="col">调出仓库</th><th data-column-key="category" scope="col">分类</th><th data-column-key="type" scope="col">库存类型</th>
                     <th data-column-key="batch" scope="col">批次号</th><th data-column-key="bin" scope="col">库位</th>
                     <th v-if="editing" data-column-key="available" scope="col" class="number-cell">在库数量</th><th data-column-key="quantity" scope="col" data-min-width="76" :data-column-hideable="editing ? 'false' : undefined" class="number-cell">调拨数量 <b v-if="editing">*</b></th>
@@ -170,14 +171,13 @@
                         @keydown.down.prevent="openPicker(line, $event.currentTarget)" />
                     </td>
                     <td :title="line.item?.productCode">{{ line.item ? line.item.productCode || '—' : '' }}</td>
-                    <td>
+                    <td v-if="showAttributeColumn">
                       <select v-if="attributeChoices.get(line.key)?.length"
-                        class="attribute-select" :value="line.selectedVariantId || line.item.variantId"
+                        class="attribute-select" :value="line.item.variantId"
                         :disabled="saving || loadingBalances" :aria-label="'第 ' + (index + 1) + ' 行属性规格'"
                         @change="chooseAttribute(line, $event.currentTarget.value)">
-                        <option v-for="choice in attributeChoices.get(line.key)" :key="choice.variantId"
-                          :value="choice.variantId" :disabled="choice.disabled">
-                          {{ choice.name }}
+                        <option v-for="choice in attributeChoices.get(line.key)" :key="choice.balanceId" :value="choice.variantId">
+                          {{ choice.variantId ? attributeLabel(choice) : '无属性库存' }}
                         </option>
                       </select>
                       <span v-else-if="line.item" :title="attributeLabel(line.item)">{{ attributeLabel(line.item) }}</span>
@@ -188,7 +188,7 @@
                     <td>{{ line.item ? stockTypeLabel(line.item.productType) : '' }}</td>
                     <td>{{ line.item?.batchNo || '' }}</td>
                     <td>{{ line.item?.binCode || '' }}</td>
-                    <td class="number-cell" :class="{ 'stale-stock': line.item && !balanceById.has(line.item.balanceId) && !loadingBalances }">{{ line.item ? formatQuantity(currentQuantity(line)) : '' }}</td>
+                    <td class="number-cell" :class="{ 'stale-stock': line.item && !currentBalance(line) && !loadingBalances }">{{ line.item ? (stockModeChanged(line) ? '请重新选择' : formatQuantity(currentQuantity(line))) : '' }}</td>
                     <td>
                       <input v-if="line.item" :ref="element => setQuantityRef(line.key, element)" v-model="line.quantity" type="number" min="0.0000001" step="0.0000001" :max="currentQuantity(line)" :disabled="saving" :aria-label="'第 ' + (index + 1) + ' 行调拨数量'" placeholder="填写数量" @wheel="blurOnWheel" />
                     </td>
@@ -203,7 +203,7 @@
                     <td class="center-cell sequence-cell">{{ index + 1 }}</td>
                     <td :title="line.productName"><strong>{{ line.productName }}</strong></td>
                     <td :title="line.productCode">{{ line.productCode || '—' }}</td>
-                    <td :title="attributeLabel(line)">{{ attributeLabel(line) }}</td>
+                    <td v-if="showAttributeColumn" :title="attributeLabel(line)">{{ attributeLabel(line) }}</td>
                     <td>{{ line.unit || '—' }}</td>
                     <td>{{ warehouseName(detail.sourceWarehouseId) }}</td>
                     <td :title="line.categoryName">{{ line.categoryName || '—' }}</td>
@@ -216,7 +216,7 @@
                 </tbody>
                 <tfoot>
                   <tr>
-                    <td :colspan="editing ? 12 : 10"><strong>合计</strong><span>已{{ editing ? '选' : '录入' }} {{ itemCount }} 项</span></td>
+                    <td :colspan="(editing ? 11 : 9) + Number(showAttributeColumn)"><strong>合计</strong><span>已{{ editing ? '选' : '录入' }} {{ itemCount }} 项</span></td>
                     <td class="number-cell" :title="quantitySummary">{{ quantitySummary }}</td>
                     <td></td>
                   </tr>
@@ -233,7 +233,7 @@
                 <input v-if="editing" v-model.trim="form.remark" maxlength="500" placeholder="请输入调拨备注" :disabled="saving" />
                 <input v-else :value="detail.remark" readonly />
               </label>
-              <button v-if="editing" class="sheet-button primary-button save-button" type="submit" :disabled="saving || loadingBalances || !itemCount">
+              <button v-if="editing" class="sheet-button primary-button save-button" type="submit" :disabled="saving || loadingBalances || !itemCount || staleModeRows.length > 0">
                 {{ saving ? '正在过账…' : '保存并过账' }}
               </button>
             </footer>
@@ -279,6 +279,7 @@ const dialogError = ref('')
 const saving = ref(false)
 const rows = ref([])
 const sourceBalances = ref([])
+const attributeStockMerged = ref(null)
 const loadingBalances = ref(false)
 const balancesError = ref('')
 const pickerTarget = ref(null)
@@ -299,11 +300,14 @@ const balanceKey = item => item.balanceId
 
 const entryOnly = computed(() => route.name === 'admin-inventory-transfer-new' || route.name === 'admin-inventory-transfer-detail')
 const editing = computed(() => mode.value === 'create')
+const showAttributeColumn = computed(() => !editing.value || attributeStockMerged.value === false)
 const lineTableLayout = computed(() => ({
   storageKey: editing.value ? 'inventory-transfer-entry-lines' : 'inventory-transfer-detail-lines',
   resizeMode: 'fit',
   minWidth: 48,
-  structureKey: JSON.stringify(editing.value ? rows.value.map(line => line.key) : detail.value?.items?.map(line => line.id) || []),
+  structureKey: JSON.stringify([editing.value, showAttributeColumn.value, editing.value
+    ? rows.value.map(line => line.key)
+    : detail.value?.items?.map(line => line.id) || []]),
   onResize: updatePickerPosition,
   onReorder: updatePickerPosition
 }))
@@ -321,6 +325,7 @@ const visibleTransfers = computed(() => {
 })
 const canPick = computed(() => Boolean(form.storeId && form.sourceWarehouseId && !loadingReferences.value))
 const enteredRows = computed(() => rows.value.filter(line => line.item))
+const staleModeRows = computed(() => enteredRows.value.filter(stockModeChanged))
 const itemCount = computed(() => editing.value ? enteredRows.value.length : detail.value?.items?.length || 0)
 const balanceById = computed(() => new Map(sourceBalances.value.map(item => [item.balanceId, item])))
 const balancesByLot = computed(() => {
@@ -333,29 +338,15 @@ const balancesByLot = computed(() => {
   return result
 })
 const attributeChoices = computed(() => {
-  const usedBalances = new Set(enteredRows.value.map(line => line.item.balanceId))
   const choicesByLine = new Map()
+  if (attributeStockMerged.value !== false) return choicesByLine
+  const usedBalances = new Set(enteredRows.value.filter(line => !stockModeChanged(line)).map(line => line.item.balanceId))
   for (const line of enteredRows.value) {
-    const balance = balanceById.value.get(line.item.balanceId)
+    const balance = currentBalance(line)
     if (!balance) continue
-    const catalogOptions = balance.attributeOptions || []
-    if (catalogOptions.length || line.selectedVariantId) {
-      const choices = [{ variantId: 0, name: '不指定属性' }, ...catalogOptions]
-      if (line.selectedVariantId && !choices.some(choice => choice.variantId === line.selectedVariantId)) {
-        choices.push({ variantId: line.selectedVariantId, name: '已选属性不可用', disabled: true })
-      }
-      choicesByLine.set(line.key, choices)
-      continue
-    }
-    if (balance.attributeStockMerged) continue
     const balances = (balancesByLot.value.get(lotKey(balance)) || [])
       .filter(item => item.balanceId === balance.balanceId || !usedBalances.has(item.balanceId))
-    if (!balances.some(item => item.variantId)) continue
-    choicesByLine.set(line.key, balances.map(item => ({
-      variantId: item.variantId,
-      name: item.variantId ? attributeLabel(item) : '无属性库存',
-      balanceId: item.balanceId
-    })))
+    if (balances.some(item => item.variantId)) choicesByLine.set(line.key, balances)
   }
   return choicesByLine
 })
@@ -365,7 +356,6 @@ const pickerBalances = computed(() => {
   return pickerTypeBalances.value.filter(item => !keyword || [
     item.productName, item.productCode, item.modelCode, item.specification,
     item.variantName, item.attributeSpecification,
-    ...(item.attributeOptions || []).map(option => option.name),
     item.categoryName, item.batchNo, item.binCode
   ].some(value => String(value || '').toLocaleLowerCase().includes(keyword)))
 })
@@ -418,7 +408,7 @@ function getErrorMessage(error, fallback) {
   return error?.response?.data?.message || fallback
 }
 function newRow() {
-  return { key: ++nextRowKey, item: null, selectedVariantId: 0, quantity: '', remark: '' }
+  return { key: ++nextRowKey, item: null, quantity: '', remark: '' }
 }
 function resetRows() {
   rows.value = Array.from({ length: 6 }, newRow)
@@ -438,11 +428,19 @@ function setQuantityRef(key, element) {
 function blurOnWheel(event) {
   if (document.activeElement === event.currentTarget) event.currentTarget.blur()
 }
+function stockModeChanged(line) {
+  return Boolean(line.item && attributeStockMerged.value !== null &&
+    line.item.attributeStockMerged !== attributeStockMerged.value)
+}
+function currentBalance(line) {
+  return stockModeChanged(line) ? undefined : balanceById.value.get(line.item?.balanceId)
+}
 function currentQuantity(line) {
-  return balanceById.value.get(line.item?.balanceId)?.quantity ?? 0
+  return currentBalance(line)?.quantity ?? 0
 }
 function isSelected(item) {
-  return rows.value.some(line => line.key !== pickerTarget.value && line.item?.balanceId === item.balanceId)
+  return enteredRows.value.some(line => line.key !== pickerTarget.value && !stockModeChanged(line) &&
+    line.item.balanceId === item.balanceId)
 }
 function resetDestination() {
   form.destinationWarehouseId = destinationWarehouses.value.length === 1 ? Number(destinationWarehouses.value[0].id) : null
@@ -455,10 +453,12 @@ function initializeScope() {
   const source = sourceWarehouses.value.find(choice => Number(choice.id) === Number(requestedWarehouse?.id)) || sourceWarehouses.value[0]
   form.sourceWarehouseId = source ? Number(source.id) : null
   resetDestination()
+  void loadBalances()
 }
 function clearBalanceState() {
   balanceRequest++
   sourceBalances.value = []
+  attributeStockMerged.value = null
   loadingBalances.value = false
   balancesError.value = ''
 }
@@ -479,12 +479,14 @@ function changeStore(event) {
   form.sourceWarehouseId = Number(sourceWarehouses.value[0]?.id) || null
   resetDestination()
   resetProducts()
+  void loadBalances()
 }
 function changeSourceWarehouse(event) {
   if (!confirmScopeChange(event, form.sourceWarehouseId)) return
   form.sourceWarehouseId = Number(event.target.value) || null
   if (!destinationWarehouses.value.some(warehouse => Number(warehouse.id) === form.destinationWarehouseId)) resetDestination()
   resetProducts()
+  void loadBalances()
 }
 
 async function loadReferences() {
@@ -531,7 +533,7 @@ function goDetail(id) {
   router.push({ name: 'admin-inventory-transfer-detail', params: { id: String(id) } })
 }
 async function loadBalances() {
-  if (!canPick.value) return
+  if (!form.storeId || !form.sourceWarehouseId) return
   const currentRequest = ++balanceRequest
   loadingBalances.value = true
   balancesError.value = ''
@@ -539,7 +541,15 @@ async function loadBalances() {
     const result = await request.get('/warehouse-transfer-balances', {
       params: { storeId: form.storeId, warehouseId: form.sourceWarehouseId }
     })
-    if (currentRequest === balanceRequest) sourceBalances.value = Array.isArray(result?.items) ? result.items : []
+    if (currentRequest !== balanceRequest) return
+    if (typeof result?.attributeStockMerged !== 'boolean') {
+      balancesError.value = '调出库存未返回属性库存设置，请刷新后重试。'
+      return
+    }
+    attributeStockMerged.value = result.attributeStockMerged
+    sourceBalances.value = (Array.isArray(result.items) ? result.items : []).map(item => ({
+      ...item, attributeStockMerged: result.attributeStockMerged
+    }))
   } catch (error) {
     if (currentRequest === balanceRequest) balancesError.value = getErrorMessage(error, '调出仓库存加载失败，请重试。')
   } finally {
@@ -567,8 +577,7 @@ function closePicker(restoreFocus = false) {
 async function selectProduct(item) {
   const line = rows.value.find(row => row.key === pickerTarget.value)
   if (!line || isSelected(item) || saving.value) return
-  if (line.item?.balanceId !== item.balanceId) {
-    line.selectedVariantId = 0
+  if (line.item?.balanceId !== item.balanceId || stockModeChanged(line)) {
     line.quantity = ''
     line.remark = ''
   }
@@ -580,13 +589,9 @@ async function selectProduct(item) {
 }
 function chooseAttribute(line, value) {
   const choice = attributeChoices.value.get(line.key)?.find(item => item.variantId === Number(value))
-  if (!choice || choice.disabled) return
-  if (choice.balanceId == null) {
-    line.selectedVariantId = choice.variantId
-  } else if (choice.balanceId !== line.item.balanceId) {
-    line.item = balanceById.value.get(choice.balanceId)
-    line.quantity = ''
-  }
+  if (!choice || choice.balanceId === line.item.balanceId) return
+  line.item = choice
+  line.quantity = ''
   dialogError.value = ''
 }
 async function showSheet() {
@@ -637,7 +642,8 @@ function closeSheet(force = false) {
   }
 }
 async function submitTransfer() {
-  if (!editing.value || saving.value || loadingBalances.value || !enteredRows.value.length) return
+  if (!editing.value || saving.value || loadingBalances.value || !enteredRows.value.length ||
+    attributeStockMerged.value === null || staleModeRows.value.length) return
   dialogError.value = ''
   if (!form.storeId || !form.sourceWarehouseId || !form.destinationWarehouseId || !form.documentDate) {
     dialogError.value = '请选择门店、调出仓库、调入仓库和单据日期。'
@@ -653,21 +659,12 @@ async function submitTransfer() {
       quantityRefs.get(line.key)?.focus()
       return
     }
-    const item = { balanceId: line.item.balanceId, quantity, remark: line.remark }
-    if (line.selectedVariantId) {
-      const choice = attributeChoices.value.get(line.key)?.find(option => option.variantId === line.selectedVariantId)
-      if (!choice || choice.disabled) {
-        dialogError.value = '第 ' + (index + 1) + ' 行属性规格已不可用，请重新选择。'
-        return
-      }
-      item.selectedVariantId = line.selectedVariantId
-    }
-    items.push(item)
+    items.push({ balanceId: line.item.balanceId, quantity, remark: line.remark })
   }
   if (!window.confirm('确认将 ' + items.length + ' 项库存从「' + warehouseName(form.sourceWarehouseId) + '」调拨到「' + warehouseName(form.destinationWarehouseId) + '」并过账吗？')) return
   saving.value = true
   try {
-    const result = await request.post('/warehouse-transfers', { ...form, items })
+    const result = await request.post('/warehouse-transfers', { ...form, attributeStockMerged: attributeStockMerged.value, items })
     const transfer = result.transfer
     successMessage.value = '调拨单 ' + transfer.documentNo + ' 已过账。'
     if (storeFilter.value && storeFilter.value !== Number(transfer.storeId)) storeFilter.value = Number(transfer.storeId)
@@ -676,7 +673,13 @@ async function submitTransfer() {
     await loadHistory()
   } catch (error) {
     dialogError.value = getErrorMessage(error, '调拨未能确认，请核对库存后重试。')
-    if (error?.response?.status === 400) await loadBalances()
+    const issue = error?.response?.data
+    if (issue?.code === 'TRANSFER_STOCK_MODE_CHANGED' && typeof issue.attributeStockMerged === 'boolean') {
+      attributeStockMerged.value = issue.attributeStockMerged
+      sourceBalances.value = []
+      dialogError.value = ''
+      await loadBalances()
+    } else if (error?.response?.status === 400) await loadBalances()
   } finally {
     saving.value = false
   }

@@ -52,9 +52,11 @@
           </div>
 
           <p v-if="isNew && !warehouseOptions.length" class="scope-note">当前门店没有可盘点的仓库，请选择有权限的门店或联系管理员。</p>
+          <div v-if="draftModeMismatch" class="sheet-feedback error" role="alert">属性库存合并设置与该草稿的盘点口径不同。请恢复原设置后继续录入，或按当前设置新建盘点单。</div>
+          <div v-else-if="staleModeRows.length" class="sheet-feedback error" role="alert">属性库存合并设置已变更，请重新选择标记行的商品并填写实盘数量。</div>
           <div v-if="feedback" class="sheet-feedback" :class="{ error: feedback.error }" :role="feedback.error ? 'alert' : 'status'">
             <span>{{ feedback.message }}</span>
-            <button v-if="stockConflict" class="sheet-button" type="button" :disabled="busy" @click="refreshBookQuantities">{{ stockConflict.recount ? '重新盘这行' : '刷新账面数量' }}</button>
+            <button v-if="stockConflict && !draftModeMismatch" class="sheet-button" type="button" :disabled="busy" @click="refreshBookQuantities">{{ stockConflict.recount ? '重新盘这行' : '刷新账面数量' }}</button>
           </div>
 
           <div class="sheet-body">
@@ -69,11 +71,11 @@
                 <button class="close-button picker-close" type="button" aria-label="关闭商品选择" @click="closePicker(true)"><X :size="17" aria-hidden="true" /></button>
               </div>
               <div v-if="optionsError" class="picker-state picker-error" role="alert">
-                {{ optionsError }} <button class="sheet-button" type="button" @click="loadOptions(true)">重试</button>
+                {{ optionsError }} <button class="sheet-button" type="button" @click="loadOptions">重试</button>
               </div>
               <InventoryProductPickerTable v-else
                 :items="pickerItems" :item-key="optionKey" :item-disabled="chosenInAnotherRow"
-                :loading="optionsLoading" :more-results="filteredOptions.length > pickerItems.length"
+                :loading="optionsLoading" :show-attributes="showAttributeColumn" :more-results="filteredOptions.length > pickerItems.length"
                 :empty-message="picker.keyword ? '未找到匹配商品' : '该仓库没有可选的此类商品'"
                 label="盘点商品选择列表" storage-key="inventory-stocktake-product-picker"
                 quantity-field="bookQuantity" quantity-label="账面数量" @select="chooseOption"
@@ -84,19 +86,19 @@
               <table v-table-layout="lineTableLayout" class="products-table" aria-label="盘点商品明细">
                 <colgroup>
                   <col data-column-key="index" data-min-width="36" class="index-col" /><col data-column-key="actions" data-min-width="59" class="action-col" /><col data-column-key="product" data-min-width="96" class="product-col" /><col data-column-key="attribute" class="attribute-col" />
-                  <col data-column-key="specification" class="spec-col" /><col data-column-key="unit" class="unit-col" /><col data-column-key="warehouse" class="warehouse-col" /><col data-column-key="category" class="category-col" /><col data-column-key="batch-location" class="batch-col" />
+                  <col v-if="showAttributeColumn" data-column-key="specification" class="spec-col" /><col data-column-key="unit" class="unit-col" /><col data-column-key="warehouse" class="warehouse-col" /><col data-column-key="category" class="category-col" /><col data-column-key="batch-location" class="batch-col" />
                   <col data-column-key="book" class="book-col" /><col data-column-key="counted" class="count-col" /><col data-column-key="result" class="result-col" /><col data-column-key="difference" class="diff-col" /><col data-column-key="remark" class="remark-col" />
                 </colgroup>
                 <thead>
                   <tr>
                     <th data-column-key="index" scope="col" class="center">序号</th><th data-column-key="actions" scope="col" class="center" :data-column-hideable="editable ? 'false' : undefined">操作</th><th data-column-key="product" scope="col" data-column-hideable="false">商品信息 <b v-if="editable">*</b></th>
-                    <th data-column-key="attribute" scope="col">型号编码</th><th data-column-key="specification" scope="col">属性规格</th><th data-column-key="unit" scope="col">单位</th><th data-column-key="warehouse" scope="col">所属仓库</th><th data-column-key="category" scope="col">分类</th><th data-column-key="batch-location" scope="col">批次 / 库位</th>
+                    <th data-column-key="attribute" scope="col">型号编码</th><th v-if="showAttributeColumn" data-column-key="specification" scope="col">属性规格</th><th data-column-key="unit" scope="col">单位</th><th data-column-key="warehouse" scope="col">所属仓库</th><th data-column-key="category" scope="col">分类</th><th data-column-key="batch-location" scope="col">批次 / 库位</th>
                     <th data-column-key="book" scope="col" class="numeric">账面数量</th><th data-column-key="counted" scope="col" class="numeric" data-min-width="76" :data-column-hideable="editable ? 'false' : undefined">实际数量 <b v-if="editable">*</b></th><th data-column-key="result" scope="col">盈亏类型</th>
                     <th data-column-key="difference" scope="col" class="numeric">盈亏数量</th><th data-column-key="remark" scope="col">行备注</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="(row, index) in rows" :key="row.key" :class="{ 'needs-selection': row.unavailable }">
+                  <tr v-for="(row, index) in rows" :key="row.key" :class="{ 'needs-selection': row.unavailable || stockModeChanged(row) }">
                     <td class="center row-index">{{ index + 1 }}</td>
                     <td class="center">
                       <div v-if="editable" class="row-actions">
@@ -117,22 +119,15 @@
                       <strong v-else class="product-name" :title="row.product?.productName">{{ row.product?.productName }}</strong>
                     </td>
                     <td :title="row.product?.modelCode || row.product?.productCode"><span class="cell-text">{{ row.product?.modelCode || row.product?.productCode || (row.product ? '—' : '') }}</span></td>
-                    <td :title="row.product?.attributeSpecification || row.product?.variantName">
-                      <select v-if="editable && row.product && !row.itemId && variantOptions(row).length > 1"
-                        class="variant-entry" :value="Number(row.product.selectedVariantId ?? row.product.variantId) || 0" :disabled="busy"
+                    <td v-if="showAttributeColumn" :title="row.product && attributeLabel(row.product)">
+                      <select v-if="editable && !row.itemId && variantOptions(row).length"
+                        class="variant-entry" :value="row.product.variantId" :disabled="busy || optionsLoading"
                         :aria-label="`第 ${index + 1} 行属性规格`" @change="changeVariant(row, $event.target.value)">
                         <option v-for="variant in variantOptions(row)" :key="variant.variantId" :value="variant.variantId">
-                          {{ variant.name || (variant.variantId ? `属性 #${variant.variantId}` : '无属性') }}
+                          {{ variant.variantId ? attributeLabel(variant) : '无属性库存' }}
                         </option>
                       </select>
-                      <select v-else-if="editable && row.product && !row.itemId && variantOptions(row).length === 1"
-                        class="variant-entry" :value="Number(row.product.selectedVariantId ?? row.product.variantId) || 0" :disabled="busy"
-                        :aria-label="`第 ${index + 1} 行属性规格`" @change="changeVariant(row, $event.target.value)">
-                        <option v-for="variant in variantOptions(row)" :key="variant.variantId" :value="variant.variantId">
-                          {{ variant.name || (variant.variantId ? `属性 #${variant.variantId}` : '无属性') }}
-                        </option>
-                      </select>
-                      <span v-else class="cell-text">{{ row.product?.attributeSpecification || row.product?.variantName || (row.product ? '—' : '') }}</span>
+                      <span v-else class="cell-text">{{ row.product ? attributeLabel(row.product) : '' }}</span>
                     </td>
                     <td>{{ row.product?.unit || (row.product ? '—' : '') }}</td>
                     <td><span class="cell-text" :title="row.product ? warehouseName(form.warehouseId) : ''">{{ row.product ? warehouseName(form.warehouseId) : '' }}</span></td>
@@ -153,11 +148,11 @@
                       <span v-else class="cell-text" :title="row.remark">{{ row.remark }}</span>
                     </td>
                   </tr>
-                  <tr v-if="readOnly && !rows.length"><td class="empty-cell" colspan="14">这张盘点单没有商品明细。</td></tr>
+                  <tr v-if="readOnly && !rows.length"><td class="empty-cell" :colspan="13 + Number(showAttributeColumn)">这张盘点单没有商品明细。</td></tr>
                 </tbody>
                 <tfoot>
                   <tr>
-                    <th scope="row" colspan="9">合计 <small>{{ countedRows.length }} / {{ selectedRows.length }} 行已录入</small></th>
+                    <th scope="row" :colspan="8 + Number(showAttributeColumn)">合计 <small>{{ countedRows.length }} / {{ selectedRows.length }} 行已录入</small></th>
                     <td class="numeric" :title="bookTotals.title">{{ bookTotals.label }}</td>
                     <td class="numeric" :title="countTotals.title">{{ countTotals.label }}</td>
                     <td></td><td class="numeric" :title="diffTotals.title">{{ diffTotals.label }}</td><td></td>
@@ -169,10 +164,10 @@
 
           <footer class="sheet-footer">
             <label class="info-group clerk-field"><span>制单人</span><input type="text" :value="document?.createdBy || userStore.name || userStore.username || '—'" readonly /></label>
-            <label class="info-group remark-field"><span>单据备注</span><input v-model.trim="form.remark" maxlength="500" type="text" :readonly="readOnly" :disabled="busy" placeholder="可选填" /></label>
+            <label class="info-group remark-field"><span>单据备注</span><input v-model.trim="form.remark" maxlength="500" type="text" :readonly="!editable" :disabled="busy" placeholder="可选填" /></label>
             <div class="footer-actions">
               <span v-if="readOnly && document.auditedBy" class="audit-note">{{ document.auditedBy }}已过账</span>
-              <button v-if="editable" class="sheet-button primary save-button" type="submit" :disabled="busy || picker.open || Boolean(stockConflict) || !selectedRows.length">
+              <button v-if="editable" class="sheet-button primary save-button" type="submit" :disabled="busy || picker.open || Boolean(stockConflict) || !selectedRows.length || staleModeRows.length > 0">
                 {{ busy ? '处理中…' : willPost ? '保存并过账' : '保存盘点单' }}
               </button>
             </div>
@@ -217,6 +212,7 @@ const feedback = ref(null)
 const stockConflict = ref(null)
 const rows = ref([])
 const options = ref([])
+const attributeStockMerged = ref(null)
 const optionsLoading = ref(false)
 const optionsError = ref('')
 const picker = reactive({ open: false, rowKey: '', type: props.preferredType, keyword: '' })
@@ -224,11 +220,17 @@ const { pickerStyle, anchorPicker, detachPicker, updatePickerPosition } = useInv
 const form = reactive({ storeId: null, warehouseId: null, documentDate: localDate(), remark: '' })
 const isNew = computed(() => !props.documentId)
 const readOnly = computed(() => document.value?.status === 'audited')
-const editable = computed(() => !loadingDocument.value && !loadError.value && !readOnly.value && (isNew.value || Boolean(document.value)))
+const draftModeMismatch = computed(() => !readOnly.value && attributeStockMerged.value !== null &&
+  typeof document.value?.documentAttributeStockMerged === 'boolean' &&
+  document.value.documentAttributeStockMerged !== attributeStockMerged.value)
+const editable = computed(() => !loadingDocument.value && !loadError.value && !readOnly.value &&
+  !draftModeMismatch.value && (isNew.value || Boolean(document.value)))
+const showAttributeColumn = computed(() => readOnly.value || attributeStockMerged.value === false)
 const warehouseOptions = computed(() => props.warehouses.filter(warehouse => Number(warehouse.storeId) === form.storeId))
 const canPick = computed(() => editable.value && !busy.value && Boolean(form.storeId && form.warehouseId))
 const title = computed(() => isNew.value ? '新建盘点单' : readOnly.value ? '库存盘点单' : '录入盘点单')
 const selectedRows = computed(() => rows.value.filter(row => row.product))
+const staleModeRows = computed(() => selectedRows.value.filter(stockModeChanged))
 const countedRows = computed(() => selectedRows.value.filter(validCount))
 const willPost = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.audit') &&
   (isNew.value || (selectedRows.value.length > 0 && countedRows.value.length === selectedRows.value.length)))
@@ -244,7 +246,7 @@ const lineTableLayout = computed(() => ({
   storageKey: readOnly.value ? 'inventory-stocktake-detail-lines' : 'inventory-stocktake-entry-lines',
   resizeMode: 'fit',
   minWidth: 48,
-  structureKey: JSON.stringify([editable.value, readOnly.value, ...rows.value.map(row => row.key)]),
+  structureKey: JSON.stringify([editable.value, readOnly.value, showAttributeColumn.value, ...rows.value.map(row => row.key)]),
   onResize: updatePickerPosition,
   onReorder: updatePickerPosition
 }))
@@ -254,7 +256,6 @@ const diffTotals = computed(() => summarize(countedRows.value, difference, signe
 const dirty = computed(() => form.remark !== (document.value?.remark ?? '') ||
   selectedRows.value.some(row => !row.itemId || rowChanged(row)))
 const requestKey = globalThis.crypto?.randomUUID?.() ?? `stocktake-${Date.now()}-${Math.random().toString(36).slice(2)}`
-const optionCacheKey = ref('')
 let optionController
 let pickerTrigger
 let rowSequence = 0
@@ -281,7 +282,7 @@ function resetOptions() {
   optionController?.abort()
   optionController = null
   options.value = []
-  optionCacheKey.value = ''
+  attributeStockMerged.value = null
   optionsLoading.value = false
   optionsError.value = ''
   closePicker(false)
@@ -292,6 +293,7 @@ function resetScopeRows() {
   resetOptions()
   stockConflict.value = null
   feedback.value = null
+  void loadOptions()
 }
 function canChangeScope() {
   return !selectedRows.value.length || window.confirm('更换仓库会清空已选商品和实盘数量，是否继续？')
@@ -319,6 +321,7 @@ function changeWarehouse(event) {
 }
 function hydrate(result) {
   document.value = result
+  attributeStockMerged.value = result.attributeStockMerged
   form.storeId = Number(result.storeId)
   form.warehouseId = Number(result.warehouseId)
   form.documentDate = result.documentDate
@@ -375,68 +378,31 @@ function focusNextCount(index) {
 function optionKey(option) {
   return JSON.stringify([option.productType, Number(option.productId), Number(option.stockVariantId ?? option.variantId) || 0, option.batchNo || '', option.binCode || ''])
 }
+function stockModeChanged(row) {
+  return Boolean(row.product && !row.itemId && attributeStockMerged.value != null &&
+    row.product.attributeStockMerged !== attributeStockMerged.value)
+}
+function attributeLabel(product) {
+  const variantId = product.selectedVariantId || product.variantId
+  return product.attributeSpecification || product.variantName || (variantId ? `属性 #${variantId}` : '—')
+}
 function variantOptions(row) {
-  if (!row.product) return []
-  if (row.product.attributeStockMerged && Array.isArray(row.product.attributeOptions) && row.product.attributeOptions.length) {
-    return row.product.attributeOptions
-      .filter(option => Number(option.variantId) === Number(row.product.selectedVariantId)
-        || !isUsedByAnotherRow({ ...row.product, variantId: option.variantId, stockVariantId: 0 }, row.key))
-      .map(option => ({ ...option, attributeSpecification: option.name, variantName: option.name }))
-  }
-  const byVariant = new Map()
-  options.value
-    .filter(option => option.productType === row.product.productType && Number(option.productId) === Number(row.product.productId))
-    .filter(option => !isUsedByAnotherRow(option, row.key))
-    .forEach(option => {
-      const variantId = Number(option.selectedVariantId ?? option.variantId) || 0
-      const current = byVariant.get(variantId)
-      if (!current || (option.batchNo === row.product.batchNo && option.binCode === row.product.binCode)) {
-        byVariant.set(variantId, option)
-      }
-    })
-  return [...byVariant.values()]
+  if (!row.product || attributeStockMerged.value !== false || stockModeChanged(row)) return []
+  const { productType, productId, batchNo, binCode } = row.product
+  const variants = options.value.filter(option => option.productType === productType &&
+    Number(option.productId) === Number(productId) && option.batchNo === batchNo &&
+    option.binCode === binCode && !isUsedByAnotherRow(option, row.key))
+  return variants.some(option => option.variantId) ? variants : []
 }
 function changeVariant(row, value) {
-  const variantId = Number(value) || 0
-  if (row.product?.attributeStockMerged && Array.isArray(row.product.attributeOptions) && row.product.attributeOptions.length) {
-    const selected = row.product.attributeOptions.find(option => Number(option.variantId) === variantId)
-    if (!selected) return
-    row.product = {
-      ...row.product,
-      variantId: Number(row.product.stockVariantId ?? row.product.variantId) || 0,
-      stockVariantId: Number(row.product.stockVariantId ?? row.product.variantId) || 0,
-      selectedVariantId: variantId,
-      attributeSpecification: selected.name || '',
-      variantName: selected.name || ''
-    }
-    row.countedQuantity = ''
-    return
-  }
-  if (Array.isArray(row.product?.attributeOptions) && row.product.attributeOptions.length) {
-    const candidate = options.value.find(option => option.productType === row.product.productType
-      && Number(option.productId) === Number(row.product.productId)
-      && (Number(option.selectedVariantId ?? option.variantId) || 0) === variantId
-      && option.batchNo === row.product.batchNo && option.binCode === row.product.binCode
-      && !isUsedByAnotherRow(option, row.key))
-    if (candidate) {
-      row.product = candidate
-      row.countedQuantity = ''
-    }
-    return
-  }
-  const candidates = options.value.filter(option => option.productType === row.product?.productType
-    && Number(option.productId) === Number(row.product?.productId)
-    && (Number(option.selectedVariantId ?? option.variantId) || 0) === variantId
-    && !isUsedByAnotherRow(option, row.key))
-  const option = candidates.find(item => item.batchNo === row.product?.batchNo && item.binCode === row.product?.binCode) || candidates[0]
-  if (!option) return
+  const option = variantOptions(row).find(item => item.variantId === Number(value))
+  if (!option || optionKey(option) === optionKey(row.product)) return
   row.product = option
   row.countedQuantity = ''
+  row.unavailable = false
 }
-async function loadOptions(force = false) {
+async function loadOptions() {
   if (!form.storeId || !form.warehouseId) return false
-  const key = `${form.storeId}/${form.warehouseId}`
-  if (!force && key === optionCacheKey.value) return true
   optionController?.abort()
   const controller = new AbortController()
   optionController = controller
@@ -448,8 +414,15 @@ async function loadOptions(force = false) {
       signal: controller.signal
     })
     if (controller.signal.aborted) return false
-    options.value = Array.isArray(result?.data) ? result.data : []
-    optionCacheKey.value = key
+    if (typeof result?.attributeStockMerged !== 'boolean') {
+      optionsError.value = '盘点库存未返回属性库存设置，请刷新后重试。'
+      return false
+    }
+    attributeStockMerged.value = result.attributeStockMerged
+    options.value = (Array.isArray(result.data) ? result.data : []).map(option => ({
+      ...option, attributeStockMerged: result.attributeStockMerged
+    }))
+    if (draftModeMismatch.value) closePicker(false)
     return true
   } catch (error) {
     if (!controller.signal.aborted) optionsError.value = errorMessage(error, '无法读取商品，请重试。')
@@ -470,7 +443,7 @@ async function openPicker(row, trigger) {
   picker.type = target.product?.productType || picker.type
   picker.keyword = ''
   picker.open = true
-  void loadOptions()
+  if (!optionsLoading.value) void loadOptions()
   await nextTick()
   if (!picker.open || picker.rowKey !== target.key || pickerTrigger !== trigger) return
   const input = globalThis.document.getElementById(`stocktake-product-${target.key}`)
@@ -493,17 +466,13 @@ function chosenInAnotherRow(option) {
 }
 function isUsedByAnotherRow(option, rowKey) {
   const key = optionKey(option)
-  return selectedRows.value.some(row => row.key !== rowKey && optionKey(row.product) === key)
+  return selectedRows.value.some(row => row.key !== rowKey && !stockModeChanged(row) && optionKey(row.product) === key)
 }
 function chooseOption(option) {
   const row = rows.value.find(row => row.key === picker.rowKey)
-  if (!row || row.itemId || chosenInAnotherRow(option)) return
-  const same = row.product && optionKey(row.product) === optionKey(option)
-  const selectedVariantId = same ? Number(row.product.selectedVariantId) || 0 : 0
-  const selectedVariant = option.attributeOptions?.find(item => Number(item.variantId) === selectedVariantId)
-  row.product = option.attributeStockMerged && selectedVariant
-    ? { ...option, selectedVariantId, attributeSpecification: selectedVariant.name || '', variantName: selectedVariant.name || '' }
-    : option
+  if (!canPick.value || !row || row.itemId || chosenInAnotherRow(option)) return
+  const same = row.product && !row.unavailable && !stockModeChanged(row) && optionKey(row.product) === optionKey(option)
+  row.product = option
   row.unavailable = false
   if (!same) {
     row.countedQuantity = ''
@@ -561,8 +530,13 @@ async function refreshBookQuantities() {
   busy.value = true
   let recountRow
   try {
-    if (!(await loadOptions(true))) {
+    if (!(await loadOptions())) {
       fail(optionsError.value || '无法刷新账面数量，请重试。')
+      return
+    }
+    if (draftModeMismatch.value || staleModeRows.value.length) {
+      stockConflict.value = null
+      feedback.value = null
       return
     }
     const latestOptions = new Map(options.value.map(option => [optionKey(option), option]))
@@ -573,13 +547,7 @@ async function refreshBookQuantities() {
       if (row.itemId && !isRecount && !row.recount) continue
       const latest = latestOptions.get(optionKey(row.product))
       row.unavailable = !latest
-      if (latest) {
-        const selectedVariantId = Number(row.product.selectedVariantId) || 0
-        const selectedVariant = latest.attributeOptions?.find(option => Number(option.variantId) === selectedVariantId)
-        row.product = latest.attributeStockMerged && selectedVariant
-          ? { ...latest, selectedVariantId, attributeSpecification: selectedVariant.name || '', variantName: selectedVariant.name || '' }
-          : latest
-      }
+      if (latest) row.product = latest
       else missing = true
       if (isRecount && latest) {
         row.countedQuantity = ''
@@ -602,22 +570,20 @@ async function refreshBookQuantities() {
   if (recountRow) nextTick(() => focusCount(recountRow))
 }
 function newItem(row) {
-  const { balanceId, productType, productId, variantId, stockVariantId, selectedVariantId, attributeStockMerged, batchNo, binCode, bookQuantity } = row.product
-  const selectedId = Number(selectedVariantId ?? variantId) || 0
+  const { balanceId, productType, productId, variantId, stockVariantId, batchNo, binCode, bookQuantity } = row.product
+  const effectiveVariantId = attributeStockMerged.value ? 0 : Number(stockVariantId ?? variantId) || 0
   return {
     balanceId, productType, productId,
-    variantId: Number(stockVariantId ?? variantId) || 0,
-    stockVariantId: Number(stockVariantId ?? variantId) || 0,
-    selectedVariantId: selectedId,
-    attributeStockMerged: Boolean(attributeStockMerged),
+    variantId: effectiveVariantId, stockVariantId: effectiveVariantId,
     batchNo, binCode, bookQuantity,
     countedQuantity: row.countedQuantity,
     remark: row.remark
   }
 }
 async function save() {
-  if (!editable.value || busy.value || picker.open || stockConflict.value) return
+  if (!editable.value || busy.value || picker.open || stockConflict.value || staleModeRows.value.length) return
   if (!form.storeId || !form.warehouseId) return fail('请选择盘点仓库。')
+  if (typeof attributeStockMerged.value !== 'boolean') return fail('请先加载盘点库存。')
   if (!form.documentDate) {
     dateInput.value?.focus()
     return fail('请填写单据日期。')
@@ -639,13 +605,16 @@ async function save() {
     let result
     const postStock = willPost.value
     if (isNew.value) {
-      result = await request.post('/inventory-stocktakes', { ...form, items: selectedRows.value.map(newItem), requestKey, postStock })
+      result = await request.post('/inventory-stocktakes', {
+        ...form, attributeStockMerged: attributeStockMerged.value, items: selectedRows.value.map(newItem), requestKey, postStock
+      })
     } else {
       const updatedRows = selectedRows.value.filter(row => row.itemId && rowChanged(row))
       const addedRows = selectedRows.value.filter(row => !row.itemId)
       if (dirty.value || postStock) {
         result = await request.put(`/inventory-stocktakes/${props.documentId}/items`, {
           version: document.value.version,
+          attributeStockMerged: attributeStockMerged.value,
           remark: form.remark,
           postStock,
           items: updatedRows.map(row => ({
@@ -663,6 +632,15 @@ async function save() {
     emit('saved', savedDocument)
   } catch (error) {
     const issue = error?.response?.data
+    if (issue?.code === 'STOCKTAKE_MODE_CHANGED') {
+      if (typeof issue.attributeStockMerged === 'boolean') attributeStockMerged.value = issue.attributeStockMerged
+      if (document.value && typeof issue.documentAttributeStockMerged === 'boolean') {
+        document.value.documentAttributeStockMerged = issue.documentAttributeStockMerged
+      }
+      stockConflict.value = null
+      if (!draftModeMismatch.value) await loadOptions()
+      if (draftModeMismatch.value || staleModeRows.value.length) return
+    }
     if (issue?.code === 'STOCKTAKE_ALREADY_ADJUSTED' || issue?.code === 'STOCKTAKE_BOOK_CHANGED') {
       const previousRecount = selectedRows.value.some(row => row.recount && optionKey(row.product) === optionKey(issue))
       stockConflict.value = { ...issue, recount: !isNew.value && (issue.code === 'STOCKTAKE_ALREADY_ADJUSTED' || previousRecount) }
@@ -673,13 +651,15 @@ async function save() {
   }
 }
 function requestClose() {
-  if (busy.value || (editable.value && dirty.value && !window.confirm('有尚未保存的内容，确定关闭盘点单吗？'))) return
+  if (busy.value || (!readOnly.value && dirty.value && !window.confirm('有尚未保存的内容，确定关闭盘点单吗？'))) return
   emit('close')
 }
 
 onMounted(() => {
-  if (isNew.value) setInitialScope()
-  else loadDocument()
+  if (isNew.value) {
+    setInitialScope()
+    void loadOptions()
+  } else void loadDocument()
   nextTick(() => dialog.value?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
 })
 onBeforeUnmount(() => {
