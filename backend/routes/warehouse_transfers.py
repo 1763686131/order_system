@@ -9,6 +9,7 @@ from flask import Blueprint, jsonify, request
 from utils.access_scope import accessible_scope_ids, can_access_scope
 from utils.auth import get_current_user, require_admin_permission
 from utils.db import get_db
+from utils.document_numbers import DocumentNumberError, configured_document_number
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
 from utils.store_visibility import store_visibility_sql
 
@@ -91,11 +92,6 @@ def _parse_date(value):
         return date.fromisoformat(text).isoformat()
     except ValueError:
         raise ValueError("单据日期格式应为 YYYY-MM-DD")
-
-
-def _transfer_number(conn, transfer_id, document_date):
-    day = document_date.replace("-", "")
-    return f"DBT{day}{transfer_id:06d}"
 
 
 def _serialize(conn, row, include_items=True):
@@ -304,7 +300,10 @@ def _create_transfer(conn, user, data):
         ),
     )
     transfer_id = cursor.lastrowid
-    document_no = _transfer_number(conn, transfer_id, document_date)
+    document_no = configured_document_number(
+        conn, "warehouse_transfer", document_date,
+        sequence_value=transfer_id, exclude_id=transfer_id, reserve=True,
+    )
     conn.execute("UPDATE warehouse_transfers SET document_no = ? WHERE id = ?", (document_no, transfer_id))
 
     for line_no, (balance_id, quantity) in enumerate(normalized, 1):
@@ -484,6 +483,8 @@ def create_transfer():
         return jsonify({"success": True, "transfer": transfer, "created": created}), 201 if created else 200
     except PermissionError as exc:
         return jsonify({"success": False, "message": str(exc)}), 403
+    except DocumentNumberError as exc:
+        return jsonify(exc.payload), exc.status
     except (ValueError, InvalidOperation) as exc:
         return jsonify({"success": False, "message": str(exc)}), 400
     except Exception as exc:

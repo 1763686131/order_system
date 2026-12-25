@@ -56,7 +56,7 @@
           <header class="sheet-header">
             <ArrowLeftRight class="sheet-symbol" :size="20" aria-hidden="true" />
             <h2 id="transfer-sheet-title">仓库调拨单</h2>
-            <button v-if="editing" ref="chooseButton" class="sheet-button primary-button" type="button" :disabled="!canPick || saving" @click="openPicker()">
+            <button v-if="editing" ref="chooseButton" class="sheet-button primary-button" type="button" :disabled="!canPick || saving" @click="openPicker(null, $event.currentTarget)">
               <Plus :size="15" aria-hidden="true" />选择商品
             </button>
             <span v-if="detail" class="status-label" :class="{ posted: detail.status === 'posted' }">{{ statusLabel(detail.status) }}</span>
@@ -108,7 +108,7 @@
             <p v-else-if="editing && !loadingReferences && !canPick" class="sheet-tip">没有可用的调出范围，请先选择有权限的门店和仓库。</p>
             <p v-else-if="editing && form.sourceWarehouseId && !destinationWarehouses.length" class="sheet-tip">当前门店没有其他可访问的启用仓库。</p>
 
-            <section v-if="editing && pickerTarget != null" class="product-picker" :style="pickerStyle" aria-label="选择调拨商品">
+            <section v-if="editing && pickerTarget != null" class="product-picker" :style="pickerStyle" role="dialog" aria-label="选择调拨商品">
               <div class="picker-toolbar">
                 <div class="picker-types" role="group" aria-label="库存类型">
                   <button v-for="type in stockTypes" :key="type.value" type="button" :class="{ selected: pickerType === type.value }" :aria-pressed="pickerType === type.value" :disabled="saving" @click="pickerType = type.value">
@@ -127,37 +127,27 @@
                 </button>
               </div>
               <p v-if="balancesError" class="inline-message error" role="alert">{{ balancesError }}</p>
-              <div class="picker-table-wrap" :aria-busy="loadingBalances">
-                <table class="picker-table">
-                  <thead><tr><th>商品信息</th><th>库存类型</th><th>规格 / 属性</th><th>批次 / 库位</th><th class="number-cell">在库数量</th><th>操作</th></tr></thead>
-                  <tbody>
-                    <tr v-if="loadingBalances"><td colspan="6" class="empty-cell">正在读取调出仓库存…</td></tr>
-                    <tr v-else-if="!pickerBalances.length"><td colspan="6" class="empty-cell">{{ balancesError ? '调出仓库存暂不可用' : emptyPickerMessage }}</td></tr>
-                    <tr v-for="item in loadingBalances ? [] : pickerBalances" :key="item.balanceId">
-                      <td><strong>{{ item.productName }}</strong><small v-if="item.productCode" class="product-code">{{ item.productCode }}</small></td>
-                      <td>{{ stockTypeLabel(item.productType) }}</td>
-                      <td>{{ specificationLabel(item) }}</td>
-                      <td>{{ item.batchNo || '—' }} / {{ item.binCode || '—' }}</td>
-                      <td class="number-cell">{{ formatQuantity(item.quantity) }} {{ item.unit }}</td>
-                      <td><button class="link-button" type="button" :disabled="isSelected(item)" @click="selectProduct(item)">{{ isSelected(item) ? '已添加' : '选用' }}</button></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
+              <InventoryProductPickerTable
+                :items="pickerBalances" :item-key="balanceKey" :item-disabled="isSelected"
+                :loading="loadingBalances" loading-message="正在读取调出仓库存…"
+                :empty-message="balancesError ? '调出仓库存暂不可用' : emptyPickerMessage"
+                label="调拨商品选择列表" storage-key="inventory-transfer-product-picker"
+                quantity-field="quantity" quantity-label="在库数量" @select="selectProduct"
+              />
             </section>
 
             <div class="grid-wrap">
-              <table class="products-table" aria-label="调拨商品明细">
+              <table v-table-layout="lineTableLayout" class="products-table" aria-label="调拨商品明细">
                 <colgroup>
-                  <col class="sequence-column" /><col v-if="editing" class="actions-column" /><col class="product-column" />
-                  <col class="type-column" /><col class="spec-column" /><col class="unit-column" /><col class="batch-column" /><col class="bin-column" />
-                  <col v-if="editing" class="number-column" /><col class="number-column" />
+                  <col data-column-key="index" data-min-width="36" class="sequence-column" /><col v-if="editing" data-column-key="actions" data-min-width="60" class="actions-column" /><col data-column-key="product" data-min-width="96" class="product-column" />
+                  <col data-column-key="type" class="type-column" /><col data-column-key="specification" class="spec-column" /><col data-column-key="unit" class="unit-column" /><col data-column-key="batch" class="batch-column" /><col data-column-key="bin" class="bin-column" />
+                  <col v-if="editing" data-column-key="available" class="number-column" /><col data-column-key="quantity" class="number-column" />
                 </colgroup>
                 <thead>
                   <tr>
-                    <th class="center-cell">序号</th><th v-if="editing" class="center-cell">操作</th><th>商品信息 <b v-if="editing">*</b></th>
-                    <th>库存类型</th><th>规格 / 属性</th><th>单位</th><th>批次号</th><th>库位</th>
-                    <th v-if="editing" class="number-cell">在库数量</th><th class="number-cell">调拨数量 <b v-if="editing">*</b></th>
+                    <th data-column-key="index" scope="col" class="center-cell">序号</th><th v-if="editing" data-column-key="actions" scope="col" class="center-cell" data-column-hideable="false">操作</th><th data-column-key="product" scope="col" data-column-hideable="false">商品信息 <b v-if="editing">*</b></th>
+                    <th data-column-key="type" scope="col">库存类型</th><th data-column-key="specification" scope="col">规格 / 属性</th><th data-column-key="unit" scope="col">单位</th><th data-column-key="batch" scope="col">批次号</th><th data-column-key="bin" scope="col">库位</th>
+                    <th v-if="editing" data-column-key="available" scope="col" class="number-cell">在库数量</th><th data-column-key="quantity" scope="col" data-min-width="76" :data-column-hideable="editing ? 'false' : undefined" class="number-cell">调拨数量 <b v-if="editing">*</b></th>
                   </tr>
                 </thead>
                 <tbody v-if="editing">
@@ -168,10 +158,14 @@
                       <button class="row-button remove-button" type="button" :aria-label="'删除第 ' + (index + 1) + ' 行'" title="删除此行" :disabled="saving" @click="removeRow(index)"><Trash2 :size="15" aria-hidden="true" /></button>
                     </td>
                     <td>
-                      <button class="product-cell" :class="{ 'selected-product': line.item }" type="button" :disabled="!canPick || saving" :title="line.item?.productName" :aria-label="'为第 ' + (index + 1) + ' 行选择商品' + (line.item ? '，当前为 ' + line.item.productName : '')" @click="openPicker(line, $event.currentTarget)">
-                        <span>{{ line.item?.productName || '请选择商品' }}<small v-if="line.item?.productCode">{{ line.item.productCode }}</small></span>
-                        <ChevronDown :size="14" aria-hidden="true" />
-                      </button>
+                      <input :id="'transfer-product-' + line.key" class="product-entry" type="text" readonly
+                        :value="line.item?.productName || ''" :title="line.item?.productName" :disabled="!canPick || saving"
+                        :aria-label="'为第 ' + (index + 1) + ' 行选择商品' + (line.item ? '，当前为 ' + line.item.productName : '')"
+                        aria-haspopup="dialog" @click="openPicker(line, $event.currentTarget)"
+                        @keydown.enter.prevent="openPicker(line, $event.currentTarget)"
+                        @keydown.space.prevent="openPicker(line, $event.currentTarget)"
+                        @keydown.down.prevent="openPicker(line, $event.currentTarget)" />
+                      <small v-if="line.item?.productCode" class="product-code">{{ line.item.productCode }}</small>
                     </td>
                     <td>{{ line.item ? stockTypeLabel(line.item.productType) : '' }}</td>
                     <td :title="line.item ? specificationLabel(line.item) : ''">{{ line.item ? specificationLabel(line.item) : '' }}</td>
@@ -222,10 +216,12 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ArrowLeftRight, ChevronDown, Plus, RefreshCw, Search, Trash2, X } from '@lucide/vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { ArrowLeftRight, Plus, RefreshCw, Search, Trash2, X } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
+import InventoryProductPickerTable from '@/components/admin/InventoryProductPickerTable.vue'
+import { useInventoryProductPickerPosition } from '@/composables/useInventoryProductPickerPosition'
 import { useUserStore } from '@/stores/user'
 
 const MAX_LINES = 300
@@ -262,7 +258,7 @@ const pickerTarget = ref(null)
 const pickerSearch = ref(null)
 const pickerType = ref('all')
 const pickerQuery = ref('')
-const pickerStyle = ref({})
+const { pickerStyle, anchorPicker, detachPicker, updatePickerPosition } = useInventoryProductPickerPosition()
 const quantityRefs = new Map()
 const form = reactive({
   storeId: null, sourceWarehouseId: null, destinationWarehouseId: null,
@@ -272,10 +268,18 @@ let nextRowKey = 0
 let balanceRequest = 0
 let detailRequest = 0
 let pickerOpener = null
-let pickerAnchor = null
+const balanceKey = item => item.balanceId
 
 const entryOnly = computed(() => route.name === 'admin-inventory-transfer-new' || route.name === 'admin-inventory-transfer-detail')
 const editing = computed(() => mode.value === 'create')
+const lineTableLayout = computed(() => ({
+  storageKey: editing.value ? 'inventory-transfer-entry-lines' : 'inventory-transfer-detail-lines',
+  resizeMode: 'fit',
+  minWidth: 48,
+  structureKey: JSON.stringify(editing.value ? rows.value.map(line => line.key) : detail.value?.items?.map(line => line.id) || []),
+  onResize: updatePickerPosition,
+  onReorder: updatePickerPosition
+}))
 const activeStores = computed(() => stores.value.filter(store => store.status === 'active' &&
   (userStore.isSuperAdmin || userStore.allStores || userStore.storeIds.map(Number).includes(Number(store.id)))))
 const sourceWarehouses = computed(() => warehouses.value.filter(warehouse =>
@@ -472,18 +476,7 @@ async function loadBalances() {
     if (currentRequest === balanceRequest) loadingBalances.value = false
   }
 }
-function updatePickerPosition() {
-  if (pickerTarget.value == null || !pickerAnchor?.getBoundingClientRect) return
-  const rect = pickerAnchor.getBoundingClientRect()
-  const width = Math.min(840, Math.max(420, window.innerWidth - 24))
-  const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))
-  pickerStyle.value = {
-    left: `${left}px`,
-    top: `${Math.max(8, rect.bottom + 5)}px`,
-    width: `${width}px`
-  }
-}
-async function openPicker(line, trigger = document.activeElement) {
+async function openPicker(line, trigger) {
   if (!canPick.value || saving.value) return
   let target = line || rows.value.find(row => !row.item)
   if (!target) {
@@ -492,28 +485,25 @@ async function openPicker(line, trigger = document.activeElement) {
     target = rows.value.at(-1)
   }
   pickerOpener = trigger
-  pickerAnchor = trigger
   pickerTarget.value = target.key
   pickerType.value = target.item?.productType || pickerType.value
   pickerQuery.value = ''
-  window.addEventListener('resize', updatePickerPosition)
-  window.addEventListener('scroll', updatePickerPosition, true)
   if (!loadingBalances.value) void loadBalances()
   await nextTick()
-  updatePickerPosition()
-  pickerSearch.value?.focus()
+  if (pickerTarget.value !== target.key || pickerOpener !== trigger) return
+  const input = document.getElementById('transfer-product-' + target.key)
+  if (!line) input?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  anchorPicker(input || trigger)
+  pickerSearch.value?.focus({ preventScroll: true })
 }
 function closePicker(restoreFocus = false) {
   pickerTarget.value = null
-  window.removeEventListener('resize', updatePickerPosition)
-  window.removeEventListener('scroll', updatePickerPosition, true)
-  pickerStyle.value = {}
+  detachPicker()
   if (restoreFocus) {
-    if (pickerOpener?.isConnected) pickerOpener.focus()
+    if (pickerOpener?.isConnected) pickerOpener.focus({ preventScroll: true })
     else chooseButton.value?.focus()
   }
   pickerOpener = null
-  pickerAnchor = null
 }
 async function selectProduct(item) {
   const line = rows.value.find(row => row.key === pickerTarget.value)
@@ -621,11 +611,6 @@ onMounted(async () => {
   }
 })
 
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', updatePickerPosition)
-  window.removeEventListener('scroll', updatePickerPosition, true)
-})
-
 watch(() => route.fullPath, async () => {
   if (route.name === 'admin-inventory-transfers') {
     mode.value = ''
@@ -671,19 +656,19 @@ watch(() => route.fullPath, async () => {
 .sheet-button.primary-button { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
 .sheet-button.primary-button:hover:not(:disabled) { background: var(--accent); }
 .icon-button { width: 34px; padding: 0; }
-.list-table-wrap, .picker-table-wrap, .grid-wrap { overflow: auto; }
-.list-table, .picker-table, .products-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.list-table-wrap, .grid-wrap { overflow: auto; }
+.list-table, .products-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .list-table { min-width: 840px; }
-.list-table th, .list-table td, .picker-table th, .picker-table td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
-.list-table th, .picker-table th, .products-table th { background: var(--soft); color: var(--muted); font-size: 12px; font-weight: 650; white-space: nowrap; }
+.list-table th, .list-table td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.list-table th, .products-table th { background: var(--soft); color: var(--muted); font-size: 12px; font-weight: 650; white-space: nowrap; }
 .list-table tbody tr:last-child td { border-bottom: 0; }
-.list-table tbody tr:hover, .picker-table tbody tr:hover { background: #f5faf8; }
+.list-table tbody tr:hover { background: #f5faf8; }
 .status-label { display: inline-block; padding: 3px 8px; border-radius: 4px; background: #eff2f5; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .status-label.posted { background: #e6f6ef; color: var(--accent); }
 .link-button { border: 0; padding: 3px 0; background: none; color: var(--accent); font: inherit; cursor: pointer; white-space: nowrap; }
 .link-button:hover:not(:disabled) { text-decoration: underline; }
 .document-no { font-weight: 650; font-variant-numeric: tabular-nums; }
-.list-table .empty-cell, .picker-table .empty-cell { text-align: center; padding: 34px 12px; color: var(--muted); }
+.list-table .empty-cell { text-align: center; padding: 34px 12px; color: var(--muted); }
 .inline-message { border-radius: 4px; padding: 8px 10px; margin: 6px 14px; font-size: 13px; }
 .inline-message.error { color: #9b2d37; background: #fff1f2; }
 .inline-message.success { color: var(--accent); background: #e6f6ef; }
@@ -723,18 +708,17 @@ watch(() => route.fullPath, async () => {
 .batch-column, .bin-column { width: 9%; }
 .number-column { width: 120px; }
 .products-table .center-cell { text-align: center; }
-.picker-table .number-cell, .products-table .number-cell { text-align: right; font-variant-numeric: tabular-nums; }
+.products-table .number-cell { text-align: right; font-variant-numeric: tabular-nums; }
 .sequence-cell { color: var(--muted); background: var(--soft); font-variant-numeric: tabular-nums; }
 .products-table .actions-cell { padding: 2px; }
 .row-button { width: 26px; height: 26px; display: inline-grid; place-items: center; border: 0; border-radius: 4px; background: transparent; color: var(--accent); cursor: pointer; padding: 0; }
 .row-button:hover:not(:disabled) { background: #e1f4ec; }
 .row-button.remove-button { color: #b5363e; }
 .row-button.remove-button:hover:not(:disabled) { background: #fff1f2; }
-.product-cell { display: flex; align-items: center; justify-content: space-between; gap: 4px; width: 100%; height: 30px; text-align: left; overflow: hidden; padding: 0; border: 0; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
-.product-cell > span { overflow: hidden; text-overflow: ellipsis; }
-.product-cell svg { flex: none; }
-.product-cell.selected-product, .product-cell:hover:not(:disabled) { color: var(--accent); }
-.product-cell small, .product-code { margin-left: 6px; color: var(--muted); font-size: 11px; font-weight: 400; }
+.product-entry { display: block; box-sizing: border-box; width: 100%; min-width: 0; height: 28px; padding: 0 7px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); color: var(--accent); font: inherit; font-weight: 650; text-overflow: ellipsis; cursor: pointer; }
+.product-entry:hover:not(:disabled) { border-color: #8cc5b5; }
+.product-entry:disabled { opacity: .55; cursor: not-allowed; }
+.product-code { margin-left: 6px; color: var(--muted); font-size: 11px; font-weight: 400; }
 .products-table input[type="number"] { width: 100%; height: 30px; min-width: 0; appearance: textfield; padding: 0 6px; border: 1px solid #cfe6dc; border-radius: 3px; color: var(--ink); background: var(--surface); font: inherit; font-variant-numeric: tabular-nums; text-align: right; }
 .products-table input::-webkit-inner-spin-button, .products-table input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 .stale-stock { color: #a2313a; }
@@ -743,22 +727,18 @@ watch(() => route.fullPath, async () => {
 .remark-field { flex: 1 1 230px; }
 .save-button { min-width: 132px; min-height: 37px; }
 
-.product-picker { position: fixed; z-index: 1000; max-width: calc(100vw - 24px); max-height: min(420px, calc(100vh - 16px)); overflow: hidden; margin: 0; border: 1px solid #cbe5dc; border-radius: 5px; background: #fcfefd; box-shadow: 0 8px 23px #17212b26; }
-.picker-toolbar { padding: 6px 8px; flex-wrap: wrap; }
+.product-picker { position: fixed; z-index: 1000; display: flex; flex-direction: column; box-sizing: border-box; max-width: calc(100vw - 24px); max-height: 360px; overflow: hidden; border: 1px solid #cbe5dc; border-radius: 5px; background: #fff; box-shadow: 0 8px 23px #17212b26; }
+.picker-toolbar { padding: 6px 8px; flex-wrap: wrap; flex-shrink: 0; }
 .picker-types { display: inline-flex; gap: 2px; margin-right: auto; padding: 3px; border-radius: 5px; background: #edf4f1; }
 .picker-types button { min-height: 26px; border: 0; border-radius: 3px; padding: 0 9px; white-space: nowrap; color: var(--muted); background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
 .picker-types .selected { color: var(--accent); background: var(--surface); box-shadow: 0 1px 3px #17212b15; font-weight: 650; }
 .picker-toolbar .search-field input { width: 235px; }
-.picker-table-wrap { max-height: min(26vh, 230px); }
-.picker-table { min-width: 680px; }
-.picker-table th { position: sticky; top: 0; }
-.picker-table td { padding: 5px 12px; }
 button:disabled { opacity: .55; cursor: default; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #76cbb4; outline-offset: -1px; }
 
 @media (max-width: 760px) {
   .list-toolbar, .sheet-header, .sheet-fields, .sheet-footer { padding-inline: 9px; }
-  .grid-wrap, .product-picker { margin-inline: 9px; }
+  .grid-wrap { margin-inline: 9px; }
   .document-field { flex: 1 1 145px; }
   .sheet-footer .remark-field { flex-basis: 190px; }
   .picker-toolbar .search-field input { width: 170px; }

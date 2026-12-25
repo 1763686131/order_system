@@ -11,6 +11,7 @@ from flask import Blueprint, jsonify, request
 from utils.access_scope import accessible_scope_ids, can_access_scope
 from utils.auth import admin_permission_granted, current_identity, get_current_user, require_admin_permission
 from utils.db import get_db
+from utils.document_numbers import DocumentNumberError, configured_document_number
 from utils.permission_catalog import (
     ADMIN_AUDIT_NOTIFICATION_PERMISSIONS,
     ADMIN_ROUTE_BRANCH_PERMISSIONS,
@@ -641,7 +642,14 @@ def create_stocktake():
                 (store_id, warehouse_id, document_date, remark, current_identity(), now, request_key, fingerprint),
             )
             stocktake_id = cursor.lastrowid
-            document_no = f"PD{document_date.replace('-', '')}-{stocktake_id:06d}"
+            document_no = configured_document_number(
+                conn,
+                "inventory_stocktake",
+                document_date,
+                sequence_value=stocktake_id,
+                exclude_id=stocktake_id,
+                reserve=True,
+            )
             conn.execute(
                 "UPDATE inventory_stocktakes SET document_no = ? WHERE id = ?",
                 (document_no, stocktake_id),
@@ -669,6 +677,8 @@ def create_stocktake():
             return jsonify({"success": True, "stocktake": _serialize(conn, row), "created": True}), 201
     except StocktakeError as exc:
         return exc.response()
+    except DocumentNumberError as exc:
+        return jsonify(exc.payload), exc.status
     except Exception as exc:
         return jsonify({"success": False, "message": "创建盘点单失败", "detail": str(exc)}), 500
 

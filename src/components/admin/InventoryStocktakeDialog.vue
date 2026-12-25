@@ -13,7 +13,7 @@
             <ClipboardList :size="19" aria-hidden="true" />
             <h2 id="stocktake-dialog-title">{{ title }}</h2>
             <span v-if="readOnly" class="posted-tag">已过账</span>
-            <button v-if="editable" class="sheet-button primary choose-button" type="button" :disabled="!canPick" @click="openPicker()">
+            <button v-if="editable" class="sheet-button primary choose-button" type="button" :disabled="!canPick" @click="openPicker(null, $event.currentTarget)">
               <Plus :size="15" aria-hidden="true" />选择商品
             </button>
           </div>
@@ -71,39 +71,31 @@
                 /></label>
                 <button class="close-button picker-close" type="button" aria-label="关闭商品选择" @click="closePicker(true)"><X :size="17" aria-hidden="true" /></button>
               </div>
-              <div v-if="optionsLoading" class="picker-state" role="status">正在加载商品…</div>
-              <div v-else-if="optionsError" class="picker-state picker-error" role="alert">
+              <div v-if="optionsError" class="picker-state picker-error" role="alert">
                 {{ optionsError }} <button class="sheet-button" type="button" @click="loadOptions(true)">重试</button>
               </div>
-              <div v-else-if="!filteredOptions.length" class="picker-state">{{ picker.keyword ? '未找到匹配商品' : '该仓库没有可选的此类商品' }}</div>
-              <div v-else class="picker-results">
-                <div class="picker-result picker-header"><span>商品 / 编码</span><span>规格 / 辅助属性</span><span>批次 / 库位</span><span>账面数量</span></div>
-                <button
-                  v-for="option in filteredOptions.slice(0, 100)" :key="optionKey(option)" type="button" class="picker-result picker-option"
-                  :disabled="chosenInAnotherRow(option)" @click="chooseOption(option)"
-                >
-                  <span><strong>{{ option.productName }}</strong><small>{{ option.productCode || '—' }}</small></span>
-                  <span>{{ [option.specification, option.variantName].filter(Boolean).join(' · ') || '—' }}</span>
-                  <span>{{ [option.batchNo, option.binCode].filter(Boolean).join(' / ') || '—' }}</span>
-                  <span class="numeric">{{ chosenInAnotherRow(option) ? '已录入' : quantity(option.bookQuantity) }}<small v-if="option.unit && !chosenInAnotherRow(option)">{{ option.unit }}</small></span>
-                </button>
-                <div v-if="filteredOptions.length > 100" class="picker-state">仅显示前 100 条，可搜索缩小范围</div>
-              </div>
+              <InventoryProductPickerTable v-else
+                :items="pickerItems" :item-key="optionKey" :item-disabled="chosenInAnotherRow"
+                :loading="optionsLoading" :more-results="filteredOptions.length > pickerItems.length"
+                :empty-message="picker.keyword ? '未找到匹配商品' : '该仓库没有可选的此类商品'"
+                label="盘点商品选择列表" storage-key="inventory-stocktake-product-picker"
+                quantity-field="bookQuantity" quantity-label="账面数量" @select="chooseOption"
+              />
             </div>
 
             <div class="products-table-wrapper">
-              <table class="products-table" aria-label="盘点商品明细">
+              <table v-table-layout="lineTableLayout" class="products-table" aria-label="盘点商品明细">
                 <colgroup>
-                  <col class="index-col" /><col class="action-col" /><col class="product-col" /><col class="attribute-col" />
-                  <col class="spec-col" /><col class="unit-col" /><col class="warehouse-col" /><col class="batch-col" />
-                  <col class="book-col" /><col class="count-col" /><col class="result-col" /><col class="diff-col" /><col class="remark-col" />
+                  <col data-column-key="index" data-min-width="36" class="index-col" /><col data-column-key="actions" data-min-width="59" class="action-col" /><col data-column-key="product" data-min-width="96" class="product-col" /><col data-column-key="attribute" class="attribute-col" />
+                  <col data-column-key="specification" class="spec-col" /><col data-column-key="unit" class="unit-col" /><col data-column-key="warehouse" class="warehouse-col" /><col data-column-key="batch-location" class="batch-col" />
+                  <col data-column-key="book" class="book-col" /><col data-column-key="counted" class="count-col" /><col data-column-key="result" class="result-col" /><col data-column-key="difference" class="diff-col" /><col data-column-key="remark" class="remark-col" />
                 </colgroup>
                 <thead>
                   <tr>
-                    <th scope="col" class="center">序号</th><th scope="col" class="center">操作</th><th scope="col">商品信息 <b v-if="editable">*</b></th>
-                    <th scope="col">辅助属性</th><th scope="col">规格型号</th><th scope="col">单位</th><th scope="col">所属仓库</th><th scope="col">批次 / 库位</th>
-                    <th scope="col" class="numeric">账面数量</th><th scope="col" class="numeric">实际数量 <b v-if="editable">*</b></th><th scope="col">盈亏类型</th>
-                    <th scope="col" class="numeric">盈亏数量</th><th scope="col">行备注</th>
+                    <th data-column-key="index" scope="col" class="center">序号</th><th data-column-key="actions" scope="col" class="center" :data-column-hideable="editable ? 'false' : undefined">操作</th><th data-column-key="product" scope="col" data-column-hideable="false">商品信息 <b v-if="editable">*</b></th>
+                    <th data-column-key="attribute" scope="col">辅助属性</th><th data-column-key="specification" scope="col">规格型号</th><th data-column-key="unit" scope="col">单位</th><th data-column-key="warehouse" scope="col">所属仓库</th><th data-column-key="batch-location" scope="col">批次 / 库位</th>
+                    <th data-column-key="book" scope="col" class="numeric">账面数量</th><th data-column-key="counted" scope="col" class="numeric" data-min-width="76" :data-column-hideable="editable ? 'false' : undefined">实际数量 <b v-if="editable">*</b></th><th data-column-key="result" scope="col">盈亏类型</th>
+                    <th data-column-key="difference" scope="col" class="numeric">盈亏数量</th><th data-column-key="remark" scope="col">行备注</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -116,11 +108,15 @@
                       </div>
                     </td>
                     <td class="product-cell">
-                      <button
-                        v-if="editable && !row.itemId" :id="`stocktake-product-${row.key}`" type="button" class="product-link"
-                        :class="{ empty: !row.product }" :disabled="!canPick" :aria-label="`第 ${index + 1} 行商品：${row.product?.productName || '选择商品'}`"
-                        :aria-expanded="picker.open && picker.rowKey === row.key" @click="openPicker(row, $event.currentTarget)"
-                      ><span>{{ row.product?.productName || '选择商品' }}</span><ChevronDown :size="13" aria-hidden="true" /></button>
+                      <input
+                        v-if="editable && !row.itemId" :id="`stocktake-product-${row.key}`" type="text" class="product-entry"
+                        readonly :value="row.product?.productName || ''" :title="row.product?.productName"
+                        :disabled="!canPick" :aria-label="`第 ${index + 1} 行商品：${row.product?.productName || '选择商品'}`"
+                        aria-haspopup="dialog" @click="openPicker(row, $event.currentTarget)"
+                        @keydown.enter.prevent="openPicker(row, $event.currentTarget)"
+                        @keydown.space.prevent="openPicker(row, $event.currentTarget)"
+                        @keydown.down.prevent="openPicker(row, $event.currentTarget)"
+                      />
                       <strong v-else class="product-name" :title="row.product?.productName">{{ row.product?.productName }}</strong>
                       <span v-if="row.product" class="product-meta"><span class="product-type" :class="{ raw: row.product.productType === 'raw-material' }">{{ typeLabel(row.product.productType) }}</span><small :title="row.product.productCode">{{ row.product.productCode }}</small></span>
                     </td>
@@ -175,8 +171,10 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { ChevronDown, ClipboardList, Plus, Search, Trash2, X } from '@lucide/vue'
+import { ClipboardList, Plus, Search, Trash2, X } from '@lucide/vue'
 import request from '@/api/request'
+import InventoryProductPickerTable from '@/components/admin/InventoryProductPickerTable.vue'
+import { useInventoryProductPickerPosition } from '@/composables/useInventoryProductPickerPosition'
 import { useUserStore } from '@/stores/user'
 
 const props = defineProps({
@@ -209,7 +207,7 @@ const options = ref([])
 const optionsLoading = ref(false)
 const optionsError = ref('')
 const picker = reactive({ open: false, rowKey: '', type: props.preferredType, keyword: '' })
-const pickerStyle = ref({})
+const { pickerStyle, anchorPicker, detachPicker, updatePickerPosition } = useInventoryProductPickerPosition()
 const form = reactive({ storeId: null, warehouseId: null, documentDate: localDate(), remark: '' })
 const isNew = computed(() => !props.documentId)
 const readOnly = computed(() => document.value?.status === 'audited')
@@ -227,6 +225,15 @@ const filteredOptions = computed(() => {
     [option.productName, option.productCode, option.specification, option.variantName, option.batchNo, option.binCode]
       .some(value => String(value ?? '').toLocaleLowerCase().includes(term))))
 })
+const pickerItems = computed(() => filteredOptions.value.slice(0, 100))
+const lineTableLayout = computed(() => ({
+  storageKey: readOnly.value ? 'inventory-stocktake-detail-lines' : 'inventory-stocktake-entry-lines',
+  resizeMode: 'fit',
+  minWidth: 48,
+  structureKey: JSON.stringify([editable.value, readOnly.value, ...rows.value.map(row => row.key)]),
+  onResize: updatePickerPosition,
+  onReorder: updatePickerPosition
+}))
 const bookTotals = computed(() => summarize(selectedRows.value, row => Number(row.product.bookQuantity)))
 const countTotals = computed(() => summarize(countedRows.value, row => Number(row.countedQuantity)))
 const diffTotals = computed(() => summarize(countedRows.value, difference, signedQuantity))
@@ -264,17 +271,6 @@ function resetOptions() {
   optionsLoading.value = false
   optionsError.value = ''
   closePicker(false)
-}
-function updatePickerPosition() {
-  if (!picker.open || !pickerTrigger?.getBoundingClientRect) return
-  const rect = pickerTrigger.getBoundingClientRect()
-  const width = Math.min(680, Math.max(300, window.innerWidth - 24))
-  const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))
-  pickerStyle.value = {
-    left: `${left}px`,
-    top: `${Math.max(8, rect.bottom + 5)}px`,
-    width: `${width}px`
-  }
 }
 function resetScopeRows() {
   rows.value = []
@@ -390,7 +386,7 @@ async function loadOptions(force = false) {
     if (optionController === controller) optionsLoading.value = false
   }
 }
-function openPicker(row, trigger = globalThis.document.activeElement) {
+async function openPicker(row, trigger) {
   if (!canPick.value) return
   let target = row || rows.value.find(item => !item.product)
   if (!target) {
@@ -402,20 +398,18 @@ function openPicker(row, trigger = globalThis.document.activeElement) {
   picker.type = target.product?.productType || picker.type
   picker.keyword = ''
   picker.open = true
-  window.addEventListener('resize', updatePickerPosition)
-  window.addEventListener('scroll', updatePickerPosition, true)
-  loadOptions()
-  nextTick(() => {
-    updatePickerPosition()
-    pickerSearch.value?.focus()
-  })
+  void loadOptions()
+  await nextTick()
+  if (!picker.open || picker.rowKey !== target.key || pickerTrigger !== trigger) return
+  const input = globalThis.document.getElementById(`stocktake-product-${target.key}`)
+  if (!row) input?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  anchorPicker(input || trigger)
+  pickerSearch.value?.focus({ preventScroll: true })
 }
 function closePicker(restoreFocus) {
   picker.open = false
-  window.removeEventListener('resize', updatePickerPosition)
-  window.removeEventListener('scroll', updatePickerPosition, true)
-  pickerStyle.value = {}
-  if (restoreFocus) pickerTrigger?.focus()
+  detachPicker()
+  if (restoreFocus) pickerTrigger?.focus({ preventScroll: true })
   pickerTrigger = null
 }
 function setPickerType(type) {
@@ -598,8 +592,6 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   optionController?.abort()
-  window.removeEventListener('resize', updatePickerPosition)
-  window.removeEventListener('scroll', updatePickerPosition, true)
 })
 </script>
 
@@ -647,7 +639,7 @@ onBeforeUnmount(() => {
 .result-col { width: 65px; }
 .products-table th, .products-table td { height: 43px; padding: 4px 8px; border-right: 1px solid #e8edf0; border-bottom: 1px solid #e8edf0; text-align: left; }
 .products-table th:last-child, .products-table td:last-child { border-right: 0; }
-.products-table thead th { position: sticky; top: 0; z-index: 1; height: 35px; background: #f4f7f8; color: #526372; font-weight: 650; white-space: nowrap; }
+.products-table thead th { position: sticky; top: 0; z-index: 1; height: 35px; background: #f4f7f8; color: #526372; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .products-table tbody tr:hover, .products-table tbody tr:focus-within { background: #f4fbf8; }
 .products-table tbody tr.needs-selection { background: #fff0ef; }
 .products-table .center { text-align: center; padding-inline: 3px; }
@@ -659,11 +651,10 @@ onBeforeUnmount(() => {
 .row-button:hover:not(:disabled) { background: #e6f3ed; }
 .row-button.remove:hover:not(:disabled) { background: #fce7e8; }
 .row-button:disabled { opacity: .45; cursor: not-allowed; }
-.product-link { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 3px; padding: 0; text-align: left; border: 0; color: #08765a; background: transparent; font: inherit; font-weight: 650; cursor: pointer; }
-.product-link span, .product-name, .cell-text, .product-meta small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.product-link svg { flex-shrink: 0; }
-.product-link.empty { min-height: 26px; color: #728190; font-weight: 400; }
-.product-link:disabled { opacity: .55; cursor: not-allowed; }
+.product-name, .cell-text, .product-meta small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.products-table .product-entry { padding-inline: 7px; border-color: #d7e1e6; background: #fff; color: #08765a; font-weight: 650; text-overflow: ellipsis; cursor: pointer; }
+.products-table .product-entry:hover:not(:disabled) { border-color: #8cc5b5; }
+.products-table .product-entry:disabled { opacity: .55; cursor: not-allowed; }
 .product-meta { display: flex; align-items: center; gap: 5px; margin-top: 2px; color: #62717f; }
 .product-type { padding: 1px 4px; border-radius: 3px; color: #08765a; background: #e6f6f0; font-size: 10px; white-space: nowrap; }
 .product-type.raw { color: #8b570b; background: #fff2dc; }
@@ -688,8 +679,8 @@ onBeforeUnmount(() => {
 .save-button { min-width: 126px; min-height: 34px; }
 .audit-note { color: #526372; font-size: 12px; }
 .sheet-state { display: flex; justify-content: center; align-items: center; gap: 8px; min-height: 160px; padding: 14px; color: #526372; font-size: 13px; }
-.stocktake-picker { position: fixed; z-index: 1000; max-width: calc(100vw - 24px); max-height: min(360px, calc(100vh - 16px)); overflow: hidden; background: #fff; border: 1px solid #d4e2e6; border-radius: 6px; box-shadow: 0 8px 23px #17212b26; }
-.picker-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; padding: 8px; border-bottom: 1px solid #e7edf0; }
+.stocktake-picker { position: fixed; z-index: 1000; display: flex; flex-direction: column; box-sizing: border-box; max-width: calc(100vw - 24px); max-height: 360px; overflow: hidden; background: #fff; border: 1px solid #d4e2e6; border-radius: 6px; box-shadow: 0 8px 23px #17212b26; }
+.picker-toolbar { display: flex; align-items: center; flex-wrap: wrap; flex-shrink: 0; gap: 7px; padding: 8px; border-bottom: 1px solid #e7edf0; }
 .picker-types { display: flex; gap: 2px; padding: 2px; border: 1px solid #e3e9ec; background: #f5f8f9; border-radius: 5px; }
 .type-tab { padding: 4px 9px; color: #526372; background: transparent; border: 1px solid transparent; border-radius: 4px; font: inherit; font-size: 12px; cursor: pointer; }
 .type-tab[aria-pressed="true"] { color: #08765a; background: #fff; border-color: #d1e9e0; font-weight: 650; }
@@ -697,15 +688,6 @@ onBeforeUnmount(() => {
 .picker-search:focus-within { border-color: #0f9f78; }
 .picker-search input { width: 100%; min-width: 0; border: 0; outline: none; color: #17212b; background: transparent; font: inherit; font-size: 12px; }
 .picker-close { margin-left: auto; }
-.picker-results { max-height: min(240px, 35dvh); overflow: auto; }
-.picker-result { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, .85fr); align-items: center; gap: 8px; width: 100%; padding: 6px 9px; font-size: 12px; }
-.picker-header { position: sticky; top: 0; background: #f4f7f8; color: #526372; font-weight: 650; }
-.picker-option { border: 0; border-bottom: 1px solid #edf1f3; background: #fff; text-align: left; color: #17212b; font: inherit; font-size: 12px; cursor: pointer; }
-.picker-option:hover:not(:disabled), .picker-option:focus-visible { background: #eaf7f2; }
-.picker-option:disabled { color: #748391; cursor: default; }
-.picker-result > span { overflow: hidden; text-overflow: ellipsis; }
-.picker-result > span:last-child { text-align: right; }
-.picker-option small { display: block; color: #62717f; }
 .picker-state { padding: 12px 8px; color: #62717f; text-align: center; font-size: 12px; }
 .picker-error { color: #a72e24; }
 @media (max-width: 760px) {

@@ -38,6 +38,15 @@ _DOCUMENT_TYPES = {
         "label": "原材料出库", "table": "material_outbounds", "column": "document_no",
         "prefix": "YLCK", "dateParts": DATE_PARTS, "digits": 4, "mode": "total",
     },
+    "inventory_stocktake": {
+        "label": "库存盘点单", "table": "inventory_stocktakes", "column": "document_no",
+        "prefix": "PD", "dateParts": DATE_PARTS, "digits": 6, "mode": "total",
+        "suffixSeparator": "-",
+    },
+    "warehouse_transfer": {
+        "label": "仓库调拨单", "table": "warehouse_transfers", "column": "document_no",
+        "prefix": "DBT", "dateParts": DATE_PARTS, "digits": 6, "mode": "total",
+    },
     "sales_return": {
         "label": "销售退货单", "table": "return_orders", "column": "return_number",
         "prefix": "TH", "dateParts": DATE_PARTS, "digits": 4, "mode": "daily",
@@ -122,6 +131,7 @@ def _public_rule(key, rule):
         "dateParts": list(rule["dateParts"]),
         "digits": rule["digits"],
         "mode": rule["mode"],
+        **({"suffixSeparator": definition["suffixSeparator"]} if "suffixSeparator" in definition else {}),
     }
 
 
@@ -193,6 +203,11 @@ def _date_code(day, date_parts):
     return "".join(values[part] for part in date_parts)
 
 
+def _number_stem(type_key, rule, day):
+    separator = _DOCUMENT_TYPES[type_key].get("suffixSeparator", "")
+    return rule["prefix"] + _date_code(day, rule["dateParts"]) + separator
+
+
 def _number_rows(conn, type_key, stem, *, exclude_id=None):
     definition = _DOCUMENT_TYPES[type_key]
     sql = f"SELECT {definition['column']} FROM {definition['table']} WHERE upper(trim({definition['column']})) GLOB ?"
@@ -242,7 +257,10 @@ def _total_floor(conn, type_key, rule, sequence_value=None, exclude_id=None):
     ).fetchone()[0]
     legacy = _DOCUMENT_TYPES[type_key]
     date_length = sum(4 if part == "year" else 2 for part in legacy["dateParts"])
-    matcher = re.compile(rf"^{re.escape(legacy['prefix'])}[0-9]{{{date_length}}}([0-9]{{{legacy['digits']},}})$")
+    separator = re.escape(legacy.get("suffixSeparator", ""))
+    matcher = re.compile(
+        rf"^{re.escape(legacy['prefix'])}[0-9]{{{date_length}}}{separator}([0-9]{{{legacy['digits']},}})$"
+    )
     suffixes = [int(match[1]) for value in _number_rows(conn, type_key, legacy["prefix"], exclude_id=exclude_id)
                 if (match := matcher.fullmatch(value))]
     return max(int(previous), int(sequence_value or 1) - 1, max(suffixes or [0]))
@@ -250,7 +268,7 @@ def _total_floor(conn, type_key, rule, sequence_value=None, exclude_id=None):
 
 def _remember_number(conn, type_key, rule, day, number, *, sequence_value=None, exclude_id=None):
     total = _total_floor(conn, type_key, rule, sequence_value, exclude_id) + 1
-    stem = rule["prefix"] + _date_code(day, rule["dateParts"])
+    stem = _number_stem(type_key, rule, day)
     suffix = number[len(stem):] if number.startswith(stem) else ""
     if rule["mode"] in {"daily", "total"} and suffix.isascii() and suffix.isdigit():
         sequence = int(suffix)
@@ -266,8 +284,7 @@ def configured_document_number(conn, type_key, day, *, sequence_value=None, excl
     if type_key not in _DOCUMENT_TYPES:
         raise ValueError("未知单据类型")
     rule = get_document_number_rules(conn)[type_key]
-    date_code = _date_code(day, rule["dateParts"])
-    stem = rule["prefix"] + date_code
+    stem = _number_stem(type_key, rule, day)
     used = _number_rows(conn, type_key, stem, exclude_id=exclude_id)
     if type_key in {"sales_order", "logistics_shipment"}:
         used.update(str(row[0]).strip().upper() for row in conn.execute(

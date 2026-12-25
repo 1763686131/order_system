@@ -251,6 +251,17 @@ class SalesStockTests(unittest.TestCase):
     def test_document_number_settings_merge_single_rule_updates(self):
         url = '/api/settings/document-numbers'
         original = self.client.get(url).get_json()['data']['rules']
+        by_type = {rule['type']: rule for rule in original}
+        self.assertEqual(len(by_type), 14)
+        for key, label, prefix in (
+            ('inventory_stocktake', '库存盘点单', 'PD'),
+            ('warehouse_transfer', '仓库调拨单', 'DBT'),
+        ):
+            rule = by_type[key]
+            self.assertEqual((rule['label'], rule['prefix'], rule['digits'], rule['mode']),
+                             (label, prefix, 6, 'total'))
+            self.assertEqual(rule['dateParts'], ['year', 'month', 'day'])
+        self.assertEqual(by_type['inventory_stocktake']['suffixSeparator'], '-')
         sales, purchase = (next(rule for rule in original if rule['type'] == key)
                            for key in ('sales_order', 'purchase_order'))
 

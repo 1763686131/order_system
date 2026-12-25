@@ -11,6 +11,7 @@ from routes.warehouse_transfers import _create_transfer, _ensure_schema, warehou
 from routes.stock_inbounds import stock_inbounds_bp
 from utils import db
 from utils.base_schema import initialize_base_schema
+from utils.document_numbers import save_document_number_rules
 
 
 class WarehouseTransferTests(unittest.TestCase):
@@ -247,6 +248,26 @@ class WarehouseTransferTests(unittest.TestCase):
         item = next(row for row in response.get_json()["records"] if row["sourceType"] == "warehouse_transfer")
         self.assertEqual(item["documentNo"], transfer["documentNo"])
         self.assertEqual(item["documentDate"][:10], "2026-12-02")
+
+    def test_saved_numbering_rule_applies_to_new_transfers_only(self):
+        with db.get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            original, _ = _create_transfer(conn, self.user, self._payload())
+            self.assertEqual(original["documentNo"], "DBT20261224000001")
+            save_document_number_rules(conn, [
+                {
+                    "type": "warehouse_transfer", "prefix": "CK", "digits": 2,
+                    "mode": "total", "dateParts": ["month"],
+                },
+            ])
+            replay, created = _create_transfer(conn, self.user, self._payload())
+            self.assertFalse(created)
+            self.assertEqual(replay["documentNo"], original["documentNo"])
+            new, created = _create_transfer(
+                conn, self.user, self._payload(documentDate="2026-12-25", requestKey="count-2"),
+            )
+            self.assertTrue(created)
+            self.assertEqual(new["documentNo"], "CK1202")
 
 
 if __name__ == "__main__":

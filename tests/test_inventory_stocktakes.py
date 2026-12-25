@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from routes.inventory_stocktakes import inventory_stocktakes_bp
 from utils import db
 from utils.base_schema import initialize_base_schema
+from utils.document_numbers import save_document_number_rules
 from utils.permission_catalog import ADMIN_AUDIT_NOTIFICATION_PERMISSIONS, ADMIN_ROUTE_BRANCH_PERMISSIONS
 
 
@@ -227,6 +228,30 @@ class InventoryStocktakeTests(unittest.TestCase):
         with db.get_db() as conn:
             self.assertEqual(conn.execute("SELECT quantity FROM stock_balances WHERE product_type='raw-material'").fetchone()[0], 0)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM stock_movements WHERE source_type='stocktake'").fetchone()[0], 2)
+
+    def test_new_stocktakes_respect_saved_numbering_and_retries_keep_original_numbers(self):
+        self._seed_finished(10)
+        option = next(option for option in self._options() if option["productId"] == 1)
+        item = {**option, "countedQuantity": 10}
+        original_payload = self._selected_payload(item, posted=False)
+        original = self._create(**original_payload)
+        self.assertEqual(original["documentNo"], "PD20261224-000001")
+
+        with db.get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            save_document_number_rules(conn, [
+                {"type": "inventory_stocktake", "prefix": "PDCK", "digits": 2, "mode": "daily"},
+            ])
+
+        retry = self.client.post("/api/inventory-stocktakes", json=original_payload)
+        self.assertEqual(retry.status_code, 200, retry.get_json())
+        self.assertEqual(retry.get_json()["stocktake"]["documentNo"], original["documentNo"])
+        self.assertEqual(self._create(**dict(original_payload, requestKey="count-2"))["documentNo"], "PDCK20261224-01")
+        self.assertEqual(self._create(**dict(original_payload, requestKey="count-3"))["documentNo"], "PDCK20261224-02")
+        self.assertEqual(
+            self._create(**dict(original_payload, requestKey="count-4", documentDate="2026-12-25"))["documentNo"],
+            "PDCK20261225-01",
+        )
 
     def test_selected_save_rejects_stale_book_without_saving_any_line(self):
         self._seed_finished(100)

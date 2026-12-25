@@ -26,6 +26,7 @@ import { createApp, h, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import request from '/src/api/request.js'
+import tableLayout from '/src/directives/tableLayout.js'
 import { useUserStore } from '/src/stores/user.js'
 import InventoryStocktakes from '/src/views/admin/inventory/InventoryStocktakes.vue'
 import InventoryStocktakeEntry from '/src/views/admin/inventory/InventoryStocktakeEntry.vue'
@@ -145,6 +146,7 @@ const mount = async (path, auditPermission = false) => {
   await router.push({ path, query: { storeId: 1, warehouseId: 11 } })
   await router.isReady()
   app = createApp({ render: () => h(RouterView) }).use(pinia).use(router)
+  app.directive('table-layout', tableLayout)
   app.config.errorHandler = error => result.errors.push(String(error.stack || error))
   useUserStore(pinia).setUser({ id: 2, username: 'fixture', displayName: '测试库管',
     canAccessAdmin: true, allStores: true, allWarehouses: true,
@@ -155,13 +157,58 @@ const transferPicker = dialog => dialog.querySelector('section[aria-label="选�
 const transferOption = (dialog, name) => [...(transferPicker(dialog)?.querySelectorAll('tbody tr') || [])]
   .find(row => row.textContent.includes(name))?.querySelector('button')
 const stocktakePicker = dialog => dialog.querySelector('[aria-label="选择盘点商品"]')
-const stocktakeOption = (dialog, name) => [...(stocktakePicker(dialog)?.querySelectorAll('button.picker-option') || [])]
+const stocktakeOption = (dialog, name) => [...(stocktakePicker(dialog)?.querySelectorAll('.picker-option button') || [])]
   .find(button => button.textContent.includes(name))
 const pickerIsBelow = (picker, trigger) => {
   if (!picker || !trigger) return false
   const pickerRect = picker.getBoundingClientRect()
   const triggerRect = trigger.getBoundingClientRect()
   return getComputedStyle(picker).position === 'fixed' && pickerRect.top >= triggerRect.bottom - 1
+}
+const getTable = (scope, label) => scope.querySelector('table[aria-label="' + label + '"]')
+const getHeader = (table, key) => table.querySelector('thead th[data-column-key="' + key + '"]')
+const columnOrder = table => [...table.tHead.rows[0].cells].map(cell => cell.dataset.columnKey)
+const assertNoProductHint = (input, picker) => {
+  assert(input?.matches('input[type="text"]') && !input.value && !input.placeholder && !picker,
+    'An empty product cell must show a blank input and keep the picker closed')
+}
+const assertPickerRow = (button, expected) => {
+  const row = button.closest('tr')
+  const cell = key => row.querySelector('td[data-column-key="' + key + '"]')
+  same(['name', 'code', 'type', 'specification', 'attributes', 'batch', 'bin', 'quantity', 'unit'].map(key =>
+    cell(key)?.textContent.trim()), expected, 'Picker must expose complete stock and product data')
+  assert(Math.abs(cell('quantity').getBoundingClientRect().top - cell('unit').getBoundingClientRect().top) < 1,
+    'Picker stock quantity and unit must appear on the same line')
+}
+const verifyTableLayout = async (table, storageKey, firstKey, secondKey) => {
+  const first = getHeader(table, firstKey)
+  const second = getHeader(table, secondKey)
+  const index = first.cellIndex
+  const firstCell = table.tBodies[0].rows[0].cells[index]
+  const width = first.getBoundingClientRect().width
+  const tableWidth = table.getBoundingClientRect().width
+  const handle = first.querySelector('.table-column-resize-handle')
+  assert(handle, storageKey + ' must expose a column resize handle')
+  const pointer = (target, type, x) => target.dispatchEvent(new PointerEvent(type, {
+    bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: x
+  }))
+  pointer(handle, 'pointerdown', 100)
+  pointer(document, 'pointermove', 116)
+  pointer(document, 'pointerup', 116)
+  await nextTick()
+  assert(first.getBoundingClientRect().width > width + 5 &&
+    Math.abs(table.getBoundingClientRect().width - tableWidth) < 2, storageKey + ' must resize with a fixed table width')
+  assert(localStorage.getItem('table-column-widths:' + storageKey), storageKey + ' must remember column widths')
+  first.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+  const settings = await waitFor(() => document.querySelector('.column-order-dialog'), 'Double-click must open column settings')
+  const grip = findButton('调整' + second.textContent.trim() + '的位置', settings)
+  assert(grip, 'Column settings must allow moving ' + secondKey)
+  grip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+  await nextTick()
+  await click('应用设置', settings)
+  assert(columnOrder(table)[index] === secondKey && columnOrder(table)[index + 1] === firstKey &&
+    table.tBodies[0].rows[0].cells[index + 1] === firstCell, storageKey + ' must move both headings and data cells')
+  same(JSON.parse(localStorage.getItem('table-column-order:' + storageKey)), columnOrder(table), storageKey + ' saved order')
 }
 
 try {
@@ -173,10 +220,11 @@ try {
   assert(!dialog.matches('dialog'), 'Transfer editor must be rendered in the current page')
   assert(dialog.querySelector('[aria-label="调拨商品明细"] tbody tr'), 'Transfer editor must contain an editable line grid')
   assert(!countRequests('post', '/warehouse-transfers'), 'Opening transfer entry must not save an empty document')
+  const transferProductTrigger = quantity(dialog, '为第 1 行选择商品')
+  assertNoProductHint(transferProductTrigger, transferPicker(dialog))
+  await verifyTableLayout(getTable(dialog, '调拨商品明细'), 'inventory-transfer-entry-lines', 'product', 'type')
   await click('选择商品', dialog)
   await click('关闭商品选择', transferPicker(dialog))
-  const transferProductTrigger = findButton('为第 1 行选择商品', dialog)
-  assert(transferProductTrigger, 'Transfer row must expose a product selector')
   transferProductTrigger.click()
   await nextTick()
   await waitFor(() => transferPicker(dialog), 'Transfer picker must reopen from the row')
@@ -184,12 +232,15 @@ try {
   await waitFor(() => transferOption(dialog, '测试成品胶'), 'Transfer picker must show finished stock')
   await click('成品库存', transferPicker(dialog))
   assert(transferOption(dialog, '测试成品胶') && !transferOption(dialog, '测试树脂'), 'Finished stock filter must show only finished goods')
+  assertPickerRow(transferOption(dialog, '测试成品胶'), ['测试成品胶', 'FP-10', '成品', '10kg/组', '蓝桶', 'F-01', 'A-01', '10', '件'])
+  await verifyTableLayout(getTable(transferPicker(dialog), '调拨商品选择列表'), 'inventory-transfer-product-picker', 'name', 'code')
   transferOption(dialog, '测试成品胶').click()
   await nextTick()
   await enter(quantity(dialog, '第 1 行调拨数量'), '12')
   await click('选择商品', dialog)
   await click('原材料库存', transferPicker(dialog))
   const rawTransfer = await waitFor(() => transferOption(dialog, '测试树脂'), 'Raw material stock must be available in the same transfer')
+  assert(columnOrder(rawTransfer.closest('table'))[0] === 'code', 'Transfer picker must restore its customized order')
   assert(!transferOption(dialog, '测试成品胶'), 'Raw material filter must hide finished goods')
   rawTransfer.click()
   await nextTick()
@@ -218,10 +269,11 @@ try {
   assert(!dialog.matches('dialog'), 'Stocktake editor must be rendered in the current page')
   assert(dialog.querySelector('[aria-label="盘点商品明细"] tbody tr'), 'Stocktake editor must contain an editable line grid')
   assert(!countRequests('post', '/inventory-stocktakes'), 'Opening stocktake entry must not save an empty draft')
+  const stocktakeProductTrigger = quantity(dialog, '第 1 行商品：选择商品')
+  assertNoProductHint(stocktakeProductTrigger, stocktakePicker(dialog))
+  await verifyTableLayout(getTable(dialog, '盘点商品明细'), 'inventory-stocktake-entry-lines', 'product', 'attribute')
   await click('选择商品', dialog)
   await click('关闭商品选择', stocktakePicker(dialog))
-  const stocktakeProductTrigger = findButton('第 1 行商品：选择商品', dialog)
-  assert(stocktakeProductTrigger, 'Stocktake row must expose a product selector')
   stocktakeProductTrigger.click()
   await nextTick()
   await waitFor(() => stocktakePicker(dialog), 'Stocktake picker must reopen from the row')
@@ -229,12 +281,16 @@ try {
   await click('成品库存', stocktakePicker(dialog))
   const finishedCount = await waitFor(() => stocktakeOption(dialog, '零库存成品'), 'Count picker must offer a finished product with no warehouse balance')
   assert(!stocktakeOption(dialog, '测试树脂'), 'Finished stocktake filter must hide raw materials')
+  assertPickerRow(stocktakeOption(dialog, '测试成品胶'), ['测试成品胶', 'FP-10', '成品', '10kg/组', '蓝桶', 'F-01', 'A-01', '10', '件'])
+  assert(columnOrder(finishedCount.closest('table'))[0] === 'name', 'Stocktake picker must not inherit the transfer picker layout')
+  await verifyTableLayout(getTable(stocktakePicker(dialog), '盘点商品选择列表'), 'inventory-stocktake-product-picker', 'name', 'code')
   finishedCount.click()
   await nextTick()
   await enter(quantity(dialog, '第 1 行实际数量'), '4')
   await click('选择商品', dialog)
   await click('原材料库存', stocktakePicker(dialog))
   const rawCount = await waitFor(() => stocktakeOption(dialog, '测试树脂'), 'Count picker must also allow raw materials')
+  assert(columnOrder(rawCount.closest('table'))[0] === 'code', 'Stocktake picker must restore its customized order')
   rawCount.click()
   await nextTick()
   await click('保存并过账', dialog)
@@ -276,6 +332,7 @@ try {
   await waitFor(() => !visibleDialog() && findButton('PD20261224-000022'), 'Clerk must be able to save for review')
   assert(stocktakePayload.postStock === false && document.querySelector('tbody').textContent.includes('待审核'), 'Clerk must save without posting stock')
   result.checks.push('stocktake audit permission, pending-review save')
+  result.checks.push('blank product inputs, anchored pickers, complete stock columns, and persistent resize/reorder on all four tables')
 
   assert(!result.errors.length, result.errors.join('\\n'))
   result.pass = true

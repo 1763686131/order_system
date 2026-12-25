@@ -137,7 +137,7 @@ const preview = computed(() => {
   })[part]).join('')
   const digits = Number.isInteger(draft.digits) && draft.digits > 0 && draft.digits <= 12 ? draft.digits : 3
   const suffix = draft.mode === 'random' ? '5'.repeat(digits) : '1'.padStart(digits, '0')
-  return `${String(draft.prefix || '').toUpperCase()}${dateCode}${suffix}`
+  return `${String(draft.prefix || '').toUpperCase()}${dateCode}${editing.value?.suffixSeparator || ''}${suffix}`
 })
 
 function applyResponse(response) {
@@ -145,7 +145,8 @@ function applyResponse(response) {
   if (!response?.success || !Array.isArray(received) || !received.length) throw new Error(response?.message || '单号规则响应无效')
   rules.value = received.map(item => ({
     type: item.type, label: item.label, prefix: item.prefix,
-    dateParts: [...item.dateParts], digits: item.digits, mode: item.mode
+    dateParts: [...item.dateParts], digits: item.digits, mode: item.mode,
+    suffixSeparator: item.suffixSeparator || ''
   }))
 }
 
@@ -168,7 +169,7 @@ function modeLabel(value) {
 function patternFor(rule) {
   const dateCode = rule.dateParts.map(part => ({ year: '{年}', month: '{月}', day: '{日}' })[part]).join('')
   const tail = rule.mode === 'random' ? `{随机${rule.digits}位}` : '0'.repeat(Math.min(rule.digits, 12))
-  return `${rule.prefix}${dateCode}${tail}`
+  return `${rule.prefix}${dateCode}${rule.suffixSeparator}${tail}`
 }
 
 function editRule(rule) {
