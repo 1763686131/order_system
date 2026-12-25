@@ -1,6 +1,7 @@
 """Same-store warehouse-to-warehouse inventory transfers."""
 
 import json
+import sqlite3
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
@@ -12,11 +13,13 @@ from utils.db import get_db
 from utils.document_numbers import DocumentNumberError, configured_document_number
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
 from utils.store_visibility import store_visibility_sql
+from utils.system_settings import attribute_stock_merged
 
 
 warehouse_transfers_bp = Blueprint("warehouse_transfers", __name__, url_prefix="/api")
 TRANSFER_SOURCE = "warehouse_transfer"
 EPSILON = Decimal("0.0000001")
+_PRODUCT_TABLES = {"finished-product": "products", "raw-material": "raw_material_products"}
 
 
 def _ensure_schema(conn):
@@ -48,6 +51,8 @@ def _ensure_schema(conn):
             product_type TEXT NOT NULL,
             product_id INTEGER NOT NULL,
             variant_id INTEGER NOT NULL DEFAULT 0,
+            selected_variant_id INTEGER,
+            selected_variant_name TEXT,
             bin_code TEXT NOT NULL DEFAULT '',
             batch_no TEXT NOT NULL DEFAULT '',
             quantity REAL NOT NULL CHECK (quantity > 0),
@@ -56,6 +61,15 @@ def _ensure_schema(conn):
         )
         """
     )
+    columns = {column["name"] for column in conn.execute("PRAGMA table_info(warehouse_transfer_items)")}
+    for name, definition in (("selected_variant_id", "INTEGER"), ("selected_variant_name", "TEXT")):
+        if name in columns:
+            continue
+        try:
+            conn.execute(f"ALTER TABLE warehouse_transfer_items ADD COLUMN {name} {definition}")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_warehouse_transfers_scope "
         "ON warehouse_transfers(store_id, document_date DESC, id DESC)"
@@ -94,6 +108,79 @@ def _parse_date(value):
         raise ValueError("单据日期格式应为 YYYY-MM-DD")
 
 
+def _variant_map(raw, *, active_only=False):
+    try:
+        variants = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(variants, list):
+        return {}
+    result = {}
+    for variant in variants:
+        if not isinstance(variant, dict) or (active_only and variant.get("enabled") in (False, 0, "0")):
+            continue
+        try:
+            variant_id = int(str(variant.get("id")))
+        except (TypeError, ValueError):
+            continue
+        if variant_id > 0:
+            result[variant_id] = str(variant.get("name") or "")
+    return result
+
+
+def _warehouse_category_names(conn, warehouse_id):
+    row = conn.execute("SELECT categories FROM warehouses WHERE id = ?", (warehouse_id,)).fetchone()
+    if row is None:
+        return {}
+    try:
+        categories = json.loads(row["categories"] or "[]")
+    except (TypeError, ValueError):
+        categories = []
+    if not isinstance(categories, list):
+        return {}
+    return {
+        str(category.get("id")): str(category.get("name") or "")
+        for category in categories
+        if isinstance(category, dict) and category.get("id") is not None
+    }
+
+
+def _product_category_name(row, warehouse_id, category_names):
+    try:
+        assignments = json.loads(row["warehouse_categories"] or "{}")
+    except (TypeError, ValueError):
+        assignments = {}
+    category_ids = assignments.get(str(warehouse_id), []) if isinstance(assignments, dict) else []
+    if not isinstance(category_ids, list) or not category_ids:
+        primary_warehouse = row["product_warehouse_id"]
+        category_ids = [row["category_id"]] if primary_warehouse in (None, warehouse_id) else []
+    return "、".join(dict.fromkeys(
+        category_names[str(identifier)]
+        for identifier in category_ids
+        if category_names.get(str(identifier), "")
+    ))
+
+
+def _product_fields(row, warehouse_id, category_names, variant_name):
+    product_code = row["product_code"] or ""
+    return {
+        "productType": row["product_type"],
+        "productId": row["product_id"],
+        "productName": row["product_name"] or f"商品 #{row['product_id']}",
+        "productCode": product_code,
+        "modelCode": product_code,
+        "specification": row["specification"] or "",
+        "unit": row["unit_name"] or "",
+        "variantId": row["variant_id"] or 0,
+        "variantName": variant_name,
+        "attributeSpecification": variant_name,
+        "categoryName": _product_category_name(row, warehouse_id, category_names),
+        "binCode": row["bin_code"] or "",
+        "batchNo": row["batch_no"] or "",
+        "quantity": round(float(row["quantity"] or 0), 7),
+    }
+
+
 def _serialize(conn, row, include_items=True):
     item = dict(row)
     result = {
@@ -115,7 +202,10 @@ def _serialize(conn, row, include_items=True):
                    COALESCE(product.code, material.code, '') AS product_code,
                    COALESCE(product.specification, material.specification, '') AS specification,
                    COALESCE(product_unit.name, material_unit.name, '') AS unit_name,
-                   COALESCE(product.attribute_combinations, material.attribute_combinations, '[]') AS attribute_combinations
+                   COALESCE(product.attribute_combinations, material.attribute_combinations, '[]') AS attribute_combinations,
+                   COALESCE(product.category, material.category) AS category_id,
+                   COALESCE(product.warehouse_categories, material.warehouse_categories, '{}') AS warehouse_categories,
+                   COALESCE(product.warehouse_id, material.warehouse_id) AS product_warehouse_id
             FROM warehouse_transfer_items AS line
             LEFT JOIN products AS product
               ON line.product_type = 'finished-product' AND product.id = line.product_id
@@ -127,42 +217,54 @@ def _serialize(conn, row, include_items=True):
             """,
             (item["id"],),
         ).fetchall()
+        category_names = _warehouse_category_names(conn, item["source_warehouse_id"])
         result["items"] = [
-            {
-                "id": line["id"],
-                "lineNo": line["line_no"],
-                "productType": line["product_type"],
-                "productId": line["product_id"],
-                "productName": line["product_name"] or f"商品 #{line['product_id']}",
-                "productCode": line["product_code"] or "",
-                "specification": line["specification"] or "",
-                "unit": line["unit_name"] or "",
-                "variantId": line["variant_id"] or 0,
-                "variantName": _variant_name(line["attribute_combinations"], line["variant_id"]),
-                "binCode": line["bin_code"] or "",
-                "batchNo": line["batch_no"] or "",
-                "quantity": round(float(line["quantity"] or 0), 7),
-                "unitPrice": round(float(line["unit_price"] or 0), 6),
-            }
+            _serialize_transfer_line(line, category_names, item["source_warehouse_id"])
             for line in rows
         ]
     return result
 
 
-def _variant_name(raw, variant_id):
-    if not variant_id:
-        return ""
+def _serialize_transfer_line(line, category_names, warehouse_id):
+    variant_id = line["selected_variant_id"]
+    variant_name = line["selected_variant_name"]
+    if variant_id is None:
+        variant_id = line["variant_id"] or 0
+        variant_name = _variant_map(line["attribute_combinations"]).get(variant_id, "")
+    return {
+        "id": line["id"],
+        "lineNo": line["line_no"],
+        **_product_fields(line, warehouse_id, category_names, variant_name or ""),
+        "selectedVariantId": variant_id,
+        "unitPrice": round(float(line["unit_price"] or 0), 6),
+    }
+
+
+def _selected_attribute(conn, balance, value, merged, line_no):
+    if value is None:
+        return None, None
     try:
-        variants = json.loads(raw or "[]")
+        variant_id = int(str(value))
     except (TypeError, ValueError):
-        return ""
-    if not isinstance(variants, list):
-        return ""
-    return next(
-        (str(variant.get("name") or "") for variant in variants
-         if isinstance(variant, dict) and str(variant.get("id")) == str(variant_id)),
-        "",
+        raise ValueError(f"第 {line_no} 行请选择有效的属性规格")
+    stock_variant_id = balance["variant_id"] or 0
+    if variant_id == stock_variant_id:
+        return None, None
+    if stock_variant_id or not merged:
+        raise ValueError(f"第 {line_no} 行属性规格与调出库存不一致，请重新选择")
+
+    table = _PRODUCT_TABLES.get(balance["product_type"])
+    product = conn.execute(
+        f"SELECT enable_attributes, attribute_combinations FROM {table} WHERE id = ?",
+        (balance["product_id"],),
+    ).fetchone() if table else None
+    variants = (
+        _variant_map(product["attribute_combinations"], active_only=True)
+        if product and product["enable_attributes"] else {}
     )
+    if variant_id not in variants:
+        raise ValueError(f"第 {line_no} 行属性规格不存在或已停用，请重新选择")
+    return variant_id, variants[variant_id]
 
 
 def _visible(row, user):
@@ -261,7 +363,7 @@ def _create_transfer(conn, user, data):
         balance_id = _positive_id(raw.get("balanceId"), f"第 {index} 行库存")
         quantity = _positive_quantity(raw.get("quantity"))
         requested_by_balance[balance_id] = requested_by_balance.get(balance_id, Decimal("0")) + quantity
-        normalized.append((balance_id, quantity))
+        normalized.append((balance_id, quantity, raw.get("selectedVariantId")))
 
     balances = {}
     requested_by_location = {}
@@ -285,6 +387,12 @@ def _create_transfer(conn, user, data):
     for location, quantity in requested_by_location.items():
         _check_finished_reservations(conn, location, quantity)
 
+    merged = attribute_stock_merged(conn)
+    lines = [
+        (balance_id, quantity, *_selected_attribute(conn, balances[balance_id], selected_id, merged, line_no))
+        for line_no, (balance_id, quantity, selected_id) in enumerate(normalized, 1)
+    ]
+
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     created_by = str(user.get("displayName") or user.get("name") or user.get("username") or "")[:120]
     cursor = conn.execute(
@@ -306,7 +414,7 @@ def _create_transfer(conn, user, data):
     )
     conn.execute("UPDATE warehouse_transfers SET document_no = ? WHERE id = ?", (document_no, transfer_id))
 
-    for line_no, (balance_id, quantity) in enumerate(normalized, 1):
+    for line_no, (balance_id, quantity, selected_id, selected_name) in enumerate(lines, 1):
         balance_row = balances[balance_id]
         product_type = balance_row["product_type"]
         product_id = int(balance_row["product_id"])
@@ -318,10 +426,11 @@ def _create_transfer(conn, user, data):
             """
             INSERT INTO warehouse_transfer_items (
                 transfer_id, line_no, product_type, product_id, variant_id,
-                bin_code, batch_no, quantity, unit_price
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                selected_variant_id, selected_variant_name, bin_code, batch_no, quantity, unit_price
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (transfer_id, line_no, product_type, product_id, variant_id, bin_code, batch_no, float(quantity), unit_price),
+            (transfer_id, line_no, product_type, product_id, variant_id,
+             selected_id, selected_name, bin_code, batch_no, float(quantity), unit_price),
         )
         item_id = item_cursor.lastrowid
         conn.execute(
@@ -388,7 +497,11 @@ def list_transfer_balances():
                    COALESCE(product.code, material.code, '') AS product_code,
                    COALESCE(product.specification, material.specification, '') AS specification,
                    COALESCE(product_unit.name, material_unit.name, '') AS unit_name,
-                   COALESCE(product.attribute_combinations, material.attribute_combinations, '[]') AS attribute_combinations
+                   COALESCE(product.attribute_combinations, material.attribute_combinations, '[]') AS attribute_combinations,
+                   COALESCE(product.enable_attributes, material.enable_attributes, 0) AS enable_attributes,
+                   COALESCE(product.category, material.category) AS category_id,
+                   COALESCE(product.warehouse_categories, material.warehouse_categories, '{}') AS warehouse_categories,
+                   COALESCE(product.warehouse_id, material.warehouse_id) AS product_warehouse_id
             FROM stock_balances AS balance
             LEFT JOIN products AS product
               ON balance.product_type = 'finished-product' AND product.id = balance.product_id
@@ -402,24 +515,34 @@ def list_transfer_balances():
             """,
             (store_id, warehouse_id),
         ).fetchall()
+        category_names = _warehouse_category_names(conn, warehouse_id)
+        merged = attribute_stock_merged(conn)
         return jsonify({
             "success": True,
             "items": [
-                {
-                    "variantName": _variant_name(row["attribute_combinations"], row["variant_id"]),
-                    "balanceId": row["balance_id"], "productType": row["product_type"],
-                    "productId": row["product_id"], "variantId": row["variant_id"],
-                    "warehouseId": row["warehouse_id"], "storeId": row["store_id"],
-                    "binCode": row["bin_code"] or "", "batchNo": row["batch_no"] or "",
-                    "quantity": round(float(row["quantity"] or 0), 7),
-                    "productName": row["product_name"] or f"商品 #{row['product_id']}",
-                    "productCode": row["product_code"] or "",
-                    "specification": row["specification"] or "",
-                    "unit": row["unit_name"] or "",
-                }
+                _serialize_transfer_balance(row, category_names, warehouse_id, merged)
                 for row in rows
             ],
         })
+
+
+def _serialize_transfer_balance(row, category_names, warehouse_id, merged):
+    variant_id = row["variant_id"] or 0
+    variant_name = _variant_map(row["attribute_combinations"]).get(variant_id, "") if variant_id else ""
+    attribute_options = (
+        _variant_map(row["attribute_combinations"], active_only=True)
+        if merged and not variant_id and row["enable_attributes"] else {}
+    )
+    return {
+        **_product_fields(row, warehouse_id, category_names, variant_name),
+        "attributeOptions": [
+            {"variantId": identifier, "name": name}
+            for identifier, name in attribute_options.items()
+        ],
+        "attributeStockMerged": merged,
+        "balanceId": row["balance_id"],
+        "warehouseId": row["warehouse_id"], "storeId": row["store_id"],
+    }
 
 
 @warehouse_transfers_bp.route("/warehouse-transfers", methods=["GET"])

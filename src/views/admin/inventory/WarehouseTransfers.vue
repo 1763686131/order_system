@@ -56,9 +56,6 @@
           <header class="sheet-header">
             <ArrowLeftRight class="sheet-symbol" :size="20" aria-hidden="true" />
             <h2 id="transfer-sheet-title">仓库调拨单</h2>
-            <button v-if="editing" ref="chooseButton" class="sheet-button primary-button" type="button" :disabled="!canPick || saving" @click="openPicker(null, $event.currentTarget)">
-              <Plus :size="15" aria-hidden="true" />选择商品
-            </button>
             <span v-if="detail" class="status-label" :class="{ posted: detail.status === 'posted' }">{{ statusLabel(detail.status) }}</span>
             <button class="sheet-button icon-button close-button" type="button" title="返回单据列表" aria-label="关闭调拨单" :disabled="saving" @click="closeSheet()">
               <X :size="18" aria-hidden="true" />
@@ -117,7 +114,7 @@
                 </div>
                 <label class="search-field">
                   <Search :size="15" aria-hidden="true" />
-                  <input ref="pickerSearch" v-model.trim="pickerQuery" type="search" aria-label="搜索调出库存" placeholder="搜索名称、编码、规格、批次或库位" :disabled="saving" @keydown.enter.prevent />
+                  <input ref="pickerSearch" v-model.trim="pickerQuery" type="search" aria-label="搜索调出库存" placeholder="搜索名称、编码、属性、分类或批次" :disabled="saving" @keydown.enter.prevent />
                 </label>
                 <button class="sheet-button icon-button" type="button" aria-label="刷新调出库存" title="刷新调出库存" :disabled="loadingBalances || saving" @click="loadBalances()">
                   <RefreshCw :size="15" aria-hidden="true" />
@@ -140,13 +137,17 @@
               <table v-table-layout="lineTableLayout" class="products-table" aria-label="调拨商品明细">
                 <colgroup>
                   <col data-column-key="index" data-min-width="36" class="sequence-column" /><col v-if="editing" data-column-key="actions" data-min-width="60" class="actions-column" /><col data-column-key="product" data-min-width="96" class="product-column" />
-                  <col data-column-key="type" class="type-column" /><col data-column-key="specification" class="spec-column" /><col data-column-key="unit" class="unit-column" /><col data-column-key="batch" class="batch-column" /><col data-column-key="bin" class="bin-column" />
+                  <col data-column-key="model-code" class="model-column" /><col data-column-key="specification" class="spec-column" /><col data-column-key="unit" class="unit-column" />
+                  <col data-column-key="warehouse" class="warehouse-column" /><col data-column-key="category" class="category-column" /><col data-column-key="type" class="type-column" />
+                  <col data-column-key="batch" class="batch-column" /><col data-column-key="bin" class="bin-column" />
                   <col v-if="editing" data-column-key="available" class="number-column" /><col data-column-key="quantity" class="number-column" />
                 </colgroup>
                 <thead>
                   <tr>
                     <th data-column-key="index" scope="col" class="center-cell">序号</th><th v-if="editing" data-column-key="actions" scope="col" class="center-cell" data-column-hideable="false">操作</th><th data-column-key="product" scope="col" data-column-hideable="false">商品信息 <b v-if="editing">*</b></th>
-                    <th data-column-key="type" scope="col">库存类型</th><th data-column-key="specification" scope="col">规格 / 属性</th><th data-column-key="unit" scope="col">单位</th><th data-column-key="batch" scope="col">批次号</th><th data-column-key="bin" scope="col">库位</th>
+                    <th data-column-key="model-code" scope="col">型号编码</th><th data-column-key="specification" scope="col">属性规格</th><th data-column-key="unit" scope="col">单位</th>
+                    <th data-column-key="warehouse" scope="col">调出仓库</th><th data-column-key="category" scope="col">分类</th><th data-column-key="type" scope="col">库存类型</th>
+                    <th data-column-key="batch" scope="col">批次号</th><th data-column-key="bin" scope="col">库位</th>
                     <th v-if="editing" data-column-key="available" scope="col" class="number-cell">在库数量</th><th data-column-key="quantity" scope="col" data-min-width="76" :data-column-hideable="editing ? 'false' : undefined" class="number-cell">调拨数量 <b v-if="editing">*</b></th>
                   </tr>
                 </thead>
@@ -165,11 +166,24 @@
                         @keydown.enter.prevent="openPicker(line, $event.currentTarget)"
                         @keydown.space.prevent="openPicker(line, $event.currentTarget)"
                         @keydown.down.prevent="openPicker(line, $event.currentTarget)" />
-                      <small v-if="line.item?.productCode" class="product-code">{{ line.item.productCode }}</small>
                     </td>
-                    <td>{{ line.item ? stockTypeLabel(line.item.productType) : '' }}</td>
-                    <td :title="line.item ? specificationLabel(line.item) : ''">{{ line.item ? specificationLabel(line.item) : '' }}</td>
+                    <td :title="line.item?.productCode">{{ line.item ? line.item.productCode || '—' : '' }}</td>
+                    <td>
+                      <select v-if="attributeChoices.get(line.key)?.length"
+                        class="attribute-select" :value="line.selectedVariantId || line.item.variantId"
+                        :disabled="saving || loadingBalances" :aria-label="'第 ' + (index + 1) + ' 行属性规格'"
+                        @change="chooseAttribute(line, $event.currentTarget.value)">
+                        <option v-for="choice in attributeChoices.get(line.key)" :key="choice.variantId"
+                          :value="choice.variantId" :disabled="choice.disabled">
+                          {{ choice.name }}
+                        </option>
+                      </select>
+                      <span v-else-if="line.item" :title="attributeLabel(line.item)">{{ attributeLabel(line.item) }}</span>
+                    </td>
                     <td>{{ line.item?.unit || '' }}</td>
+                    <td>{{ line.item ? warehouseName(form.sourceWarehouseId) : '' }}</td>
+                    <td :title="line.item?.categoryName">{{ line.item ? line.item.categoryName || '—' : '' }}</td>
+                    <td>{{ line.item ? stockTypeLabel(line.item.productType) : '' }}</td>
                     <td>{{ line.item?.batchNo || '' }}</td>
                     <td>{{ line.item?.binCode || '' }}</td>
                     <td class="number-cell" :class="{ 'stale-stock': line.item && !balanceById.has(line.item.balanceId) && !loadingBalances }">{{ line.item ? formatQuantity(currentQuantity(line)) : '' }}</td>
@@ -181,17 +195,20 @@
                 <tbody v-else>
                   <tr v-for="(line, index) in detail.items" :key="line.id">
                     <td class="center-cell sequence-cell">{{ index + 1 }}</td>
-                    <td :title="line.productName"><strong>{{ line.productName }}</strong><small v-if="line.productCode" class="product-code">{{ line.productCode }}</small></td>
-                    <td>{{ stockTypeLabel(line.productType) }}</td>
-                    <td :title="specificationLabel(line)">{{ specificationLabel(line) }}</td>
+                    <td :title="line.productName"><strong>{{ line.productName }}</strong></td>
+                    <td :title="line.productCode">{{ line.productCode || '—' }}</td>
+                    <td :title="attributeLabel(line)">{{ attributeLabel(line) }}</td>
                     <td>{{ line.unit || '—' }}</td>
+                    <td>{{ warehouseName(detail.sourceWarehouseId) }}</td>
+                    <td :title="line.categoryName">{{ line.categoryName || '—' }}</td>
+                    <td>{{ stockTypeLabel(line.productType) }}</td>
                     <td>{{ line.batchNo || '—' }}</td>
                     <td>{{ line.binCode || '—' }}</td>
                     <td class="number-cell">{{ formatQuantity(line.quantity) }}</td>
                   </tr>
                 </tbody>
                 <tfoot>
-                  <tr><td :colspan="editing ? 9 : 7"><strong>合计</strong><span>已{{ editing ? '选' : '录入' }} {{ itemCount }} 项</span></td><td class="number-cell" :title="quantitySummary">{{ quantitySummary }}</td></tr>
+                  <tr><td :colspan="editing ? 12 : 10"><strong>合计</strong><span>已{{ editing ? '选' : '录入' }} {{ itemCount }} 项</span></td><td class="number-cell" :title="quantitySummary">{{ quantitySummary }}</td></tr>
                 </tfoot>
               </table>
             </div>
@@ -244,7 +261,6 @@ const historyError = ref('')
 const referenceError = ref('')
 const successMessage = ref('')
 const sheet = ref(null)
-const chooseButton = ref(null)
 const mode = ref('')
 const detail = ref(null)
 const loadingDetail = ref(false)
@@ -296,11 +312,50 @@ const canPick = computed(() => Boolean(form.storeId && form.sourceWarehouseId &&
 const enteredRows = computed(() => rows.value.filter(line => line.item))
 const itemCount = computed(() => editing.value ? enteredRows.value.length : detail.value?.items?.length || 0)
 const balanceById = computed(() => new Map(sourceBalances.value.map(item => [item.balanceId, item])))
+const balancesByLot = computed(() => {
+  const result = new Map()
+  for (const balance of sourceBalances.value) {
+    const key = lotKey(balance)
+    if (!result.has(key)) result.set(key, [])
+    result.get(key).push(balance)
+  }
+  return result
+})
+const attributeChoices = computed(() => {
+  const usedBalances = new Set(enteredRows.value.map(line => line.item.balanceId))
+  const choicesByLine = new Map()
+  for (const line of enteredRows.value) {
+    const balance = balanceById.value.get(line.item.balanceId)
+    if (!balance) continue
+    const catalogOptions = balance.attributeOptions || []
+    if (catalogOptions.length || line.selectedVariantId) {
+      const choices = [{ variantId: 0, name: '不指定属性' }, ...catalogOptions]
+      if (line.selectedVariantId && !choices.some(choice => choice.variantId === line.selectedVariantId)) {
+        choices.push({ variantId: line.selectedVariantId, name: '已选属性不可用', disabled: true })
+      }
+      choicesByLine.set(line.key, choices)
+      continue
+    }
+    if (balance.attributeStockMerged) continue
+    const balances = (balancesByLot.value.get(lotKey(balance)) || [])
+      .filter(item => item.balanceId === balance.balanceId || !usedBalances.has(item.balanceId))
+    if (!balances.some(item => item.variantId)) continue
+    choicesByLine.set(line.key, balances.map(item => ({
+      variantId: item.variantId,
+      name: item.variantId ? attributeLabel(item) : '无属性库存',
+      balanceId: item.balanceId
+    })))
+  }
+  return choicesByLine
+})
 const pickerTypeBalances = computed(() => sourceBalances.value.filter(item => pickerType.value === 'all' || item.productType === pickerType.value))
 const pickerBalances = computed(() => {
   const keyword = pickerQuery.value.toLocaleLowerCase()
   return pickerTypeBalances.value.filter(item => !keyword || [
-    item.productName, item.productCode, item.specification, item.variantName, item.batchNo, item.binCode
+    item.productName, item.productCode, item.modelCode, item.specification,
+    item.variantName, item.attributeSpecification,
+    ...(item.attributeOptions || []).map(option => option.name),
+    item.categoryName, item.batchNo, item.binCode
   ].some(value => String(value || '').toLocaleLowerCase().includes(keyword)))
 })
 const emptyPickerMessage = computed(() => {
@@ -332,8 +387,12 @@ function localDate() {
 function stockTypeLabel(type) {
   return type === 'raw-material' ? '原材料' : '成品'
 }
-function specificationLabel(item) {
-  return [...new Set([item.specification, item.variantName || (item.variantId ? '属性 #' + item.variantId : '')].filter(Boolean))].join(' / ') || '—'
+function attributeLabel(item) {
+  const variantId = item.selectedVariantId ?? item.variantId
+  return item.attributeSpecification || item.variantName || (variantId ? '属性 #' + variantId : '—')
+}
+function lotKey(item) {
+  return JSON.stringify([item.productType, item.productId, item.batchNo, item.binCode])
 }
 function statusLabel(status) {
   return status === 'posted' ? '已过账' : '已取消'
@@ -348,7 +407,7 @@ function getErrorMessage(error, fallback) {
   return error?.response?.data?.message || fallback
 }
 function newRow() {
-  return { key: ++nextRowKey, item: null, quantity: '' }
+  return { key: ++nextRowKey, item: null, selectedVariantId: 0, quantity: '' }
 }
 function resetRows() {
   rows.value = Array.from({ length: 6 }, newRow)
@@ -478,44 +537,45 @@ async function loadBalances() {
 }
 async function openPicker(line, trigger) {
   if (!canPick.value || saving.value) return
-  let target = line || rows.value.find(row => !row.item)
-  if (!target) {
-    if (rows.value.length >= MAX_LINES) return
-    addRow(rows.value.length - 1)
-    target = rows.value.at(-1)
-  }
   pickerOpener = trigger
-  pickerTarget.value = target.key
-  pickerType.value = target.item?.productType || pickerType.value
+  pickerTarget.value = line.key
+  pickerType.value = line.item?.productType || pickerType.value
   pickerQuery.value = ''
   if (!loadingBalances.value) void loadBalances()
   await nextTick()
-  if (pickerTarget.value !== target.key || pickerOpener !== trigger) return
-  const input = document.getElementById('transfer-product-' + target.key)
-  if (!line) input?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  anchorPicker(input || trigger)
+  if (pickerTarget.value !== line.key || pickerOpener !== trigger) return
+  anchorPicker(trigger)
   pickerSearch.value?.focus({ preventScroll: true })
 }
 function closePicker(restoreFocus = false) {
   pickerTarget.value = null
   detachPicker()
-  if (restoreFocus) {
-    if (pickerOpener?.isConnected) pickerOpener.focus({ preventScroll: true })
-    else chooseButton.value?.focus()
-  }
+  if (restoreFocus && pickerOpener?.isConnected) pickerOpener.focus({ preventScroll: true })
   pickerOpener = null
 }
 async function selectProduct(item) {
   const line = rows.value.find(row => row.key === pickerTarget.value)
   if (!line || isSelected(item) || saving.value) return
   if (line.item?.balanceId !== item.balanceId) {
-    line.item = item
+    line.selectedVariantId = 0
     line.quantity = ''
   }
+  line.item = item
   closePicker()
   dialogError.value = ''
   await nextTick()
   quantityRefs.get(line.key)?.focus()
+}
+function chooseAttribute(line, value) {
+  const choice = attributeChoices.value.get(line.key)?.find(item => item.variantId === Number(value))
+  if (!choice || choice.disabled) return
+  if (choice.balanceId == null) {
+    line.selectedVariantId = choice.variantId
+  } else if (choice.balanceId !== line.item.balanceId) {
+    line.item = balanceById.value.get(choice.balanceId)
+    line.quantity = ''
+  }
+  dialogError.value = ''
 }
 async function showSheet() {
   await nextTick()
@@ -581,7 +641,16 @@ async function submitTransfer() {
       quantityRefs.get(line.key)?.focus()
       return
     }
-    items.push({ balanceId: line.item.balanceId, quantity })
+    const item = { balanceId: line.item.balanceId, quantity }
+    if (line.selectedVariantId) {
+      const choice = attributeChoices.value.get(line.key)?.find(option => option.variantId === line.selectedVariantId)
+      if (!choice || choice.disabled) {
+        dialogError.value = '第 ' + (index + 1) + ' 行属性规格已不可用，请重新选择。'
+        return
+      }
+      item.selectedVariantId = line.selectedVariantId
+    }
+    items.push(item)
   }
   if (!window.confirm('确认将 ' + items.length + ' 项库存从「' + warehouseName(form.sourceWarehouseId) + '」调拨到「' + warehouseName(form.destinationWarehouseId) + '」并过账吗？')) return
   saving.value = true
@@ -690,7 +759,7 @@ watch(() => route.fullPath, async () => {
 .sheet-tip, .sheet-empty { margin: 0; padding: 0 14px 10px; font-size: 13px; color: var(--muted); }
 .sheet-empty { padding: 28px 14px; text-align: center; }
 .grid-wrap { margin: 0 14px; border: 1px solid var(--border); border-radius: 4px; max-height: min(52vh, 480px); }
-.products-table { min-width: 1030px; table-layout: fixed; }
+.products-table { min-width: 1160px; table-layout: fixed; }
 .products-table th, .products-table td { height: 40px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .products-table th { position: sticky; top: 0; z-index: 1; }
 .products-table th:last-child, .products-table td:last-child { border-right: 0; }
@@ -701,12 +770,13 @@ watch(() => route.fullPath, async () => {
 .products-table tbody tr:focus-within, .products-table .active-row { background: #f2faf7; }
 .sequence-column { width: 45px; }
 .actions-column { width: 72px; }
-.product-column { width: 24%; }
-.type-column { width: 95px; }
-.spec-column { width: 15%; }
-.unit-column { width: 60px; }
-.batch-column, .bin-column { width: 9%; }
-.number-column { width: 120px; }
+.product-column { width: 17%; }
+.model-column, .warehouse-column { width: 96px; }
+.spec-column { width: 14%; }
+.unit-column { width: 56px; }
+.type-column, .category-column { width: 80px; }
+.batch-column, .bin-column { width: 75px; }
+.number-column { width: 104px; }
 .products-table .center-cell { text-align: center; }
 .products-table .number-cell { text-align: right; font-variant-numeric: tabular-nums; }
 .sequence-cell { color: var(--muted); background: var(--soft); font-variant-numeric: tabular-nums; }
@@ -718,7 +788,8 @@ watch(() => route.fullPath, async () => {
 .product-entry { display: block; box-sizing: border-box; width: 100%; min-width: 0; height: 28px; padding: 0 7px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); color: var(--accent); font: inherit; font-weight: 650; text-overflow: ellipsis; cursor: pointer; }
 .product-entry:hover:not(:disabled) { border-color: #8cc5b5; }
 .product-entry:disabled { opacity: .55; cursor: not-allowed; }
-.product-code { margin-left: 6px; color: var(--muted); font-size: 11px; font-weight: 400; }
+.attribute-select { width: 100%; min-width: 0; height: 28px; padding: 0 4px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); color: var(--ink); font: inherit; text-overflow: ellipsis; }
+.attribute-select:not(:disabled) { cursor: pointer; }
 .products-table input[type="number"] { width: 100%; height: 30px; min-width: 0; appearance: textfield; padding: 0 6px; border: 1px solid #cfe6dc; border-radius: 3px; color: var(--ink); background: var(--surface); font: inherit; font-variant-numeric: tabular-nums; text-align: right; }
 .products-table input::-webkit-inner-spin-button, .products-table input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 .stale-stock { color: #a2313a; }

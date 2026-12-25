@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from routes.stock_inbounds import stock_inbounds_bp
 from utils import db
 from utils.base_schema import initialize_base_schema
 from utils.document_numbers import save_document_number_rules
+from utils.system_settings import ATTRIBUTE_STOCK_MERGED_KEY, set_setting
 
 
 class WarehouseTransferTests(unittest.TestCase):
@@ -24,7 +26,9 @@ class WarehouseTransferTests(unittest.TestCase):
             for key, value in vars(db).items()
             if key.endswith("_schema_ready") and isinstance(value, bool)
         }
-        self.enterContext(patch.multiple(db, DB_PATH=str(self.path), **schema_flags))
+        db_patch = patch.multiple(db, DB_PATH=str(self.path), **schema_flags)
+        db_patch.start()
+        self.addCleanup(db_patch.stop)
         initialize_base_schema(self.path)
         with db.get_db() as conn:
             conn.executemany(
@@ -223,6 +227,68 @@ class WarehouseTransferTests(unittest.TestCase):
                 ("finished-product", 1, 6), ("finished-product", 2, 6),
                 ("raw-material", 1, 5), ("raw-material", 2, 2),
             ])
+
+    def test_merged_stock_keeps_selected_attribute_on_document_and_moves_shared_inventory(self):
+        with db.get_db() as conn:
+            set_setting(ATTRIBUTE_STOCK_MERGED_KEY, "1", conn=conn)
+            conn.execute(
+                "UPDATE warehouses SET categories = ? WHERE id = 1",
+                (json.dumps([{"id": 17, "name": "调出分类"}]),),
+            )
+            conn.execute(
+                "UPDATE products SET enable_attributes = 1, attribute_combinations = ?, "
+                "warehouse_categories = ? WHERE id = 1",
+                (json.dumps([
+                    {"id": 9, "name": "属性甲", "enabled": True},
+                    {"id": 10, "name": "已停用属性", "enabled": False},
+                ]), json.dumps({"1": [17]})),
+            )
+
+        app = Flask(__name__)
+        app.testing = True
+
+        @app.before_request
+        def set_user():
+            g.current_user = {"id": 1, "isSuperAdmin": True, "canAccessAdmin": True}
+
+        app.register_blueprint(warehouse_transfers_bp)
+        client = app.test_client()
+        response = client.get("/api/warehouse-transfer-balances?storeId=1&warehouseId=1")
+        self.assertEqual(response.status_code, 200, response.get_json())
+        balance = response.get_json()["items"][0]
+        self.assertEqual(balance["variantId"], 0)
+        self.assertEqual(balance["attributeOptions"], [{"variantId": 9, "name": "属性甲"}])
+        self.assertEqual((balance["productCode"], balance["modelCode"]), ("P-1", "P-1"))
+        self.assertEqual(balance["categoryName"], "调出分类")
+
+        item = {"balanceId": balance["balanceId"], "quantity": 4}
+        rejected = client.post("/api/warehouse-transfers", json=self._payload(items=[
+            {**item, "selectedVariantId": 10},
+        ]))
+        self.assertEqual(rejected.status_code, 400, rejected.get_json())
+
+        response = client.post("/api/warehouse-transfers", json=self._payload(items=[
+            {**item, "selectedVariantId": 9},
+        ]))
+        self.assertEqual(response.status_code, 201, response.get_json())
+        transfer_id = response.get_json()["transfer"]["id"]
+        response = client.get(f"/api/warehouse-transfers/{transfer_id}")
+        self.assertEqual(response.status_code, 200, response.get_json())
+        line = response.get_json()["transfer"]["items"][0]
+        self.assertEqual((line["variantId"], line["selectedVariantId"]), (0, 9))
+        self.assertEqual((line["attributeSpecification"], line["variantName"]), ("属性甲", "属性甲"))
+        self.assertEqual(line["categoryName"], "调出分类")
+
+        with db.get_db() as conn:
+            balances = conn.execute(
+                "SELECT warehouse_id, variant_id, quantity FROM stock_balances ORDER BY warehouse_id"
+            ).fetchall()
+            self.assertEqual([tuple(row) for row in balances], [(1, 0, 6), (2, 0, 6)])
+            movements = conn.execute(
+                "SELECT movement_type, warehouse_id, variant_id, quantity FROM stock_movements "
+                "WHERE source_type = 'warehouse_transfer' ORDER BY warehouse_id"
+            ).fetchall()
+            self.assertEqual([tuple(row) for row in movements], [("out", 1, 0, 4), ("in", 2, 0, 4)])
 
     def test_transfer_document_date_is_used_in_stock_movement_history(self):
         with db.get_db() as conn:
