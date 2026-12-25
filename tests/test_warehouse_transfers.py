@@ -206,15 +206,23 @@ class WarehouseTransferTests(unittest.TestCase):
         self.assertEqual(finished["unit"], "公斤")
         self.assertEqual(raw["productCode"], "RM-1")
 
-        response = client.post("/api/warehouse-transfers", json=self._payload(items=[
-            {"balanceId": finished["balanceId"], "quantity": 4},
-            {"balanceId": raw["balanceId"], "quantity": 2},
-        ]))
+        response = client.post("/api/warehouse-transfers", json=self._payload(
+            remark="整单调拨说明",
+            items=[
+                {"balanceId": finished["balanceId"], "quantity": 4, "remark": "首行搬运说明"},
+                {"balanceId": raw["balanceId"], "quantity": 2},
+            ],
+        ))
         self.assertEqual(response.status_code, 201, response.get_json())
         document = response.get_json()["transfer"]
+        self.assertEqual(document["remark"], "整单调拨说明")
+        self.assertEqual([line["remark"] for line in document["items"]], ["首行搬运说明", ""])
         result = client.get(f"/api/warehouse-transfers/{document['id']}")
         self.assertEqual(result.status_code, 200, result.get_json())
-        lines = result.get_json()["transfer"]["items"]
+        persisted_document = result.get_json()["transfer"]
+        self.assertEqual(persisted_document["remark"], "整单调拨说明")
+        lines = persisted_document["items"]
+        self.assertEqual([line["remark"] for line in lines], ["首行搬运说明", ""])
         self.assertEqual(
             [(line["productType"], line["specification"], line["variantName"], line["unit"], line["quantity"]) for line in lines],
             [("finished-product", "型号甲", "属性甲", "公斤", 4), ("raw-material", "型号乙", "", "公斤", 2)],
@@ -227,6 +235,21 @@ class WarehouseTransferTests(unittest.TestCase):
                 ("finished-product", 1, 6), ("finished-product", 2, 6),
                 ("raw-material", 1, 5), ("raw-material", 2, 2),
             ])
+
+    def test_legacy_transfer_lines_get_an_empty_remark_after_schema_upgrade(self):
+        payload = self._payload(remark="历史单据备注")
+        with db.get_db() as conn:
+            original, _ = _create_transfer(conn, self.user, payload)
+            conn.execute("ALTER TABLE warehouse_transfer_items DROP COLUMN remark")
+
+        with db.get_db() as conn:
+            existing, created = _create_transfer(conn, self.user, payload)
+
+        self.assertFalse(created)
+        self.assertEqual(existing["id"], original["id"])
+        self.assertEqual(existing["remark"], "历史单据备注")
+        self.assertEqual(existing["items"][0]["quantity"], 4)
+        self.assertEqual(existing["items"][0]["remark"], "")
 
     def test_merged_stock_keeps_selected_attribute_on_document_and_moves_shared_inventory(self):
         with db.get_db() as conn:

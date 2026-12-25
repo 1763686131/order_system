@@ -57,12 +57,17 @@ def _ensure_schema(conn):
             batch_no TEXT NOT NULL DEFAULT '',
             quantity REAL NOT NULL CHECK (quantity > 0),
             unit_price REAL NOT NULL DEFAULT 0,
+            remark TEXT NOT NULL DEFAULT '',
             UNIQUE (transfer_id, line_no)
         )
         """
     )
     columns = {column["name"] for column in conn.execute("PRAGMA table_info(warehouse_transfer_items)")}
-    for name, definition in (("selected_variant_id", "INTEGER"), ("selected_variant_name", "TEXT")):
+    for name, definition in (
+        ("selected_variant_id", "INTEGER"),
+        ("selected_variant_name", "TEXT"),
+        ("remark", "TEXT NOT NULL DEFAULT ''"),
+    ):
         if name in columns:
             continue
         try:
@@ -237,6 +242,7 @@ def _serialize_transfer_line(line, category_names, warehouse_id):
         **_product_fields(line, warehouse_id, category_names, variant_name or ""),
         "selectedVariantId": variant_id,
         "unitPrice": round(float(line["unit_price"] or 0), 6),
+        "remark": line["remark"] or "",
     }
 
 
@@ -362,8 +368,9 @@ def _create_transfer(conn, user, data):
             raise ValueError(f"第 {index} 行调拨明细无效")
         balance_id = _positive_id(raw.get("balanceId"), f"第 {index} 行库存")
         quantity = _positive_quantity(raw.get("quantity"))
+        remark = _clean_text(raw.get("remark"), 500)
         requested_by_balance[balance_id] = requested_by_balance.get(balance_id, Decimal("0")) + quantity
-        normalized.append((balance_id, quantity, raw.get("selectedVariantId")))
+        normalized.append((balance_id, quantity, raw.get("selectedVariantId"), remark))
 
     balances = {}
     requested_by_location = {}
@@ -389,8 +396,12 @@ def _create_transfer(conn, user, data):
 
     merged = attribute_stock_merged(conn)
     lines = [
-        (balance_id, quantity, *_selected_attribute(conn, balances[balance_id], selected_id, merged, line_no))
-        for line_no, (balance_id, quantity, selected_id) in enumerate(normalized, 1)
+        (
+            balance_id, quantity,
+            *_selected_attribute(conn, balances[balance_id], selected_id, merged, line_no),
+            remark,
+        )
+        for line_no, (balance_id, quantity, selected_id, remark) in enumerate(normalized, 1)
     ]
 
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -414,7 +425,7 @@ def _create_transfer(conn, user, data):
     )
     conn.execute("UPDATE warehouse_transfers SET document_no = ? WHERE id = ?", (document_no, transfer_id))
 
-    for line_no, (balance_id, quantity, selected_id, selected_name) in enumerate(lines, 1):
+    for line_no, (balance_id, quantity, selected_id, selected_name, remark) in enumerate(lines, 1):
         balance_row = balances[balance_id]
         product_type = balance_row["product_type"]
         product_id = int(balance_row["product_id"])
@@ -426,11 +437,11 @@ def _create_transfer(conn, user, data):
             """
             INSERT INTO warehouse_transfer_items (
                 transfer_id, line_no, product_type, product_id, variant_id,
-                selected_variant_id, selected_variant_name, bin_code, batch_no, quantity, unit_price
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                selected_variant_id, selected_variant_name, bin_code, batch_no, quantity, unit_price, remark
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (transfer_id, line_no, product_type, product_id, variant_id,
-             selected_id, selected_name, bin_code, batch_no, float(quantity), unit_price),
+             selected_id, selected_name, bin_code, batch_no, float(quantity), unit_price, remark),
         )
         item_id = item_cursor.lastrowid
         conn.execute(

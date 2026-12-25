@@ -141,6 +141,7 @@
                   <col data-column-key="warehouse" class="warehouse-column" /><col data-column-key="category" class="category-column" /><col data-column-key="type" class="type-column" />
                   <col data-column-key="batch" class="batch-column" /><col data-column-key="bin" class="bin-column" />
                   <col v-if="editing" data-column-key="available" class="number-column" /><col data-column-key="quantity" class="number-column" />
+                  <col data-column-key="line-remark" data-min-width="84" class="line-remark-column" />
                 </colgroup>
                 <thead>
                   <tr>
@@ -149,6 +150,7 @@
                     <th data-column-key="warehouse" scope="col">调出仓库</th><th data-column-key="category" scope="col">分类</th><th data-column-key="type" scope="col">库存类型</th>
                     <th data-column-key="batch" scope="col">批次号</th><th data-column-key="bin" scope="col">库位</th>
                     <th v-if="editing" data-column-key="available" scope="col" class="number-cell">在库数量</th><th data-column-key="quantity" scope="col" data-min-width="76" :data-column-hideable="editing ? 'false' : undefined" class="number-cell">调拨数量 <b v-if="editing">*</b></th>
+                    <th data-column-key="line-remark" scope="col">行内备注</th>
                   </tr>
                 </thead>
                 <tbody v-if="editing">
@@ -190,6 +192,10 @@
                     <td>
                       <input v-if="line.item" :ref="element => setQuantityRef(line.key, element)" v-model="line.quantity" type="number" min="0.0000001" step="0.0000001" :max="currentQuantity(line)" :disabled="saving" :aria-label="'第 ' + (index + 1) + ' 行调拨数量'" placeholder="填写数量" @wheel="blurOnWheel" />
                     </td>
+                    <td>
+                      <input v-if="line.item" v-model.trim="line.remark" class="line-remark-input" type="text"
+                        maxlength="200" :disabled="saving" :aria-label="'第 ' + (index + 1) + ' 行内备注'" :title="line.remark" />
+                    </td>
                   </tr>
                 </tbody>
                 <tbody v-else>
@@ -205,10 +211,15 @@
                     <td>{{ line.batchNo || '—' }}</td>
                     <td>{{ line.binCode || '—' }}</td>
                     <td class="number-cell">{{ formatQuantity(line.quantity) }}</td>
+                    <td :title="line.remark">{{ line.remark }}</td>
                   </tr>
                 </tbody>
                 <tfoot>
-                  <tr><td :colspan="editing ? 12 : 10"><strong>合计</strong><span>已{{ editing ? '选' : '录入' }} {{ itemCount }} 项</span></td><td class="number-cell" :title="quantitySummary">{{ quantitySummary }}</td></tr>
+                  <tr>
+                    <td :colspan="editing ? 12 : 10"><strong>合计</strong><span>已{{ editing ? '选' : '录入' }} {{ itemCount }} 项</span></td>
+                    <td class="number-cell" :title="quantitySummary">{{ quantitySummary }}</td>
+                    <td></td>
+                  </tr>
                 </tfoot>
               </table>
             </div>
@@ -407,7 +418,7 @@ function getErrorMessage(error, fallback) {
   return error?.response?.data?.message || fallback
 }
 function newRow() {
-  return { key: ++nextRowKey, item: null, selectedVariantId: 0, quantity: '' }
+  return { key: ++nextRowKey, item: null, selectedVariantId: 0, quantity: '', remark: '' }
 }
 function resetRows() {
   rows.value = Array.from({ length: 6 }, newRow)
@@ -559,6 +570,7 @@ async function selectProduct(item) {
   if (line.item?.balanceId !== item.balanceId) {
     line.selectedVariantId = 0
     line.quantity = ''
+    line.remark = ''
   }
   line.item = item
   closePicker()
@@ -641,7 +653,7 @@ async function submitTransfer() {
       quantityRefs.get(line.key)?.focus()
       return
     }
-    const item = { balanceId: line.item.balanceId, quantity }
+    const item = { balanceId: line.item.balanceId, quantity, remark: line.remark }
     if (line.selectedVariantId) {
       const choice = attributeChoices.value.get(line.key)?.find(option => option.variantId === line.selectedVariantId)
       if (!choice || choice.disabled) {
@@ -759,12 +771,12 @@ watch(() => route.fullPath, async () => {
 .sheet-tip, .sheet-empty { margin: 0; padding: 0 14px 10px; font-size: 13px; color: var(--muted); }
 .sheet-empty { padding: 28px 14px; text-align: center; }
 .grid-wrap { margin: 0 14px; border: 1px solid var(--border); border-radius: 4px; max-height: min(52vh, 480px); }
-.products-table { min-width: 1160px; table-layout: fixed; }
+.products-table { min-width: 1300px; table-layout: fixed; }
 .products-table th, .products-table td { height: 40px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .products-table th { position: sticky; top: 0; z-index: 1; }
 .products-table th:last-child, .products-table td:last-child { border-right: 0; }
 .products-table tfoot td { height: 38px; border-bottom: 0; background: var(--soft); color: var(--accent); font-weight: 700; }
-.products-table tfoot td:last-child { white-space: normal; overflow-wrap: anywhere; }
+.products-table tfoot .number-cell { white-space: normal; overflow-wrap: anywhere; }
 .products-table tfoot span { margin-left: 10px; color: var(--muted); font-weight: 400; }
 .products-table b { color: #ba343e; }
 .products-table tbody tr:focus-within, .products-table .active-row { background: #f2faf7; }
@@ -777,6 +789,7 @@ watch(() => route.fullPath, async () => {
 .type-column, .category-column { width: 80px; }
 .batch-column, .bin-column { width: 75px; }
 .number-column { width: 104px; }
+.line-remark-column { width: 160px; }
 .products-table .center-cell { text-align: center; }
 .products-table .number-cell { text-align: right; font-variant-numeric: tabular-nums; }
 .sequence-cell { color: var(--muted); background: var(--soft); font-variant-numeric: tabular-nums; }
@@ -790,7 +803,9 @@ watch(() => route.fullPath, async () => {
 .product-entry:disabled { opacity: .55; cursor: not-allowed; }
 .attribute-select { width: 100%; min-width: 0; height: 28px; padding: 0 4px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); color: var(--ink); font: inherit; text-overflow: ellipsis; }
 .attribute-select:not(:disabled) { cursor: pointer; }
-.products-table input[type="number"] { width: 100%; height: 30px; min-width: 0; appearance: textfield; padding: 0 6px; border: 1px solid #cfe6dc; border-radius: 3px; color: var(--ink); background: var(--surface); font: inherit; font-variant-numeric: tabular-nums; text-align: right; }
+.products-table input[type="number"], .line-remark-input { width: 100%; height: 30px; min-width: 0; padding: 0 6px; border: 1px solid #cfe6dc; border-radius: 3px; color: var(--ink); background: var(--surface); font: inherit; }
+.products-table input[type="number"] { appearance: textfield; font-variant-numeric: tabular-nums; text-align: right; }
+.line-remark-input { box-sizing: border-box; text-overflow: ellipsis; }
 .products-table input::-webkit-inner-spin-button, .products-table input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 .stale-stock { color: #a2313a; }
 .sheet-footer { flex-wrap: wrap; padding: 12px 14px; }
