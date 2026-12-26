@@ -738,6 +738,18 @@ _ROUTE_PERMISSION_MODULES = [
         [ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["warehouse"]],
     ),
     (
+        "admin_stocktakes",
+        "库存盘点",
+        "控制库存盘点单列表、新建和详情页面访问",
+        [ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stocktakes"]],
+    ),
+    (
+        "admin_warehouse_transfers",
+        "仓库调拨",
+        "控制仓库调拨单列表、新建和详情页面访问",
+        [ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["transfers"]],
+    ),
+    (
         "admin_receivables",
         "应收管理",
         "控制应收欠款和债务详情页面访问",

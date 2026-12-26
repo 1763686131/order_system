@@ -61,8 +61,11 @@
             <col data-column-key="date" style="width: 118px" />
             <col data-column-key="store" style="width: 110px" />
             <col data-column-key="warehouse" style="width: 130px" />
-            <col data-column-key="status" style="width: 94px" />
             <col data-column-key="creator" style="width: 105px" />
+            <col data-column-key="reviewer" style="width: 105px" />
+            <col data-column-key="count-overview" style="width: 122px" />
+            <col data-column-key="variance-overview" style="width: 160px" />
+            <col data-column-key="status" style="width: 94px" />
             <col data-column-key="remark" style="width: 150px" />
             <col data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" style="width: 166px" />
           </colgroup>
@@ -84,16 +87,19 @@
               </th>
               <th data-column-key="store" scope="col">门店</th>
               <th data-column-key="warehouse" scope="col">仓库</th>
-              <th data-column-key="status" scope="col">状态</th>
               <th data-column-key="creator" scope="col">制单人</th>
+              <th data-column-key="reviewer" scope="col">审核人</th>
+              <th data-column-key="count-overview" scope="col">盘点项数</th>
+              <th data-column-key="variance-overview" scope="col">盈亏概览</th>
+              <th data-column-key="status" scope="col">状态</th>
               <th data-column-key="remark" scope="col">备注</th>
               <th data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-if="loading && !records.length"><td class="list-empty" colspan="9">正在加载盘点单据…</td></tr>
+            <tr v-if="loading && !records.length"><td class="list-empty" colspan="12">正在加载盘点单据…</td></tr>
             <tr v-else-if="!filteredRecords.length">
-              <td class="list-empty" colspan="9">{{ listError ? '盘点单据暂不可用' : records.length ? '没有符合筛选条件的盘点单据' : '暂无盘点单据，点击「新建盘点单」开始录入。' }}</td>
+              <td class="list-empty" colspan="12">{{ listError ? '盘点单据暂不可用' : records.length ? '没有符合筛选条件的盘点单' : '暂无盘点单据，点击「新建盘点单」开始录入。' }}</td>
             </tr>
             <tr v-for="record in filteredRecords" :key="record.id">
               <td data-column-key="selection" class="selection-cell" @click.stop>
@@ -106,8 +112,18 @@
               <td data-column-key="date">{{ record.documentDate }}</td>
               <td data-column-key="store">{{ storeName(record.storeId) }}</td>
               <td data-column-key="warehouse">{{ warehouseName(record.warehouseId) }}</td>
-              <td data-column-key="status"><span class="record-status" :class="{ posted: record.status === 'audited' }">{{ statusLabel(record) }}</span></td>
               <td data-column-key="creator">{{ record.createdBy || '—' }}</td>
+              <td data-column-key="reviewer">{{ record.status === 'audited' ? (record.auditedBy || '—') : '—' }}</td>
+              <td data-column-key="count-overview" class="count-overview">
+                {{ record.itemCount || 0 }} 项<span v-if="record.countedItemCount < record.itemCount">（已录 {{ record.countedItemCount || 0 }}）</span>
+              </td>
+              <td data-column-key="variance-overview" :title="varianceOverview(record)">
+                <div class="variance-overview">
+                  <span v-for="part in varianceParts(record)" :key="part.key" class="variance-chip" :class="part.kind">{{ part.label }}</span>
+                  <span v-if="!varianceParts(record).length">—</span>
+                </div>
+              </td>
+              <td data-column-key="status"><span class="record-status" :class="{ posted: record.status === 'audited' }">{{ statusLabel(record) }}</span></td>
               <td data-column-key="remark"><span class="remark-preview" :title="record.remark">{{ record.remark || '—' }}</span></td>
               <td data-column-key="actions">
                 <div class="action-buttons">
@@ -193,6 +209,28 @@ function warehouseName(id) {
 function statusLabel(record) {
   if (record.status === 'audited') return '已审核'
   return record.itemCount > 0 && record.countedItemCount === record.itemCount ? '待审核' : '未录完'
+}
+function varianceOverview(record) {
+  return varianceParts(record).map(part => part.label).join(' / ') || '—'
+}
+function varianceParts(record) {
+  const parts = []
+  for (const summary of record.varianceByUnit || []) {
+    const unit = summary.unit || ''
+    if (Number(summary.gain) > 0.0000001) {
+      parts.push({ key: `gain-${unit}`, kind: 'gain', label: `盈 +${formatQuantity(summary.gain)}${unit}` })
+    }
+    if (Number(summary.loss) > 0.0000001) {
+      parts.push({ key: `loss-${unit}`, kind: 'loss', label: `亏 -${formatQuantity(summary.loss)}${unit}` })
+    }
+  }
+  if (!parts.length && record.countedItemCount) {
+    parts.push({ key: 'neutral', kind: 'neutral', label: '账实相符' })
+  }
+  return parts
+}
+function formatQuantity(value) {
+  return Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 7 })
 }
 function canAudit(record) {
   return canReview.value && record.status === 'draft' &&
@@ -374,6 +412,13 @@ onMounted(async () => {
 .record-link:hover { text-decoration: underline; }
 .record-link:disabled { opacity: .55; cursor: default; text-decoration: none; }
 .document-no { font-variant-numeric: tabular-nums; }
+.count-overview { color: #344654; font-variant-numeric: tabular-nums; }
+.count-overview span { color: #82909a; font-size: 11px; }
+.variance-overview { display: flex; align-items: center; gap: 5px; overflow: hidden; }
+.variance-chip { display: inline-block; flex: 0 0 auto; padding: 3px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+.variance-chip.gain { color: #08765a; background: #e8f7f0; }
+.variance-chip.loss { color: #b3312a; background: #fff0ef; }
+.variance-chip.neutral { color: #536779; background: #f0f4f7; }
 .record-status { display: inline-block; padding: 3px 8px; border-radius: 999px; color: #855407; background: #fff4df; font-size: 11px; font-weight: 600; }
 .record-status.posted { color: #16694d; background: #e7f6ee; }
 .remark-preview { display: block; max-width: 155px; overflow: hidden; text-overflow: ellipsis; }

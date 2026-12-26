@@ -47,6 +47,8 @@
             <col data-column-key="source-warehouse" style="width: 130px" />
             <col data-column-key="destination-warehouse" style="width: 130px" />
             <col data-column-key="creator" style="width: 105px" />
+            <col data-column-key="reviewer" style="width: 105px" />
+            <col data-column-key="item-count" style="width: 100px" />
             <col data-column-key="status" style="width: 94px" />
             <col data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" style="width: 166px" />
           </colgroup>
@@ -56,12 +58,12 @@
                 <input type="checkbox" aria-label="选择全部可删除调拨单" :checked="allTransfersSelected"
                   :indeterminate="someTransfersSelected" :disabled="changingRecords || !selectableTransfers.length" @change="toggleSelectAll" />
               </th>
-              <th data-column-key="document-no" scope="col">单据编号</th><th data-column-key="date" scope="col">单据日期</th><th data-column-key="store" scope="col">门店</th><th data-column-key="source-warehouse" scope="col">调出仓库</th><th data-column-key="destination-warehouse" scope="col">调入仓库</th><th data-column-key="creator" scope="col">制单人</th><th data-column-key="status" scope="col">状态</th><th data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" scope="col">操作</th>
+              <th data-column-key="document-no" scope="col">单据编号</th><th data-column-key="date" scope="col">单据日期</th><th data-column-key="store" scope="col">门店</th><th data-column-key="source-warehouse" scope="col">调出仓库</th><th data-column-key="destination-warehouse" scope="col">调入仓库</th><th data-column-key="creator" scope="col">制单人</th><th data-column-key="reviewer" scope="col">审核人</th><th data-column-key="item-count" scope="col">调拨项数</th><th data-column-key="status" scope="col">状态</th><th data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-if="loadingHistory && !transfers.length"><td colspan="9" class="empty-cell">正在读取调拨单据…</td></tr>
-            <tr v-else-if="!visibleTransfers.length"><td colspan="9" class="empty-cell">{{ historyError ? '调拨单据暂不可用' : transfers.length ? '没有符合筛选条件的调拨单' : '暂无调拨单，点击「新建调拨」录入。' }}</td></tr>
+            <tr v-if="loadingHistory && !transfers.length"><td colspan="11" class="empty-cell">正在读取调拨单据…</td></tr>
+            <tr v-else-if="!visibleTransfers.length"><td colspan="11" class="empty-cell">{{ historyError ? '调拨单据暂不可用' : transfers.length ? '没有符合筛选条件的调拨单' : '暂无调拨单，点击「新建调拨」录入。' }}</td></tr>
             <tr v-for="transfer in visibleTransfers" :key="transfer.id">
               <td data-column-key="selection" class="selection-cell">
                 <input type="checkbox" :aria-label="'选择调拨单 ' + transfer.documentNo" :checked="selectedIds.includes(transfer.id)"
@@ -75,6 +77,8 @@
               <td data-column-key="source-warehouse">{{ warehouseName(transfer.sourceWarehouseId) }}</td>
               <td data-column-key="destination-warehouse">{{ warehouseName(transfer.destinationWarehouseId) }}</td>
               <td data-column-key="creator">{{ transfer.createdBy || '—' }}</td>
+              <td data-column-key="reviewer">{{ transfer.status === 'posted' ? (transfer.auditedBy || '—') : '—' }}</td>
+              <td data-column-key="item-count" class="transfer-item-count">{{ transfer.itemCount || 0 }} 项</td>
               <td data-column-key="status"><span class="status-label" :class="{ posted: transfer.status === 'posted' }">{{ statusLabel(transfer.status) }}</span></td>
               <td data-column-key="actions">
                 <div class="record-actions">
@@ -876,6 +880,7 @@ watch(() => route.fullPath, async () => {
 .list-table th, .products-table th { background: var(--soft); color: var(--muted); font-size: 12px; font-weight: 650; white-space: nowrap; }
 .list-table tbody tr:last-child td { border-bottom: 0; }
 .list-table tbody tr:hover { background: #f5faf8; }
+.transfer-item-count { color: #344654; font-variant-numeric: tabular-nums; }
 .status-label { display: inline-block; padding: 3px 8px; border-radius: 4px; background: #eff2f5; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .status-label.posted { background: #e6f6ef; color: var(--accent); }
 .link-button { border: 0; padding: 3px 0; background: none; color: var(--accent); font: inherit; cursor: pointer; white-space: nowrap; }

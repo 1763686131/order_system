@@ -325,6 +325,15 @@ def _serialize(conn, row, include_items=True):
             _serialize_transfer_line(line, category_names, item["source_warehouse_id"])
             for line in rows
         ]
+        result["itemCount"] = len(rows)
+    else:
+        item_count = item.get("item_count")
+        if item_count is None:
+            item_count = conn.execute(
+                "SELECT COUNT(*) FROM warehouse_transfer_items WHERE transfer_id = ?",
+                (item["id"],),
+            ).fetchone()[0]
+        result["itemCount"] = item_count
     return result
 
 
@@ -1024,7 +1033,10 @@ def list_transfers():
     store_id = request.args.get("storeId", type=int)
     with get_db() as conn:
         _ensure_schema(conn)
-        sql = "SELECT transfer.* FROM warehouse_transfers AS transfer WHERE transfer.deleted_at IS NULL"
+        sql = """SELECT transfer.*,
+                         (SELECT COUNT(*) FROM warehouse_transfer_items AS line
+                          WHERE line.transfer_id = transfer.id) AS item_count
+                  FROM warehouse_transfers AS transfer WHERE transfer.deleted_at IS NULL"""
         params = []
         if store_id is not None:
             if not can_access_scope(user, "store", store_id):

@@ -695,9 +695,58 @@ def list_stocktakes():
             parameters,
         ).fetchall()
         merged = attribute_stock_merged(conn)
+        variance_by_stocktake = defaultdict(dict)
+        stocktake_by_id = {row["id"]: row for row in rows}
+        if stocktake_by_id:
+            stocktake_ids = list(stocktake_by_id)
+            placeholders = ",".join("?" for _ in stocktake_ids)
+            counted_rows = conn.execute(
+                f"""
+                SELECT item.*, COALESCE(product_unit.name, material_unit.name, '') AS unit_name
+                FROM inventory_stocktake_items AS item
+                LEFT JOIN products AS product
+                  ON item.product_type = 'finished-product' AND product.id = item.product_id
+                LEFT JOIN units AS product_unit ON product_unit.id = product.unit_id
+                LEFT JOIN raw_material_products AS material
+                  ON item.product_type = 'raw-material' AND material.id = item.product_id
+                LEFT JOIN units AS material_unit ON material_unit.id = material.unit_id
+                WHERE item.stocktake_id IN ({placeholders}) AND item.counted_quantity IS NOT NULL
+                """,
+                stocktake_ids,
+            ).fetchall()
+            for item in counted_rows:
+                document = stocktake_by_id[item["stocktake_id"]]
+                expected = (
+                    Decimal(str(item["expected_at_count"]))
+                    if item["expected_at_count"] is not None
+                    else Decimal(str(item["snapshot_quantity"]))
+                    + _movement_delta(conn, item, item["counted_movement_id"], document)
+                )
+                difference = Decimal(str(item["counted_quantity"])) - expected
+                if difference > _EPSILON:
+                    key = item["unit_name"] or ""
+                    totals = variance_by_stocktake[item["stocktake_id"]].setdefault(
+                        key, {"gain": Decimal(0), "loss": Decimal(0)}
+                    )
+                    totals["gain"] += difference
+                elif difference < -_EPSILON:
+                    key = item["unit_name"] or ""
+                    totals = variance_by_stocktake[item["stocktake_id"]].setdefault(
+                        key, {"gain": Decimal(0), "loss": Decimal(0)}
+                    )
+                    totals["loss"] -= difference
+        summaries = []
+        for row in rows:
+            summary = _serialize(conn, row, include_items=False, merged=merged)
+            summary["varianceByUnit"] = [
+                {"unit": unit, "gain": round(float(totals["gain"]), 7), "loss": round(float(totals["loss"]), 7)}
+                for unit, totals in sorted(variance_by_stocktake[row["id"]].items())
+                if totals["gain"] > _EPSILON or totals["loss"] > _EPSILON
+            ]
+            summaries.append(summary)
         return jsonify({
             "success": True,
-            "items": [_serialize(conn, row, include_items=False, merged=merged) for row in rows],
+            "items": summaries,
         })
 
 

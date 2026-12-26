@@ -319,6 +319,7 @@ class InventoryStocktakeTests(unittest.TestCase):
         self.assertEqual(self._balance(), 10)
         summary = self.client.get("/api/inventory-stocktakes", headers=headers).get_json()["items"][0]
         self.assertEqual((summary["itemCount"], summary["countedItemCount"]), (1, 1))
+        self.assertEqual(summary["varianceByUnit"], [{"unit": "", "gain": 0, "loss": 2.0}])
 
         self._movement("in", 3)
         post_data = {

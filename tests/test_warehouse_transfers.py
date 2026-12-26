@@ -125,6 +125,14 @@ class WarehouseTransferTests(unittest.TestCase):
             ).fetchall()
         return [tuple(row) for row in balances], [tuple(row) for row in movements]
 
+    def test_transfer_list_includes_item_count(self):
+        client = self._client()
+        created = client.post("/api/warehouse-transfers", json=self._payload())
+        self.assertEqual(created.status_code, 201, created.get_json())
+
+        summary = client.get("/api/warehouse-transfers").get_json()["items"][0]
+        self.assertEqual(summary["itemCount"], 1)
+
     def test_draft_audit_reverse_reaudit_and_delete_leave_a_complete_history(self):
         client = self._client()
         response = client.post("/api/warehouse-transfers", json=self._payload(postStock=True))
