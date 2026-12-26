@@ -1609,13 +1609,12 @@ def read_stock_balances(receipt_type=None, *, active_only=False, user=None, stor
                 SELECT product_type, product_id, COALESCE(variant_id, 0) AS variant_id,
                        warehouse_id, store_id, bin_code, batch_no,
                        SUM(
-                           CASE WHEN unit_price IS NOT NULL
-                                THEN quantity * unit_price
-                                ELSE 0 END
+                           COALESCE(unit_price, 0) * CASE movement_type WHEN 'in' THEN quantity ELSE -quantity END
                        ) AS priced_amount,
-                       SUM(quantity) AS inbound_quantity
+                       SUM(CASE movement_type WHEN 'in' THEN quantity ELSE -quantity END) AS inbound_quantity
                 FROM stock_movements
-                WHERE movement_type = 'in' AND source_type <> ?
+                WHERE (movement_type = 'in' AND source_type NOT IN (?, 'warehouse_transfer_reversal', 'stocktake_reversal'))
+                   OR (movement_type = 'out' AND source_type IN ('warehouse_transfer_reversal', 'stocktake_reversal'))
                 GROUP BY product_type, product_id, COALESCE(variant_id, 0),
                          warehouse_id, store_id, bin_code, batch_no
             ),
@@ -1848,35 +1847,64 @@ def list_stock_movements():
         # Orders default to UTC CURRENT_TIMESTAMP; other documents store local
         # creation times, so normalize orders before comparing same-day sources.
         merged = attribute_stock_merged(conn)
-        transfer_table_exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'warehouse_transfers'"
-        ).fetchone() is not None
-        transfer_document_date = "NULLIF(warehouse_transfer.document_date, '')" if transfer_table_exists else "NULL"
-        transfer_created_at = "NULLIF(warehouse_transfer.created_at, '')" if transfer_table_exists else "NULL"
-        transfer_remark = "warehouse_transfer.remark" if transfer_table_exists else "NULL"
+        transfer_columns = {column['name'] for column in conn.execute('PRAGMA table_info(warehouse_transfers)')}
+        stocktake_columns = {column['name'] for column in conn.execute('PRAGMA table_info(inventory_stocktakes)')}
+        transfer_document_date = (
+            "CASE WHEN movement.source_type = 'warehouse_transfer' THEN NULLIF(warehouse_transfer.document_date, '') END"
+            if transfer_columns else "NULL"
+        )
+        transfer_created_at = (
+            "CASE WHEN movement.source_type = 'warehouse_transfer' THEN NULLIF(warehouse_transfer.created_at, '') END"
+            if transfer_columns else "NULL"
+        )
+        transfer_remark = "warehouse_transfer.remark" if transfer_columns else "NULL"
+        transfer_deleted = (
+            "CASE WHEN warehouse_transfer.deleted_at IS NOT NULL THEN 1 ELSE 0 END"
+            if 'deleted_at' in transfer_columns else "0"
+        )
         transfer_join = """LEFT JOIN warehouse_transfers AS warehouse_transfer
-                  ON movement.source_type = 'warehouse_transfer'
+                  ON movement.source_type IN ('warehouse_transfer', 'warehouse_transfer_reversal')
                  AND warehouse_transfer.id = movement.source_document_id
-                 AND warehouse_transfer.document_no = movement.source_document_no""" if transfer_table_exists else ""
+                 AND warehouse_transfer.document_no = movement.source_document_no""" if transfer_columns else ""
+        stocktake_document_date = (
+            "CASE WHEN movement.source_type = 'stocktake' THEN NULLIF(inventory_stocktake.document_date, '') END"
+            if stocktake_columns else "NULL"
+        )
+        stocktake_created_at = (
+            "CASE WHEN movement.source_type = 'stocktake' THEN NULLIF(inventory_stocktake.created_at, '') END"
+            if stocktake_columns else "NULL"
+        )
+        stocktake_remark = "inventory_stocktake.remark" if stocktake_columns else "NULL"
+        stocktake_deleted = (
+            "CASE WHEN inventory_stocktake.deleted_at IS NOT NULL THEN 1 ELSE 0 END"
+            if 'deleted_at' in stocktake_columns else "0"
+        )
+        stocktake_join = """LEFT JOIN inventory_stocktakes AS inventory_stocktake
+                  ON movement.source_type IN ('stocktake', 'stocktake_reversal')
+                 AND inventory_stocktake.id = movement.source_document_id
+                 AND inventory_stocktake.document_no = movement.source_document_no""" if stocktake_columns else ""
         sql = f'''
             WITH movement_history AS (
                 SELECT movement.*,
-                       COALESCE({transfer_document_date}, NULLIF(inbound.document_date, ''), NULLIF(outbound.document_date, ''),
+                       COALESCE({transfer_document_date}, {stocktake_document_date},
+                                NULLIF(inbound.document_date, ''), NULLIF(outbound.document_date, ''),
                                 NULLIF(sales_order.date, ''), NULLIF(sales_return.return_date, ''),
                                 NULLIF(purchase_return.business_date, ''),
-                                {transfer_created_at},
+                                {transfer_created_at}, {stocktake_created_at},
                                 NULLIF(inbound.created_at, ''), NULLIF(outbound.created_at, ''),
                                 datetime(NULLIF(sales_order.created_at, ''), 'localtime'),
                                 NULLIF(sales_return.created_at, ''),
                                 NULLIF(purchase_return.created_at, ''), movement.created_at) AS document_date,
-                       COALESCE({transfer_created_at}, NULLIF(inbound.created_at, ''), NULLIF(outbound.created_at, ''),
+                       COALESCE({transfer_created_at}, {stocktake_created_at},
+                                NULLIF(inbound.created_at, ''), NULLIF(outbound.created_at, ''),
                                 datetime(NULLIF(sales_order.created_at, ''), 'localtime'),
                                 NULLIF(sales_return.created_at, ''),
                                 NULLIF(purchase_return.created_at, ''), movement.created_at) AS document_created_at,
                        store.name AS store_name,
                        warehouse.name AS warehouse_name,
-                       COALESCE({transfer_remark}, outbound.remark, inbound.remark, sales_order.remark,
+                       COALESCE({transfer_remark}, {stocktake_remark}, outbound.remark, inbound.remark, sales_order.remark,
                                 sales_return.remark, purchase_return.remark, '') AS remark,
+                       MAX({transfer_deleted}, {stocktake_deleted}) AS source_document_deleted,
                        outbound.produced_quantity
                 FROM stock_movements AS movement
                 LEFT JOIN stores AS store ON store.id = movement.store_id
@@ -1908,6 +1936,7 @@ def list_stock_movements():
                  AND purchase_return.id = movement.source_document_id
                  AND purchase_return.document_no = movement.source_document_no
                 {transfer_join}
+                {stocktake_join}
                 WHERE movement.product_type = ?
                   AND movement.product_id = ?
                   AND movement.movement_type IN ('in', 'out')
@@ -1935,6 +1964,27 @@ def list_stock_movements():
         balance_order = ', '.join(f'{field} DESC' for field in chronology)
         order = ', '.join(f'{field} {sort_direction}' for field in chronology)
         sql += f'''
+            ), movement_events AS (
+                -- Keep each audit and reversal distinct even when posted in the same second.
+                SELECT movement_history.*,
+                       CASE
+                         WHEN source_type IN ('warehouse_transfer', 'stocktake')
+                         THEN MAX(CASE WHEN source_type IN ('warehouse_transfer_reversal', 'stocktake_reversal')
+                                       THEN id END) OVER lifecycle
+                         WHEN source_type IN ('warehouse_transfer_reversal', 'stocktake_reversal')
+                         THEN MAX(CASE WHEN source_type IN ('warehouse_transfer', 'stocktake')
+                                       THEN id END) OVER lifecycle
+                       END AS opposite_event_id
+                FROM movement_history
+                WINDOW lifecycle AS (
+                    PARTITION BY source_document_id, source_document_no,
+                        CASE source_type
+                            WHEN 'warehouse_transfer_reversal' THEN 'warehouse_transfer'
+                            WHEN 'stocktake_reversal' THEN 'stocktake'
+                            ELSE source_type
+                        END
+                    ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                )
             ), document_totals AS (
                 SELECT
                     movement.movement_type,
@@ -1963,12 +2013,16 @@ def list_stock_movements():
                         ELSE NULL
                     END AS total_amount,
                     MAX(movement.created_at) AS created_at,
-                    MAX(movement.document_date) AS document_date,
-                    SUBSTR(MAX(movement.document_date), 1, 10) AS business_date,
-                    MAX(movement.document_created_at) AS document_created_at,
+                    MAX(CASE WHEN movement.opposite_event_id IS NOT NULL THEN movement.created_at
+                             ELSE movement.document_date END) AS document_date,
+                    SUBSTR(MAX(CASE WHEN movement.opposite_event_id IS NOT NULL THEN movement.created_at
+                                    ELSE movement.document_date END), 1, 10) AS business_date,
+                    MAX(CASE WHEN movement.opposite_event_id IS NOT NULL THEN movement.created_at
+                             ELSE movement.document_created_at END) AS document_created_at,
                     MAX(movement.store_name) AS store_name,
                     MAX(movement.warehouse_name) AS warehouse_name,
                     MAX(movement.remark) AS remark,
+                    MAX(movement.source_document_deleted) AS source_document_deleted,
                     MAX(movement.produced_quantity) AS produced_quantity,
                     MAX(movement.id) AS last_movement_id,
                     GROUP_CONCAT(
@@ -1977,13 +2031,14 @@ def list_stock_movements():
                             THEN movement.batch_no
                         END
                     ) AS batch_nos
-                FROM movement_history AS movement
+                FROM movement_events AS movement
                 GROUP BY
                     movement.movement_type,
                     movement.receipt_type,
                     movement.source_type,
                     movement.source_document_id,
                     shipment_cycle,
+                    movement.opposite_event_id,
                     movement.source_document_no,
                     movement.product_type,
                     movement.product_id,
@@ -2015,6 +2070,9 @@ def list_stock_movements():
                 CASE source_type WHEN 'sales_shipment' THEN '销售发货'
                     WHEN 'sales_shipment_reversal' THEN '撤销发货'
                     WHEN 'warehouse_transfer' THEN '仓库调拨'
+                    WHEN 'warehouse_transfer_reversal' THEN '调拨反审核'
+                    WHEN 'stocktake' THEN '库存盘点'
+                    WHEN 'stocktake_reversal' THEN '盘点反审核'
                     WHEN 'sales_return' THEN '销售退货' ELSE '' END
             ), ?) > 0'''
             params.append(keyword)
@@ -2143,6 +2201,7 @@ def list_stock_movements():
                 'sourceType': row['source_type'],
                 'movementId': row['last_movement_id'],
                 'sourceDocumentId': row['source_document_id'],
+                'sourceDocumentDeleted': bool(row['source_document_deleted']),
                 'documentNo': row['source_document_no'],
                 'productType': row['product_type'],
                 'productId': row['product_id'],

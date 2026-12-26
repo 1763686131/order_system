@@ -1595,6 +1595,85 @@ GIF，最大 5MB。文件保存到 `uploads/employee-avatars/YYYY-MM/`，数据�
 
 ---
 
+### 4.6 库存盘点与仓库调拨审核
+
+盘点与调拨采用“保存草稿、列表审核过账”的两步流程。创建或编辑只保存单据，不改变库存余额、不写库存流水；只有具备库存审核权限的用户在列表点击“审核”后才实际调整库存。审核与反审核都需提交当前 `version`。单据记录的 `attributeStockMerged` 用于固定属性库存合并口径，审核时服务端校验该口径仍有效。
+
+| 模块 | 页面权限 | 审核/反审核权限 |
+| --- | --- | --- |
+| 库存盘点 | `admin.route.inventory.stocktakes` | `admin.inventory.stock_inbound.audit` |
+| 仓库调拨 | `admin.route.inventory.transfers` | `admin.inventory.stock_inbound.audit` |
+
+#### 4.6.1 库存盘点
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `GET` | `/api/inventory-stocktakes` | 查询当前数据范围内、未软删除的盘点单列表 |
+| `GET` | `/api/inventory-stocktakes/options?storeId={id}&warehouseId={id}` | 查询指定仓库的成品/原材料库存选项及零库存商品，返回当前 `attributeStockMerged` |
+| `POST` | `/api/inventory-stocktakes` | 创建待审核盘点单及选中明细；不调整库存 |
+| `GET` | `/api/inventory-stocktakes/{id}` | 获取单据和完整明细；按 ID 读取时可查看已软删除单据 |
+| `PUT` | `/api/inventory-stocktakes/{id}/items` | 保存待审核单的实盘数量、备注或追加明细；不调整库存 |
+| `POST` | `/api/inventory-stocktakes/{id}/audit` | 审核并过账盘点差异 |
+| `POST` | `/api/inventory-stocktakes/{id}/un-audit` | 反审核，按本单已过账差异追加冲回流水 |
+| `POST` | `/api/inventory-stocktakes/bulk-delete` | 批量软删除；已审核单据需审核权限，删除不冲回库存 |
+
+创建请求示例：
+
+```json
+{
+  "storeId": 1,
+  "warehouseId": 11,
+  "documentDate": "2026-12-26",
+  "remark": "月末抽盘",
+  "requestKey": "unique-stocktake-save-key",
+  "attributeStockMerged": false,
+  "items": [
+    { "productType": "finished-product", "productId": 30, "variantId": 2, "countedQuantity": 4, "bookQuantity": 3 }
+  ]
+}
+```
+
+`items` 为本次选中的盘点行；每行必须提供 `productType`、`productId`、`countedQuantity` 和录入时的 `bookQuantity`，分属性库存时按实际 `variantId` 定位。`requestKey` 用于安全重试，重复提交同一凭据和内容返回原单。创建响应为 `{ "success": true, "stocktake": ..., "created": true }`，新单状态为 `draft`。传 `postStock: true` 的旧式保存请求返回 `409`，须改为保存后再审核。
+
+修改明细请求可包含 `version`、`attributeStockMerged`、`items`、`newItems` 和 `remark`。`items` 中用 `itemId` 指向现有行并提交 `countedQuantity`、可选 `bookQuantity`、`recount` 和 `remark`；`newItems` 使用与创建行相同的商品及数量字段。实盘数量可以为零。审核请求示例：
+
+```json
+{ "version": 1, "attributeStockMerged": false }
+```
+
+审核前要求所有行均有实盘数量。服务端按录入快照期间的库存移动计算差异，并拒绝与另一张后续已审核盘点单重叠的旧盘点。成功状态为 `audited`，明细返回 `appliedDifference`。反审核请求为 `{ "version": 2 }`；成功将状态恢复为 `draft`，清除当前应用差异值供重新审核，但原审核流水保留，并为非零差异追加 `source_type=stocktake_reversal` 的反向流水。库存不足等校验失败返回 `409`，事务不提交部分冲回。
+
+批量删除请求：
+
+```json
+{ "ids": [21], "versions": { "21": 2 } }
+```
+
+`ids` 为 1～500 个盘点单 ID；可附版本映射用于并发检查。删除通过 `deleted_at/deleted_by` 隐藏列表记录，不删除明细或原/冲回库存流水，不改变当前库存。需要撤销库存时应先反审核，再删除。
+
+#### 4.6.2 仓库调拨
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `GET` | `/api/warehouse-transfer-balances?storeId={id}&warehouseId={id}` | 查询指定调出仓库存及属性口径 |
+| `GET` | `/api/warehouse-transfers` | 查询当前数据范围内、未软删除的调拨单列表；可用 `storeId` 缩小范围 |
+| `GET` | `/api/warehouse-transfers/{id}` | 获取调拨单和明细；按 ID 读取时可查看已软删除单据 |
+| `POST` | `/api/warehouse-transfers` | 创建待审核调拨单；只校验并保存来源库存快照，不改库存 |
+| `POST` | `/api/warehouse-transfers/{id}/audit` | 审核，将库存从调出仓移至调入仓 |
+| `POST` | `/api/warehouse-transfers/{id}/un-audit` | 反审核，按本单明细追加反向调拨流水 |
+| `POST` | `/api/warehouse-transfers/{id}/delete` | 软删除单张单据 |
+| `POST` | `/api/warehouse-transfers/bulk-delete` | 批量软删除，最多 200 张 |
+
+创建请求包含 `storeId`、不同的 `sourceWarehouseId` 与 `destinationWarehouseId`、`documentDate`、唯一 `requestKey`、可选 `remark`、`attributeStockMerged` 和非空 `items`。明细使用来源库存 `balanceId`、正数 `quantity` 和可选 `remark`。服务端固定并保存所选属性库存口径及分配批次。新单返回 `status: "draft"` 和 `version`；保存不会弹出过账确认，也不会产生库存流水。
+
+审核与反审核分别提交 `{ "version": 1 }`。审核仅处理 `draft` 单据；成功状态为 `posted`，在一个事务内更新调出/调入仓余额并写入两侧流水。反审核只冲回本调拨的明细，状态恢复为 `draft`；原调拨流水保留，同时追加 `source_type=warehouse_transfer_reversal` 的反向流水。重复的相同版本审核/反审核请求按幂等规则返回已处理结果。库存口径或余额发生冲突返回 `409`。
+
+批量删除请求同样使用 `{ "ids": [2], "versions": { "2": 2 } }`。删除已审核调拨单须有审核权限，但只设置删除标记，从列表隐藏单据；调出/调入库存及所有历史流水保持不变。需撤销调拨库存时先反审核，再删除。
+
+#### 4.6.3 审核流水与库存历史
+
+审核单据写入 `stock_movements`；反审核不会改写或删除原流水，而是追加独立的冲回流水。删除单据不会删除任一流水，因此商品库存流水仍能查询原审核和冲回记录。相关查询见第 11.11 节。盘点数据表为 `inventory_stocktakes`、`inventory_stocktake_items`；调拨数据表为 `warehouse_transfers`、`warehouse_transfer_items`，由后端首次访问时自动建立或升级。
+
 ## 5. 订单管理
 
 ### 5.0 获取客户商品最近成交价
@@ -3907,7 +3986,7 @@ taxAmount = totalAmount - amount
 
 - **URL**: `/api/stock-movements`
 - **Method**: `GET`
-- **说明**: 查询已经实际影响库存的入库与出库流水。结果按来源单据、物料、门店和仓库聚合。原材料、成品库存明细均使用后端分页，默认每页 20 条，按来源单据的业务日期倒序展示。草稿和已经撤销过账的流水不计入结果。
+- **说明**: 查询已经实际影响库存的入库与出库流水。结果按来源单据、物料、门店和仓库聚合。原材料、成品库存明细均使用后端分页，默认每页 20 条，按来源单据的业务日期倒序展示。未审核草稿不会生成库存流水；盘点和调拨反审核会保留原审核流水并追加独立冲回流水，这两类记录均可在历史中查询。已审核单据即使软删除，商品历史仍保留原流水和冲回流水。
 
 **Query 参数**:
 

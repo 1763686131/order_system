@@ -4,7 +4,7 @@
       <div>
         <p class="entry-eyebrow">库存管理 / 盘点单</p>
         <h1>{{ documentId ? '盘点单明细' : '新建库存盘点单' }}</h1>
-        <p>在当前页面选择商品并填写实盘数量，保存后返回盘点单据列表。</p>
+        <p>{{ documentId ? '待审核单据可继续录入。' : '填写实盘数量后保存，在单据列表点「审核」才调整库存。' }}</p>
       </div>
       <button class="back-button" type="button" :disabled="saving" @click="backToList">返回盘点单据</button>
     </header>
@@ -14,6 +14,7 @@
     <InventoryStocktakeDialog
       v-else
       :document-id="documentId"
+      :recount-item-id="recountItemId"
       :stores="activeStores"
       :warehouses="activeWarehouses"
       :store-id="queryStoreId"
@@ -47,6 +48,10 @@ const documentId = computed(() => {
   const value = Number(route.params.id)
   return value > 0 ? value : undefined
 })
+const recountItemId = computed(() => {
+  const value = Number(route.query.recountItemId)
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined
+})
 const queryStoreId = computed(() => {
   const value = Number(route.query.storeId)
   return value > 0 ? value : undefined
@@ -76,7 +81,7 @@ function backToList() {
 function handleSaved(document) {
   router.push({
     name: 'admin-inventory-stocktakes',
-    query: { saved: document.documentNo, status: document.status }
+    query: { saved: document.documentNo }
   })
 }
 async function loadScope() {

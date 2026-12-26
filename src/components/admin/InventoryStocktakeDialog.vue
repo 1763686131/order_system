@@ -12,7 +12,8 @@
           <div class="sheet-title">
             <ClipboardList :size="19" aria-hidden="true" />
             <h2 id="stocktake-dialog-title">{{ title }}</h2>
-            <span v-if="readOnly" class="posted-tag">已过账</span>
+            <span v-if="document?.isDeleted" class="archived-tag">已删除</span>
+            <span v-else-if="readOnly" class="posted-tag">已审核</span>
           </div>
           <button class="close-button" type="button" aria-label="关闭盘点单" title="关闭" :disabled="busy" @click="requestClose">
             <X :size="20" aria-hidden="true" />
@@ -52,6 +53,7 @@
           </div>
 
           <p v-if="isNew && !warehouseOptions.length" class="scope-note">当前门店没有可盘点的仓库，请选择有权限的门店或联系管理员。</p>
+          <p v-if="document?.isDeleted" class="scope-note">此单据已从列表移除。已有库存流水可继续查询。</p>
           <div v-if="draftModeMismatch" class="sheet-feedback error" role="alert">属性库存合并设置与该草稿的盘点口径不同。请恢复原设置后继续录入，或按当前设置新建盘点单。</div>
           <div v-else-if="staleModeRows.length" class="sheet-feedback error" role="alert">属性库存合并设置已变更，请重新选择标记行的商品并填写实盘数量。</div>
           <div v-if="feedback" class="sheet-feedback" :class="{ error: feedback.error }" :role="feedback.error ? 'alert' : 'status'">
@@ -166,9 +168,9 @@
             <label class="info-group clerk-field"><span>制单人</span><input type="text" :value="document?.createdBy || userStore.name || userStore.username || '—'" readonly /></label>
             <label class="info-group remark-field"><span>单据备注</span><input v-model.trim="form.remark" maxlength="500" type="text" :readonly="!editable" :disabled="busy" placeholder="可选填" /></label>
             <div class="footer-actions">
-              <span v-if="readOnly && document.auditedBy" class="audit-note">{{ document.auditedBy }}已过账</span>
+              <span v-if="document?.status === 'audited' && document.auditedBy" class="audit-note">{{ document.auditedBy }}已审核</span>
               <button v-if="editable" class="sheet-button primary save-button" type="submit" :disabled="busy || picker.open || Boolean(stockConflict) || !selectedRows.length || staleModeRows.length > 0">
-                {{ busy ? '处理中…' : willPost ? '保存并过账' : '保存盘点单' }}
+                {{ busy ? '正在保存…' : '保存盘点单' }}
               </button>
             </div>
           </footer>
@@ -187,6 +189,7 @@ import { useUserStore } from '@/stores/user'
 
 const props = defineProps({
   documentId: Number,
+  recountItemId: Number,
   stores: { type: Array, required: true },
   warehouses: { type: Array, required: true },
   storeId: Number,
@@ -219,7 +222,7 @@ const picker = reactive({ open: false, rowKey: '', type: props.preferredType, ke
 const { pickerStyle, anchorPicker, detachPicker, updatePickerPosition } = useInventoryProductPickerPosition()
 const form = reactive({ storeId: null, warehouseId: null, documentDate: localDate(), remark: '' })
 const isNew = computed(() => !props.documentId)
-const readOnly = computed(() => document.value?.status === 'audited')
+const readOnly = computed(() => document.value?.status === 'audited' || Boolean(document.value?.isDeleted))
 const draftModeMismatch = computed(() => !readOnly.value && attributeStockMerged.value !== null &&
   typeof document.value?.documentAttributeStockMerged === 'boolean' &&
   document.value.documentAttributeStockMerged !== attributeStockMerged.value)
@@ -232,8 +235,6 @@ const title = computed(() => isNew.value ? '新建盘点单' : readOnly.value ? 
 const selectedRows = computed(() => rows.value.filter(row => row.product))
 const staleModeRows = computed(() => selectedRows.value.filter(stockModeChanged))
 const countedRows = computed(() => selectedRows.value.filter(validCount))
-const willPost = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.audit') &&
-  (isNew.value || (selectedRows.value.length > 0 && countedRows.value.length === selectedRows.value.length)))
 const filteredOptions = computed(() => {
   const terms = picker.keyword.toLocaleLowerCase().split(/\s+/).filter(Boolean)
   return options.value.filter(option => option.productType === picker.type && terms.every(term =>
@@ -337,7 +338,7 @@ function hydrate(result) {
     recount: false,
     unavailable: false
   }))
-  if (result.status !== 'audited') fillBlankRows()
+  if (!readOnly.value) fillBlankRows()
 }
 async function loadDocument() {
   loadingDocument.value = true
@@ -346,6 +347,11 @@ async function loadDocument() {
     const result = await request.get(`/inventory-stocktakes/${props.documentId}`)
     if (!result?.stocktake) throw new Error('盘点单不存在')
     hydrate(result.stocktake)
+    const recountRow = selectedRows.value.find(row => row.itemId === props.recountItemId)
+    if (recountRow && !readOnly.value && !draftModeMismatch.value) {
+      stockConflict.value = { ...recountRow.product, recount: true }
+      fail('该行库存已由另一张盘点单调整，请更新账面数量，再填写实盘数量。')
+    }
   } catch (error) {
     loadError.value = errorMessage(error, '加载盘点单失败。')
   } finally {
@@ -603,20 +609,18 @@ async function save() {
   feedback.value = null
   try {
     let result
-    const postStock = willPost.value
     if (isNew.value) {
       result = await request.post('/inventory-stocktakes', {
-        ...form, attributeStockMerged: attributeStockMerged.value, items: selectedRows.value.map(newItem), requestKey, postStock
+        ...form, attributeStockMerged: attributeStockMerged.value, items: selectedRows.value.map(newItem), requestKey
       })
     } else {
       const updatedRows = selectedRows.value.filter(row => row.itemId && rowChanged(row))
       const addedRows = selectedRows.value.filter(row => !row.itemId)
-      if (dirty.value || postStock) {
+      if (dirty.value) {
         result = await request.put(`/inventory-stocktakes/${props.documentId}/items`, {
           version: document.value.version,
           attributeStockMerged: attributeStockMerged.value,
           remark: form.remark,
-          postStock,
           items: updatedRows.map(row => ({
             itemId: row.itemId,
             ...(row.recount || row.countedQuantity !== row.savedQuantity ? { countedQuantity: row.countedQuantity } : {}),
@@ -685,7 +689,9 @@ onBeforeUnmount(() => {
 .sheet-button:disabled, .close-button:disabled { opacity: .5; cursor: not-allowed; }
 .close-button { width: 31px; height: 31px; flex: 0 0 auto; color: #62717f; }
 .close-button:hover:not(:disabled) { background: #f0f4f6; }
-.posted-tag { padding: 3px 8px; background: #e7f6ee; color: #16694d; border-radius: 20px; font-size: 11px; font-weight: 600; }
+.posted-tag, .archived-tag { padding: 3px 8px; border-radius: 20px; font-size: 11px; font-weight: 600; }
+.posted-tag { background: #e7f6ee; color: #16694d; }
+.archived-tag { background: #eff2f5; color: #62717f; }
 .sheet-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 260px)); gap: 7px; padding: 12px 14px; }
 .info-group { display: flex; align-items: stretch; min-width: 0; min-height: 34px; border: 1px solid #dce4e8; border-radius: 4px; font-size: 12px; }
 .info-group > span { display: flex; align-items: center; justify-content: center; gap: 3px; min-width: 71px; padding: 0 8px; background: #f8fafb; color: #526372; border-right: 1px solid #e7edf0; white-space: nowrap; }

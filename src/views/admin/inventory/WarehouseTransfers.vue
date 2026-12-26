@@ -11,12 +11,21 @@
             <option :value="null">全部门店</option>
             <option v-for="store in activeStores" :key="store.id" :value="store.id">{{ store.name }}</option>
           </select>
+          <select v-model="statusFilter" aria-label="筛选调拨状态">
+            <option value="">全部状态</option>
+            <option value="draft">未审核</option>
+            <option value="posted">已审核</option>
+          </select>
           <label class="search-field">
             <Search :size="15" aria-hidden="true" />
             <input v-model.trim="query" type="search" aria-label="搜索调拨单" placeholder="搜索单号或仓库" />
           </label>
-          <button class="sheet-button icon-button" type="button" title="刷新列表" aria-label="刷新列表" :disabled="loadingHistory || loadingReferences" @click="refreshList">
+          <button class="sheet-button icon-button" type="button" title="刷新列表" aria-label="刷新列表" :disabled="loadingHistory || loadingReferences || changingRecords" @click="refreshList">
             <RefreshCw :size="16" aria-hidden="true" />
+          </button>
+          <button v-if="selectedTransfers.length" class="sheet-button delete-button" type="button"
+            :disabled="loadingHistory || changingRecords" @click="deleteSelected">
+            <Trash2 :size="15" aria-hidden="true" />删除（{{ selectedTransfers.length }}）
           </button>
           <button class="sheet-button primary-button" type="button" @click="goCreate">
             <Plus :size="16" aria-hidden="true" />新建调拨
@@ -31,12 +40,24 @@
       <div class="list-table-wrap" :aria-busy="loadingHistory">
         <table class="list-table">
           <thead>
-            <tr><th>单据编号</th><th>单据日期</th><th>门店</th><th>调出仓库</th><th>调入仓库</th><th>制单人</th><th>状态</th><th>操作</th></tr>
+            <tr>
+              <th class="selection-cell" scope="col">
+                <input type="checkbox" aria-label="选择全部可删除调拨单" :checked="allTransfersSelected"
+                  :indeterminate="someTransfersSelected" :disabled="changingRecords || !selectableTransfers.length" @change="toggleSelectAll" />
+              </th>
+              <th>单据编号</th><th>单据日期</th><th>门店</th><th>调出仓库</th><th>调入仓库</th><th>制单人</th><th>状态</th><th>操作</th>
+            </tr>
           </thead>
           <tbody>
-            <tr v-if="loadingHistory && !transfers.length"><td colspan="8" class="empty-cell">正在读取调拨单据…</td></tr>
-            <tr v-else-if="!visibleTransfers.length"><td colspan="8" class="empty-cell">{{ historyError ? '调拨单据暂不可用' : transfers.length ? '没有符合筛选条件的调拨单' : '暂无调拨单，点击「新建调拨」录入。' }}</td></tr>
+            <tr v-if="loadingHistory && !transfers.length"><td colspan="9" class="empty-cell">正在读取调拨单据…</td></tr>
+            <tr v-else-if="!visibleTransfers.length"><td colspan="9" class="empty-cell">{{ historyError ? '调拨单据暂不可用' : transfers.length ? '没有符合筛选条件的调拨单' : '暂无调拨单，点击「新建调拨」录入。' }}</td></tr>
             <tr v-for="transfer in visibleTransfers" :key="transfer.id">
+              <td class="selection-cell">
+                <input type="checkbox" :aria-label="'选择调拨单 ' + transfer.documentNo" :checked="selectedIds.includes(transfer.id)"
+                  :disabled="changingRecords || !canDelete(transfer)"
+                  :title="transfer.status === 'posted' ? (canDelete(transfer) ? '删除时保留库存及流水' : '需要审核权限') : '选择此调拨单'"
+                  @change="toggleTransfer(transfer.id)" />
+              </td>
               <td><button class="link-button document-no" type="button" @click="goDetail(transfer.id)">{{ transfer.documentNo }}</button></td>
               <td>{{ transfer.documentDate }}</td>
               <td>{{ storeName(transfer.storeId) }}</td>
@@ -44,7 +65,19 @@
               <td>{{ warehouseName(transfer.destinationWarehouseId) }}</td>
               <td>{{ transfer.createdBy || '—' }}</td>
               <td><span class="status-label" :class="{ posted: transfer.status === 'posted' }">{{ statusLabel(transfer.status) }}</span></td>
-              <td><button class="link-button" type="button" @click="goDetail(transfer.id)">查看明细</button></td>
+              <td>
+                <div class="record-actions">
+                  <button v-if="canReview && transfer.status === 'draft'" class="link-button review-button" type="button"
+                    :disabled="loadingHistory || changingRecords" @click="reviewTransfer(transfer)">
+                    {{ auditBusy === transfer.id ? '审核中…' : '审核' }}
+                  </button>
+                  <button v-else-if="canReview && transfer.status === 'posted'" class="link-button review-button" type="button"
+                    :disabled="loadingHistory || changingRecords" @click="reviewTransfer(transfer, true)">
+                    {{ auditBusy === transfer.id ? '反审核中…' : '反审核' }}
+                  </button>
+                  <button class="link-button" type="button" @click="goDetail(transfer.id)">查看明细</button>
+                </div>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -56,13 +89,15 @@
           <header class="sheet-header">
             <ArrowLeftRight class="sheet-symbol" :size="20" aria-hidden="true" />
             <h2 id="transfer-sheet-title">仓库调拨单</h2>
-            <span v-if="detail" class="status-label" :class="{ posted: detail.status === 'posted' }">{{ statusLabel(detail.status) }}</span>
+            <span v-if="detail" class="status-label" :class="{ posted: detail.status === 'posted' && !detail.isDeleted }">{{ detail.isDeleted ? '已删除' : statusLabel(detail.status) }}</span>
             <button class="sheet-button icon-button close-button" type="button" title="返回单据列表" aria-label="关闭调拨单" :disabled="saving" @click="closeSheet()">
               <X :size="18" aria-hidden="true" />
             </button>
           </header>
 
           <p v-if="dialogError" class="inline-message error" role="alert">{{ dialogError }}</p>
+          <p v-if="detail?.isDeleted" class="sheet-tip">此单据已从列表移除。已有库存流水可继续查询。</p>
+          <p v-else-if="detail?.status === 'draft'" class="sheet-tip">此单据当前未过账。请在单据列表点击「审核」。</p>
           <p v-if="loadingDetail" class="sheet-empty" role="status">正在读取单据明细…</p>
           <template v-else-if="editing || detail">
             <div class="sheet-fields">
@@ -234,7 +269,7 @@
                 <input v-else :value="detail.remark" readonly />
               </label>
               <button v-if="editing" class="sheet-button primary-button save-button" type="submit" :disabled="saving || loadingBalances || !itemCount || staleModeRows.length > 0">
-                {{ saving ? '正在过账…' : '保存并过账' }}
+                {{ saving ? '正在保存…' : '保存调拨单' }}
               </button>
             </footer>
           </template>
@@ -277,6 +312,10 @@ const detail = ref(null)
 const loadingDetail = ref(false)
 const dialogError = ref('')
 const saving = ref(false)
+const statusFilter = ref('')
+const selectedIds = ref([])
+const deleting = ref(false)
+const auditBusy = ref(null)
 const rows = ref([])
 const sourceBalances = ref([])
 const attributeStockMerged = ref(null)
@@ -320,9 +359,17 @@ const destinationWarehouses = computed(() => sourceWarehouses.value.filter(wareh
 const visibleTransfers = computed(() => {
   const keyword = query.value.toLocaleLowerCase()
   return transfers.value.filter(transfer => (!storeFilter.value || Number(transfer.storeId) === storeFilter.value) &&
+    (!statusFilter.value || transfer.status === statusFilter.value) &&
     (!keyword || [transfer.documentNo, storeName(transfer.storeId), warehouseName(transfer.sourceWarehouseId), warehouseName(transfer.destinationWarehouseId)]
       .some(value => String(value || '').toLocaleLowerCase().includes(keyword))))
 })
+const canReview = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.audit'))
+const changingRecords = computed(() => deleting.value || auditBusy.value !== null)
+const selectableTransfers = computed(() => visibleTransfers.value.filter(canDelete))
+const selectedTransfers = computed(() => selectableTransfers.value.filter(transfer => selectedIds.value.includes(transfer.id)))
+const allTransfersSelected = computed(() => selectableTransfers.value.length > 0 &&
+  selectedTransfers.value.length === selectableTransfers.value.length)
+const someTransfersSelected = computed(() => selectedTransfers.value.length > 0 && !allTransfersSelected.value)
 const canPick = computed(() => Boolean(form.storeId && form.sourceWarehouseId && !loadingReferences.value))
 const enteredRows = computed(() => rows.value.filter(line => line.item))
 const staleModeRows = computed(() => enteredRows.value.filter(stockModeChanged))
@@ -396,7 +443,21 @@ function lotKey(item) {
   return JSON.stringify([item.productType, item.productId, item.batchNo, item.binCode])
 }
 function statusLabel(status) {
-  return status === 'posted' ? '已过账' : '已取消'
+  return { posted: '已审核', draft: '待审核', cancelled: '已取消' }[status] || '—'
+}
+function canDelete(transfer) {
+  return transfer.status !== 'posted' || canReview.value
+}
+function toggleTransfer(id) {
+  selectedIds.value = selectedIds.value.includes(id)
+    ? selectedIds.value.filter(value => value !== id)
+    : [...selectedIds.value, id]
+}
+function toggleSelectAll() {
+  const ids = selectableTransfers.value.map(transfer => transfer.id)
+  selectedIds.value = allTransfersSelected.value
+    ? selectedIds.value.filter(id => !ids.includes(id))
+    : [...new Set([...selectedIds.value, ...ids])]
 }
 function storeName(id) {
   return stores.value.find(item => Number(item.id) === Number(id))?.name || (id ? '门店 #' + id : '—')
@@ -519,8 +580,52 @@ async function loadHistory() {
 }
 function refreshList() {
   successMessage.value = ''
+  selectedIds.value = []
   if (!loadingReferences.value && (!stores.value.length || referenceError.value)) void loadReferences()
   if (!loadingHistory.value) void loadHistory()
+}
+async function reviewTransfer(transfer, reverse = false) {
+  if (!canReview.value || loadingHistory.value || changingRecords.value ||
+    transfer.status !== (reverse ? 'posted' : 'draft')) return
+  if (reverse && !window.confirm(`反审核调拨单「${transfer.documentNo}」？本单的调拨数量将退回调出仓，原流水会保留。`)) return
+  auditBusy.value = transfer.id
+  historyError.value = ''
+  successMessage.value = ''
+  const action = reverse ? 'un-audit' : 'audit'
+  try {
+    const result = await request.post(`/warehouse-transfers/${transfer.id}/${action}`, { version: transfer.version })
+    if (result?.transfer) {
+      transfers.value = transfers.value.map(item => item.id === transfer.id ? result.transfer : item)
+    } else await loadHistory()
+    selectedIds.value = selectedIds.value.filter(id => id !== transfer.id)
+    successMessage.value = `调拨单 ${transfer.documentNo} ${reverse ? '已反审核，调拨库存已冲回' : '已审核，调拨已过账'}。`
+  } catch (error) {
+    historyError.value = getErrorMessage(error, `调拨${reverse ? '反审核' : '审核'}失败，请刷新后重试。`)
+  } finally {
+    auditBusy.value = null
+  }
+}
+async function deleteSelected() {
+  const selection = selectedTransfers.value
+  if (!selection.length || loadingHistory.value || changingRecords.value) return
+  const posted = selection.filter(transfer => transfer.status === 'posted').length
+  const warning = posted ? `\n其中 ${posted} 张已审核，删除后保留库存和流水。需要冲回库存时，请先反审核。` : ''
+  const ids = selection.map(transfer => transfer.id)
+  if (!window.confirm(`确定删除选中的 ${ids.length} 张调拨单吗？${warning}`)) return
+  deleting.value = true
+  historyError.value = ''
+  successMessage.value = ''
+  try {
+    const versions = Object.fromEntries(selection.map(transfer => [transfer.id, transfer.version]))
+    await request.post('/warehouse-transfers/bulk-delete', { ids, versions })
+    transfers.value = transfers.value.filter(transfer => !ids.includes(transfer.id))
+    selectedIds.value = selectedIds.value.filter(id => !ids.includes(id))
+    successMessage.value = `已删除 ${ids.length} 张调拨单。${posted ? '已审核单据的库存和流水已保留。' : ''}`
+  } catch (error) {
+    historyError.value = getErrorMessage(error, '删除调拨单失败，请刷新后重试。')
+  } finally {
+    deleting.value = false
+  }
 }
 function goCreate() {
   router.push({ name: 'admin-inventory-transfer-new', query: {
@@ -626,7 +731,7 @@ async function openDetail(id) {
     if (currentRequest === detailRequest) loadingDetail.value = false
   }
 }
-function closeSheet(force = false) {
+function closeSheet(force = false, savedDocumentNo) {
   if (!force && (saving.value || (editing.value && (enteredRows.value.length || form.remark) &&
     !window.confirm('本次录入尚未保存，确定关闭吗？')))) return
   mode.value = ''
@@ -637,7 +742,8 @@ function closeSheet(force = false) {
   if (entryOnly.value) {
     router.push({ name: 'admin-inventory-transfers', query: {
       storeId: form.storeId ? String(form.storeId) : undefined,
-      productType: route.query.productType
+      productType: route.query.productType,
+      saved: savedDocumentNo
     } })
   }
 }
@@ -661,16 +767,19 @@ async function submitTransfer() {
     }
     items.push({ balanceId: line.item.balanceId, quantity, remark: line.remark })
   }
-  if (!window.confirm('确认将 ' + items.length + ' 项库存从「' + warehouseName(form.sourceWarehouseId) + '」调拨到「' + warehouseName(form.destinationWarehouseId) + '」并过账吗？')) return
   saving.value = true
   try {
     const result = await request.post('/warehouse-transfers', { ...form, attributeStockMerged: attributeStockMerged.value, items })
     const transfer = result.transfer
-    successMessage.value = '调拨单 ' + transfer.documentNo + ' 已过账。'
+    successMessage.value = '调拨单 ' + transfer.documentNo + ' 已保存，待审核。'
     if (storeFilter.value && storeFilter.value !== Number(transfer.storeId)) storeFilter.value = Number(transfer.storeId)
     query.value = ''
-    closeSheet(true)
-    await loadHistory()
+    statusFilter.value = ''
+    if (entryOnly.value) closeSheet(true, transfer.documentNo)
+    else {
+      closeSheet(true)
+      await loadHistory()
+    }
   } catch (error) {
     dialogError.value = getErrorMessage(error, '调拨未能确认，请核对库存后重试。')
     const issue = error?.response?.data
@@ -691,6 +800,7 @@ onMounted(async () => {
     if (route.name === 'admin-inventory-transfer-detail') await openDetail(Number(route.params.id))
     else openCreate()
   } else {
+    if (route.query.saved) successMessage.value = `调拨单 ${route.query.saved} 已保存，待审核。`
     await loadHistory()
   }
 })
@@ -699,6 +809,7 @@ watch(() => route.fullPath, async () => {
   if (route.name === 'admin-inventory-transfers') {
     mode.value = ''
     detail.value = null
+    if (route.query.saved) successMessage.value = `调拨单 ${route.query.saved} 已保存，待审核。`
     await loadHistory()
     return
   }
@@ -739,6 +850,13 @@ watch(() => route.fullPath, async () => {
 .sheet-button:hover:not(:disabled) { background: #edf8f4; }
 .sheet-button.primary-button { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
 .sheet-button.primary-button:hover:not(:disabled) { background: var(--accent); }
+.sheet-button.delete-button { color: #a72e24; border-color: #efc5c2; background: #fff8f7; }
+.sheet-button.delete-button:hover:not(:disabled) { background: #fff0ef; }
+.list-table .selection-cell { width: 46px; text-align: center; }
+.selection-cell input { margin: 0; accent-color: var(--accent); vertical-align: middle; }
+.record-actions { display: flex; gap: 12px; }
+.record-actions .review-button { color: #986009; }
+.record-actions .review-button:disabled { opacity: .55; cursor: not-allowed; }
 .icon-button { width: 34px; padding: 0; }
 .list-table-wrap, .grid-wrap { overflow: auto; }
 .list-table, .products-table { width: 100%; border-collapse: collapse; font-size: 13px; }

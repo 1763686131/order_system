@@ -9,7 +9,9 @@ from flask import Flask, g, request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 
-from routes.stock_inbounds import stock_inbounds_bp
+from routes.inventory_stocktakes import _ensure_schema as ensure_stocktake_schema
+from routes.stock_inbounds import read_stock_balances, stock_inbounds_bp
+from routes.warehouse_transfers import _ensure_schema as ensure_transfer_schema
 from utils import db
 from utils.base_schema import initialize_base_schema
 
@@ -51,6 +53,89 @@ class InventoryMovementPaginationTests(unittest.TestCase):
         }, headers={'Test-Scope': scope} if scope else {})
         self.assertEqual(response.status_code, expected, response.get_json())
         return response.get_json()
+
+    def test_lifecycle_events_remain_distinct_in_history_after_document_deletion(self):
+        with db.get_db() as conn:
+            ensure_stocktake_schema(conn)
+            ensure_transfer_schema(conn)
+            conn.execute("""
+                INSERT INTO inventory_stocktakes (
+                    id, document_no, store_id, warehouse_id, document_date, created_at, deleted_at, remark
+                ) VALUES (1, 'PD-LIFECYCLE', 1, 1, '2026-09-23', '2026-12-15 08:00:00',
+                          '2026-12-18 09:00:00', '盘点说明')
+            """)
+            conn.execute("""
+                INSERT INTO warehouse_transfers (
+                    id, document_no, store_id, source_warehouse_id, destination_warehouse_id,
+                    document_date, created_at, status, deleted_at, remark
+                ) VALUES (1, 'DB-LIFECYCLE', 1, 1, 2, '2026-09-23', '2026-12-15 08:00:00',
+                          'posted', '2026-12-18 09:00:00', '调拨说明')
+            """)
+            for product_id, source, number, reversed_last in (
+                (1, 'stocktake', 'PD-LIFECYCLE', True),
+                (2, 'warehouse_transfer', 'DB-LIFECYCLE', False),
+            ):
+                events = [('out', source), ('in', source + '_reversal'), ('out', source)]
+                if reversed_last:
+                    events.append(('in', source + '_reversal'))
+                for direction, event_source in events:
+                    conn.executemany("""
+                        INSERT INTO stock_movements (
+                            movement_type, receipt_type, source_type, source_document_id, source_document_no,
+                            product_type, product_id, warehouse_id, store_id, quantity, batch_no, created_at
+                        ) VALUES (?, 'raw-material', ?, 1, ?, 'raw-material', ?, 1, 1, ?, ?, '2026-12-17 08:00:00')
+                    """, [
+                        (direction, event_source, number, product_id, 2, 'lot-a'),
+                        (direction, event_source, number, product_id, 3, 'lot-b'),
+                    ])
+                conn.execute("""
+                    INSERT INTO stock_balances (product_type, product_id, warehouse_id, store_id, quantity)
+                    VALUES ('raw-material', ?, 1, 1, ?)
+                """, (product_id, 23 if reversed_last else 18))
+
+        for product_id, source, label, remark, balances in (
+            (1, 'stocktake', '盘点反审核', '盘点说明', [18, 23, 18, 23]),
+            (2, 'warehouse_transfer', '调拨反审核', '调拨说明', [18, 23, 18]),
+        ):
+            with self.subTest(source=source):
+                rows = self.query(productId=product_id, sortDirection='asc')['records']
+                self.assertEqual([row['balanceAfter'] for row in rows], balances)
+                self.assertEqual([row['quantity'] for row in rows], [5] * len(balances))
+                self.assertEqual(
+                    [row['sourceType'] for row in rows],
+                    [source if index % 2 == 0 else source + '_reversal' for index in range(len(balances))],
+                )
+                self.assertEqual(rows[0]['documentDate'], '2026-09-23')
+                self.assertEqual(rows[1]['documentDate'], '2026-12-17 08:00:00')
+                self.assertEqual(rows[2]['documentDate'], '2026-12-17 08:00:00')
+                self.assertTrue(all(row['sourceDocumentDeleted'] and row['remark'] == remark for row in rows))
+                matched = self.query(productId=product_id, keyword=label)['records']
+                self.assertEqual(len(matched), len(balances) // 2)
+                self.assertTrue(all(row['sourceType'] == source + '_reversal' for row in matched))
+
+    def test_inventory_valuation_ignores_reversed_inbound_costs(self):
+        with db.get_db() as conn:
+            conn.execute("""
+                INSERT INTO stock_balances (product_type, product_id, warehouse_id, store_id, quantity)
+                VALUES ('raw-material', 1, 1, 1, 5)
+            """)
+            conn.executemany("""
+                INSERT INTO stock_movements (
+                    movement_type, receipt_type, source_type, source_document_id, source_document_no,
+                    product_type, product_id, warehouse_id, store_id, quantity, unit_price
+                ) VALUES (?, 'raw-material', ?, ?, ?, 'raw-material', 1, 1, 1, ?, ?)
+            """, [
+                ('in', 'stock_inbound', 1, 'IN-1', 5, 40),
+                ('in', 'warehouse_transfer', 1, 'DB-1', 3, 100),
+                ('out', 'warehouse_transfer_reversal', 1, 'DB-1', 3, 100),
+                ('in', 'stocktake', 1, 'PD-1', 2, None),
+                ('out', 'stocktake_reversal', 1, 'PD-1', 2, None),
+                ('out', 'stocktake', 2, 'PD-2', 1, None),
+                ('in', 'stocktake_reversal', 2, 'PD-2', 1, None),
+            ])
+        result = read_stock_balances('raw-material')
+        self.assertEqual(len(result), 1)
+        self.assertEqual((result[0]['quantity'], result[0]['averageUnitCost'], result[0]['inventoryAmount']), (5, 40, 200))
 
     def seed_receipts(self, count=65, product_type='raw-material', store=1):
         with db.get_db() as conn:

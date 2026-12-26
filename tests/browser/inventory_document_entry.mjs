@@ -49,6 +49,7 @@ const quantity = (dialog, label) => dialog.querySelector('input[aria-label="' + 
 const visibleDialog = () => document.querySelector('.transfer-editor, .stocktake-dialog, .stocktake-editor')
 const findButton = (label, scope = document) => [...scope.querySelectorAll('button')]
   .find(button => button.getAttribute('aria-label') === label || button.textContent.trim() === label)
+const documentRow = number => findButton(number)?.closest('tr')
 const click = async (label, scope) => {
   const button = findButton(label, scope)
   assert(button && !button.disabled, 'Must have an enabled button: ' + label)
@@ -93,10 +94,10 @@ request.defaults.adapter = async config => {
   else if (url === '/warehouses') data = warehouses
   else if (url === '/warehouse-transfer-balances') {
     assert(params.storeId === 1 && params.warehouseId === 11, 'Transfer picker must request only its source scope')
-    data = { items: products }
+    data = { items: products, attributeStockMerged: false }
   } else if (url === '/inventory-stocktakes/options') {
     assert(params.storeId === 1 && params.warehouseId === 11, 'Stocktake picker must request only its warehouse scope')
-    data = { data: [...products, noBalance] }
+    data = { data: [...products, noBalance], attributeStockMerged: false }
   } else if (method === 'get' && url === '/warehouse-transfers') data = { items: [...transfers] }
   else if (method === 'get' && url === '/inventory-stocktakes') data = { items: [...stocktakes] }
   else if (method === 'get' && url.startsWith('/warehouse-transfers/')) {
@@ -105,12 +106,14 @@ request.defaults.adapter = async config => {
     data = { stocktake: stocktakes.find(item => item.id === Number(url.split('/').at(-1))) }
   } else if (method === 'post' && url === '/warehouse-transfers') {
     transferPayload = JSON.parse(config.data)
-    const transfer = { ...transferPayload, id: 2, documentNo: 'DBT20261224000002', status: 'posted',
+    assert(!transferPayload.postStock, 'Transfer save must not request posting')
+    const transfer = { ...transferPayload, id: 2, documentNo: 'DBT20261224000002', status: 'draft', version: 1,
       createdBy: '测试库管', items: transferPayload.items.map(line => ({ ...products.find(product => product.balanceId === line.balanceId), id: line.balanceId, quantity: line.quantity })) }
     transfers.unshift(transfer)
     data = { transfer }
   } else if (method === 'post' && url === '/inventory-stocktakes') {
     stocktakePayload = JSON.parse(config.data)
+    assert(!stocktakePayload.postStock, 'Stocktake save must not request posting')
     if (awaitingStocktakeRefresh) {
       awaitingStocktakeRefresh = false
       products[1] = { ...products[1], bookQuantity: 7 }
@@ -123,9 +126,21 @@ request.defaults.adapter = async config => {
     }))
     const stocktake = { ...stocktakePayload, id: 20 + stocktakes.length,
       documentNo: 'PD20261224-0000' + (20 + stocktakes.length), createdBy: '测试库管',
-      status: stocktakePayload.postStock ? 'audited' : 'draft', items,
+      status: 'draft', version: 1, documentAttributeStockMerged: stocktakePayload.attributeStockMerged, items,
       countedItemCount: items.length, itemCount: items.length }
     stocktakes.unshift(stocktake)
+    data = { stocktake }
+  } else if (method === 'post' && url === '/warehouse-transfers/2/audit') {
+    const transfer = transfers.find(item => item.id === 2)
+    assert(transfer?.status === 'draft', 'Only a saved transfer can be audited')
+    same(JSON.parse(config.data), { version: transfer.version }, 'Transfer audit must use the saved version')
+    Object.assign(transfer, { status: 'posted', version: transfer.version + 1 })
+    data = { transfer }
+  } else if (method === 'post' && url === '/inventory-stocktakes/21/audit') {
+    const stocktake = stocktakes.find(item => item.id === 21)
+    assert(stocktake?.status === 'draft', 'Only a saved stocktake can be audited')
+    same(JSON.parse(config.data), { version: stocktake.version, attributeStockMerged: false }, 'Stocktake audit must use the saved version and stock mode')
+    Object.assign(stocktake, { status: 'audited', version: stocktake.version + 1 })
     data = { stocktake }
   } else throw new Error('Unexpected mock request: ' + method + ' ' + url)
   return { config, data: structuredClone(data), status: 200, statusText: 'OK', headers: {} }
@@ -212,7 +227,7 @@ const verifyTableLayout = async (table, storageKey, firstKey, secondKey) => {
 }
 
 try {
-  await mount('/transfers')
+  await mount('/transfers', true)
   await waitFor(() => findButton('DBT20261224000001'), 'Transfer list must load saved documents')
   assert(!visibleDialog() && !document.querySelector('[aria-label="调拨商品明细"]'), 'Transfer entry must start on the document list only')
   await click('新建调拨')
@@ -245,21 +260,28 @@ try {
   rawTransfer.click()
   await nextTick()
   await enter(quantity(dialog, '第 2 行调拨数量'), '2')
-  await click('保存并过账', dialog)
+  await click('保存调拨单', dialog)
   assert(dialog.querySelector('[role="alert"]')?.textContent.includes('不超过在库数量'), 'Transfer must reject quantity that exceeds source stock')
   assert(!countRequests('post', '/warehouse-transfers') && !confirmations.length, 'Invalid transfer must not confirm or send a write')
   await enter(quantity(dialog, '第 1 行调拨数量'), '3')
-  await click('保存并过账', dialog)
-  await waitFor(() => !visibleDialog() && findButton('DBT20261224000002'), 'Saved transfer must return to the document list')
-  same(transferPayload.items, [{ balanceId: 101, quantity: 3 }, { balanceId: 102, quantity: 2 }], 'Transfer must save just the selected stock lines')
+  assert(!findButton('审核', dialog) && !findButton('保存并过账', dialog), 'Transfer editor must only offer saving')
+  await click('保存调拨单', dialog)
+  const transferRow = () => documentRow('DBT20261224000002')
+  await waitFor(() => !visibleDialog() && transferRow(), 'Saved transfer must return to the document list')
+  same(transferPayload.items, [{ balanceId: 101, quantity: 3, remark: '' }, { balanceId: 102, quantity: 2, remark: '' }], 'Transfer must save just the selected stock lines')
   assert(transferPayload.sourceWarehouseId === 11 && transferPayload.destinationWarehouseId === 12, 'Transfer must save distinct warehouses')
-  assert(confirmations.length === 1 && confirmations[0].includes('一号仓') && confirmations[0].includes('二号仓'), 'Immediate posting must confirm the actual warehouses')
+  assert(transferPayload.attributeStockMerged === false, 'Transfer must save with the selected attribute stock mode')
+  assert(transferRow().textContent.includes('待审核') && !countRequests('post', '/warehouse-transfers/2/audit') && !confirmations.length,
+    'Saving a transfer must leave it pending without auditing or confirming posting')
+  await click('审核', transferRow())
+  await waitFor(() => transferRow()?.textContent.includes('已审核') && findButton('反审核', transferRow()), 'Transfer list must show the audited document')
+  assert(countRequests('post', '/warehouse-transfers/2/audit') === 1, 'Clicking audit must post the saved transfer once')
   await click('DBT20261224000002')
   dialog = await waitFor(visibleDialog, 'Saved transfer must reopen in the inline editor')
   await waitFor(() => dialog.textContent.includes('测试树脂'), 'Transfer detail must display the saved lines')
-  assert(dialog.textContent.includes('测试成品胶') && !findButton('保存并过账', dialog), 'Posted transfer must be displayed read-only')
+  assert(dialog.textContent.includes('测试成品胶') && !dialog.querySelector('button[type="submit"]'), 'Posted transfer must be displayed read-only')
   await click('关闭调拨单', dialog)
-  result.checks.push('transfer list-first, separate entry route without a write, type filters, line quantity validation, mixed save, and read-only reopening')
+  result.checks.push('transfer list-first, separate entry route without a write, type filters, line quantity validation, mixed draft save, list audit, and read-only reopening')
 
   await mount('/stocktakes', true)
   await waitFor(() => findButton('PD20261224-000020'), 'Stocktake list must load saved documents')
@@ -293,30 +315,36 @@ try {
   assert(columnOrder(rawCount.closest('table'))[0] === 'code', 'Stocktake picker must restore its customized order')
   rawCount.click()
   await nextTick()
-  await click('保存并过账', dialog)
+  await click('保存盘点单', dialog)
   assert(dialog.querySelector('[role="alert"]')?.textContent.includes('第 2 行实际数量'), 'Selected stocktake line must require an explicit count')
   assert(!countRequests('post', '/inventory-stocktakes'), 'Incomplete stocktake must not send a write')
   await enter(quantity(dialog, '第 2 行实际数量'), '0')
-  await click('保存并过账', dialog)
+  assert(!findButton('审核', dialog) && !findButton('保存并过账', dialog), 'Stocktake editor must only offer saving')
+  await click('保存盘点单', dialog)
   await waitFor(() => findButton('刷新账面数量', dialog), 'Changed stock must leave the dialog open with a recovery action')
   await click('刷新账面数量', dialog)
   await waitFor(() => {
-    const button = findButton('保存并过账', dialog)
+    const button = findButton('保存盘点单', dialog)
     return button && !button.disabled
   }, 'Refreshed stocktake can be saved again')
   assert(quantity(dialog, '第 1 行实际数量').value === '4' && quantity(dialog, '第 2 行实际数量').value === '0', 'Refreshing book stock must preserve the entered counts')
-  await click('保存并过账', dialog)
-  await waitFor(() => !visibleDialog() && findButton('PD20261224-000021'), 'Saved stocktake must return to the document list')
+  await click('保存盘点单', dialog)
+  const stocktakeRow = () => documentRow('PD20261224-000021')
+  await waitFor(() => !visibleDialog() && stocktakeRow(), 'Saved stocktake must return to the document list')
   same(stocktakePayload.items.map(item => [item.productType, item.productId, item.countedQuantity, item.bookQuantity]), [
     ['finished-product', 30, 4, 0], ['raw-material', 20, 0, 7]
   ], 'Stocktake must retain zero count and refreshed book quantity in the single document')
-  assert(stocktakePayload.postStock === true, 'Audit-authorized users must be able to save and post in one operation')
+  assert(stocktakeRow().textContent.includes('待审核') && !countRequests('post', '/inventory-stocktakes/21/audit'),
+    'Saving a stocktake must leave it pending even for an auditor')
+  await click('审核', stocktakeRow())
+  await waitFor(() => stocktakeRow()?.textContent.includes('已审核') && findButton('反审核', stocktakeRow()), 'Stocktake list must show the audited document')
+  assert(countRequests('post', '/inventory-stocktakes/21/audit') === 1, 'Clicking audit must post the saved stocktake once')
   await click('PD20261224-000021')
   dialog = await waitFor(visibleDialog, 'Saved stocktake must reopen in the inline editor')
   await waitFor(() => dialog.textContent.includes('零库存成品'), 'Stocktake detail must display the saved finished product')
   assert(dialog.textContent.includes('测试树脂') && !dialog.querySelector('button[type="submit"]'), 'Posted stocktake must be displayed read-only')
   await click('关闭盘点单', dialog)
-  result.checks.push('stocktake list-first, separate entry route, no precreated draft, mixed types with zero book/count, stock conflict recovery, and read-only reopening')
+  result.checks.push('stocktake list-first, separate entry route, no precreated draft, mixed types with zero book/count, stock conflict recovery, list audit, and read-only reopening')
 
   await mount('/stocktakes')
   await waitFor(() => findButton('新建盘点单') && !findButton('新建盘点单').disabled, 'Stocktake scope must load for ordinary clerk')
@@ -327,10 +355,10 @@ try {
   clerkProduct.click()
   await nextTick()
   await enter(quantity(dialog, '第 1 行实际数量'), '10')
-  assert(!findButton('保存并过账', dialog), 'Clerk without audit rights must not have a post action')
   await click('保存盘点单', dialog)
-  await waitFor(() => !visibleDialog() && findButton('PD20261224-000022'), 'Clerk must be able to save for review')
-  assert(stocktakePayload.postStock === false && document.querySelector('tbody').textContent.includes('待审核'), 'Clerk must save without posting stock')
+  const clerkRow = await waitFor(() => !visibleDialog() && documentRow('PD20261224-000022'), 'Clerk must be able to save for review')
+  assert(clerkRow.textContent.includes('待审核') && !findButton('审核', clerkRow) && !countRequests('post', '/inventory-stocktakes/22/audit'),
+    'Clerk must save for review without seeing the audit action')
   result.checks.push('stocktake audit permission, pending-review save')
   result.checks.push('blank product inputs, anchored pickers, complete stock columns, and persistent resize/reorder on all four tables')
 

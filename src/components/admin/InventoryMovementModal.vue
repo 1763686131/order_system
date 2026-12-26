@@ -165,7 +165,10 @@
                       <span v-else class="movement-muted">—</span>
                     </td>
                     <td v-if="showWarehouse" class="movement-warehouse">{{ movement.warehouseName || '—' }}</td>
-                    <td class="movement-purpose" :class="{ 'movement-muted': !movement.purpose }">{{ movement.purpose || '—' }}</td>
+                    <td class="movement-purpose" :class="{ 'movement-muted': !movement.purpose }">
+                      {{ movement.purpose || '—' }}
+                      <small v-if="movement.sourceDocumentDeleted" class="movement-archived">单据已删除</small>
+                    </td>
                     <td v-if="isFinishedProduct" class="movement-attribute" :title="movement.variantName || undefined">{{ movement.variantName || '—' }}</td>
                     <td class="movement-number">
                       <template v-if="movement.produced !== null">
@@ -190,6 +193,10 @@
                         <div><span>单据日期</span> {{ movement.documentDate || '—' }}</div>
                         <div><span>记账时间</span> {{ movement.createdAt || '—' }}</div>
                         <div><span>用途</span> {{ movement.purpose || '—' }}</div>
+                        <div v-if="movement.remark && movement.remark !== movement.purpose"><span>备注</span> {{ movement.remark }}</div>
+                        <RouterLink v-if="movement.documentRoute" class="movement-source-link" :to="movement.documentRoute" @click.stop="close">
+                          查看{{ movement.sourceDocumentDeleted ? '已删除单据' : '来源单据' }}
+                        </RouterLink>
                       </div>
                     </td>
                   </tr>
@@ -241,6 +248,9 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, Package, Search, X } from '@lucide/vue'
+import { RouterLink } from 'vue-router'
+import { useUserStore } from '@/stores/user'
+import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
 import { copyToClipboard } from '@/utils/tools'
 
 const props = defineProps({
@@ -254,6 +264,7 @@ const props = defineProps({
   error: { type: String, default: '' }
 })
 const emit = defineEmits(['close', 'query-change'])
+const userStore = useUserStore()
 const dialog = ref(null)
 const closeButton = ref(null)
 const searchInput = ref(null)
@@ -272,6 +283,27 @@ const formatSigned = value => `${value > 0 ? '+' : ''}${formatNumber(value)}`
 const nullableNumber = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value)
 const quantityTone = quantity => quantity > 0 ? 'movement-in' : quantity < 0 ? 'movement-out' : ''
 const materialUnit = computed(() => props.item?.unit === '未设置' ? '' : props.item?.unit || '')
+const inventoryRoutePermissions = ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY
+const sourceLabels = {
+  sales_shipment: '销售发货',
+  sales_shipment_reversal: '撤销发货',
+  sales_return: '销售退货',
+  stocktake: '库存盘点',
+  stocktake_reversal: '盘点反审核',
+  warehouse_transfer: '仓库调拨',
+  warehouse_transfer_reversal: '调拨反审核'
+}
+
+function sourceDocumentRoute(record) {
+  const id = Number(record.sourceDocumentId)
+  if (!Number.isSafeInteger(id) || id <= 0) return null
+  const params = { id: String(id) }
+  if (['stocktake', 'stocktake_reversal'].includes(record.sourceType) &&
+    userStore.hasPerm(inventoryRoutePermissions.STOCKTAKES)) return { name: 'admin-inventory-stocktake-detail', params }
+  if (['warehouse_transfer', 'warehouse_transfer_reversal'].includes(record.sourceType) &&
+    userStore.hasPerm(inventoryRoutePermissions.TRANSFERS)) return { name: 'admin-inventory-transfer-detail', params }
+  return null
+}
 
 const filteredRecords = computed(() => props.records.map(record => {
   const incoming = record.movementType === 'in'
@@ -290,8 +322,8 @@ const filteredRecords = computed(() => props.records.map(record => {
     delta,
     balanceAfter,
     balanceBefore: balanceAfter === null ? null : balanceAfter - delta,
-    purpose: ({ sales_shipment: '销售发货', sales_shipment_reversal: '撤销发货', sales_return: '销售退货' })[record.sourceType]
-      || String(record.remark || '').trim(),
+    purpose: sourceLabels[record.sourceType] || String(record.remark || '').trim(),
+    documentRoute: sourceDocumentRoute(record),
     produced: !incoming && produced > 0 ? produced : null
   }
 }))
@@ -787,6 +819,8 @@ td.movement-number { font: 500 12px var(--number-font); }
 .movement-warehouse,
 .movement-purpose { padding-block: 8px !important; overflow-wrap: anywhere; }
 .movement-attribute { overflow: hidden; color: var(--secondary); text-overflow: ellipsis; white-space: nowrap; }
+.movement-archived { display: block; color: var(--muted); font-size: 11px; }
+.movement-source-link { color: var(--accent); font-weight: 600; text-underline-offset: 3px; }
 
 .movement-detail-row td { padding: 0 14px 12px; background: #f8fafb; border-bottom: 1px solid var(--border); }
 .movement-line-detail {

@@ -10,12 +10,12 @@
           </div>
         </div>
         <div class="record-actions">
-          <button class="list-button" type="button" :disabled="loading || loadingScope || deleting" @click="refresh">
+          <button class="list-button" type="button" :disabled="loading || loadingScope || changingRecords" @click="refresh">
             <RefreshCw :size="15" aria-hidden="true" />刷新
           </button>
-          <button v-if="selectedDeletableIds.length" class="list-button danger" type="button"
-            :disabled="deleting || loading || loadingScope" @click="deleteSelected">
-            <Trash2 :size="15" aria-hidden="true" />删除（{{ selectedDeletableIds.length }}）
+          <button v-if="selectedRecords.length" class="list-button danger" type="button"
+            :disabled="changingRecords || loading || loadingScope" @click="deleteSelected">
+            <Trash2 :size="15" aria-hidden="true" />删除（{{ selectedRecords.length }}）
           </button>
           <button class="list-button primary" type="button" :disabled="loadingScope" @click="openNewEntry">
             <Plus :size="16" aria-hidden="true" />新建盘点单
@@ -39,15 +39,19 @@
           <span>状态</span>
           <select v-model="filter.status">
             <option value="">全部状态</option>
-            <option value="draft">未过账</option>
-            <option value="audited">已过账</option>
+            <option value="draft">未审核</option>
+            <option value="audited">已审核</option>
           </select>
         </label>
       </div>
 
       <p v-if="notice" class="page-message success" role="status">{{ notice }}</p>
       <p v-if="scopeError" class="page-message error" role="alert">{{ scopeError }}</p>
-      <p v-if="listError" class="page-message error" role="alert">{{ listError }}</p>
+      <div v-if="listError" class="page-message error">
+        <span role="alert">{{ listError }}</span>
+        <button v-if="recountConflict" class="record-link recount-link" type="button"
+          @click="openRecord(recountConflict.documentId, recountConflict.itemId)">打开单据重新盘点</button>
+      </div>
 
       <div class="list-scroll" :aria-busy="loading">
         <table v-table-layout="{ storageKey: 'inventory-stocktakes-list', resizeMode: 'fit', minWidth: 52 }" class="record-table" aria-label="盘点单据">
@@ -65,8 +69,8 @@
           <thead>
             <tr>
               <th data-column-key="selection" data-column-fixed="start" data-column-hideable="false" data-resizable="false" class="selection-cell" scope="col">
-                <input type="checkbox" aria-label="选择全部未审核盘点单" :checked="isAllSelected"
-                  :indeterminate="isPartiallySelected" :disabled="!selectableRecords.length" @change="toggleSelectAll" />
+                <input type="checkbox" aria-label="选择全部可删除盘点单" :checked="isAllSelected"
+                  :indeterminate="isPartiallySelected" :disabled="changingRecords || !selectableRecords.length" @change="toggleSelectAll" />
               </th>
               <th data-column-key="document-no" scope="col" :aria-sort="sortKey === 'document-no' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'">
                 <button class="sort-button" type="button" :aria-label="sortLabel('document-no')" @click="toggleSort('document-no')">
@@ -93,9 +97,9 @@
             </tr>
             <tr v-for="record in filteredRecords" :key="record.id">
               <td data-column-key="selection" class="selection-cell" @click.stop>
-                <input type="checkbox" :checked="isSelected(record.id)" :disabled="record.status === 'audited'"
+                <input type="checkbox" :checked="isSelected(record.id)" :disabled="changingRecords || !canDelete(record)"
                   :aria-label="'选择盘点单 ' + record.documentNo"
-                  :title="record.status === 'audited' ? '已审核单据不能删除' : '选择此盘点单'"
+                  :title="record.status === 'audited' ? (canDelete(record) ? '删除时保留库存及流水' : '需要审核权限') : '选择此盘点单'"
                   @change="toggleSelection(record.id)" />
               </td>
               <td data-column-key="document-no"><button class="record-link document-no" type="button" @click="openRecord(record.id)">{{ record.documentNo }}</button></td>
@@ -107,10 +111,13 @@
               <td data-column-key="remark"><span class="remark-preview" :title="record.remark">{{ record.remark || '—' }}</span></td>
               <td data-column-key="actions">
                 <div class="action-buttons">
-                <button v-if="canAudit(record)" class="record-link audit-link" type="button" :disabled="auditBusy === record.id" @click="auditRecord(record)">
-                  {{ auditBusy === record.id ? '审核中…' : '审核' }}
-                </button>
-                <button class="record-link" type="button" @click="openRecord(record.id)">{{ record.status === 'audited' ? '查看' : '打开单据' }}</button>
+                  <button v-if="canAudit(record)" class="record-link audit-link" type="button" :disabled="changingRecords || loading" @click="reviewRecord(record)">
+                    {{ auditBusy === record.id ? '审核中…' : '审核' }}
+                  </button>
+                  <button v-else-if="canReview && record.status === 'audited'" class="record-link audit-link" type="button" :disabled="changingRecords || loading" @click="reviewRecord(record, true)">
+                    {{ auditBusy === record.id ? '反审核中…' : '反审核' }}
+                  </button>
+                  <button class="record-link" type="button" @click="openRecord(record.id)">{{ record.status === 'audited' ? '查看' : '打开单据' }}</button>
                 </div>
               </td>
             </tr>
@@ -139,11 +146,14 @@ const filter = reactive({ keyword: '', storeId: null, status: '' })
 const loading = ref(false)
 const loadingScope = ref(false)
 const listError = ref('')
+const recountConflict = ref(null)
 const scopeError = ref('')
 const notice = ref('')
 const selectedIds = ref([])
 const deleting = ref(false)
 const auditBusy = ref(null)
+const changingRecords = computed(() => deleting.value || auditBusy.value !== null)
+const canReview = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.audit'))
 const sortKey = ref('date')
 const sortOrder = ref('desc')
 
@@ -165,13 +175,12 @@ const filteredRecords = computed(() => {
     return sortOrder.value === 'asc' ? comparison : -comparison
   })
 })
-const selectableRecords = computed(() => filteredRecords.value.filter(record => record.status !== 'audited'))
-const selectedDeletableIds = computed(() => selectedIds.value.filter(id =>
-  records.value.some(record => record.id === id && record.status !== 'audited')))
+const selectableRecords = computed(() => filteredRecords.value.filter(canDelete))
+const selectedRecords = computed(() => selectableRecords.value.filter(record => isSelected(record.id)))
 const isAllSelected = computed(() => selectableRecords.value.length > 0 &&
   selectableRecords.value.every(record => selectedIds.value.includes(record.id)))
 const isPartiallySelected = computed(() => {
-  const selected = selectableRecords.value.filter(record => selectedIds.value.includes(record.id)).length
+  const selected = selectedRecords.value.length
   return selected > 0 && selected < selectableRecords.value.length
 })
 
@@ -182,13 +191,15 @@ function warehouseName(id) {
   return warehouses.value.find(warehouse => Number(warehouse.id) === Number(id))?.name || (id ? `仓库 #${id}` : '—')
 }
 function statusLabel(record) {
-  if (record.status === 'audited') return '已过账'
-  return record.itemCount > 0 && record.countedItemCount === record.itemCount ? '待审核' : '未过账'
+  if (record.status === 'audited') return '已审核'
+  return record.itemCount > 0 && record.countedItemCount === record.itemCount ? '待审核' : '未录完'
 }
 function canAudit(record) {
-  return record.status !== 'audited' &&
-    record.itemCount > 0 && record.countedItemCount === record.itemCount &&
-    userStore.hasPerm('admin.inventory.stock_inbound.audit')
+  return canReview.value && record.status === 'draft' &&
+    record.itemCount > 0 && record.countedItemCount === record.itemCount
+}
+function canDelete(record) {
+  return record.status !== 'audited' || canReview.value
 }
 function isSelected(id) {
   return selectedIds.value.includes(id)
@@ -215,34 +226,53 @@ function sortLabel(key) {
   const label = key === 'date' ? '单据日期' : '单据编号'
   return label + '，当前' + (sortKey.value === key ? (sortOrder.value === 'asc' ? '升序' : '降序') : '未排序') + '，点击切换'
 }
-async function auditRecord(record) {
-  if (!canAudit(record) || auditBusy.value) return
+async function reviewRecord(record, reverse = false) {
+  if (changingRecords.value || loading.value) return
+  if (reverse ? !canReview.value || record.status !== 'audited' : !canAudit(record)) return
+  if (reverse && !window.confirm(`反审核盘点单「${record.documentNo}」？本单的库存调整将被冲回，原流水会保留。`)) return
   auditBusy.value = record.id
+  listError.value = ''
+  recountConflict.value = null
+  notice.value = ''
   try {
-    const result = await request.post('/inventory-stocktakes/' + record.id + '/audit', { version: record.version })
+    const action = reverse ? 'un-audit' : 'audit'
+    const result = await request.post(`/inventory-stocktakes/${record.id}/${action}`, {
+      version: record.version, attributeStockMerged: record.attributeStockMerged
+    })
     const updated = result?.stocktake
     if (updated) {
       const index = records.value.findIndex(item => item.id === record.id)
       if (index >= 0) records.value.splice(index, 1, updated)
     }
     selectedIds.value = selectedIds.value.filter(id => id !== record.id)
-    notice.value = '盘点单 ' + record.documentNo + ' 已审核。'
+    notice.value = `盘点单 ${record.documentNo} ${reverse ? '已反审核，库存调整已冲回' : '已审核，盘点差异已过账'}。`
   } catch (error) {
-    listError.value = error?.response?.data?.message || '盘点审核失败，请刷新后重试。'
+    const issue = error?.response?.data
+    listError.value = issue?.message || `盘点${reverse ? '反审核' : '审核'}失败，请刷新后重试。`
+    if (!reverse && issue?.code === 'STOCKTAKE_ALREADY_ADJUSTED' && issue.itemId) {
+      recountConflict.value = { documentId: record.id, itemId: issue.itemId }
+    }
   } finally {
     auditBusy.value = null
   }
 }
 async function deleteSelected() {
-  const ids = selectedDeletableIds.value
-  if (!ids.length || deleting.value) return
-  if (!window.confirm('确定删除选中的 ' + ids.length + ' 张未审核盘点单吗？')) return
+  const selection = selectedRecords.value
+  if (!selection.length || changingRecords.value || loading.value) return
+  const audited = selection.filter(record => record.status === 'audited').length
+  const warning = audited ? `\n其中 ${audited} 张已审核，删除后保留库存和流水。需要冲回库存时，请先反审核。` : ''
+  const ids = selection.map(record => record.id)
+  if (!window.confirm(`确定删除选中的 ${ids.length} 张盘点单吗？${warning}`)) return
   deleting.value = true
+  listError.value = ''
+  recountConflict.value = null
+  notice.value = ''
   try {
-    await request.post('/inventory-stocktakes/bulk-delete', { ids })
+    const versions = Object.fromEntries(selection.map(record => [record.id, record.version]))
+    await request.post('/inventory-stocktakes/bulk-delete', { ids, versions })
     records.value = records.value.filter(record => !ids.includes(record.id))
     selectedIds.value = selectedIds.value.filter(id => !ids.includes(id))
-    notice.value = '已删除 ' + ids.length + ' 张盘点单。'
+    notice.value = `已删除 ${ids.length} 张盘点单。${audited ? '已审核单据的库存和流水已保留。' : ''}`
   } catch (error) {
     listError.value = error?.response?.data?.message || '删除盘点单失败，请刷新后重试。'
   } finally {
@@ -266,6 +296,7 @@ async function loadRecords() {
   if (loading.value) return
   loading.value = true
   listError.value = ''
+  recountConflict.value = null
   try {
     const result = await request.get('/inventory-stocktakes')
     records.value = Array.isArray(result?.items) ? result.items : []
@@ -286,19 +317,18 @@ function openNewEntry() {
     query: { ...route.query }
   })
 }
-function openRecord(id) {
+function openRecord(id, recountItemId) {
   router.push({
     name: 'admin-inventory-stocktake-detail',
-    params: { id: String(id) }
+    params: { id: String(id) },
+    query: recountItemId ? { recountItemId: String(recountItemId) } : {}
   })
 }
 
 onMounted(async () => {
   await refresh()
   if (route.query.saved) {
-    notice.value = route.query.status === 'audited'
-      ? `盘点单 ${route.query.saved} 已过账。`
-      : `盘点单 ${route.query.saved} 已保存。`
+    notice.value = `盘点单 ${route.query.saved} 已保存，待审核。`
   }
 })
 </script>
@@ -350,6 +380,7 @@ onMounted(async () => {
 .page-message { margin: 0 16px 10px; padding: 8px 10px; border-radius: 5px; font-size: 12px; }
 .page-message.success { background: #e8f7f0; color: #16694d; }
 .page-message.error { background: #fff0ef; color: #a72e24; }
+.recount-link { margin-inline-start: 10px; }
 @media (max-width: 560px) {
   .record-header, .filters { padding: 10px 12px; }
   .search { width: 100%; }

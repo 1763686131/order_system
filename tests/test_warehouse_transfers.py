@@ -8,7 +8,9 @@ from flask import Flask, g
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from routes.warehouse_transfers import _create_transfer, _ensure_schema, warehouse_transfers_bp
+from routes.warehouse_transfers import (
+    _audit_transfer, _create_transfer, _ensure_schema, _get_transfer_row, warehouse_transfers_bp,
+)
 from routes.stock_inbounds import stock_inbounds_bp
 from utils import db
 from utils.base_schema import initialize_base_schema
@@ -84,13 +86,13 @@ class WarehouseTransferTests(unittest.TestCase):
             **overrides,
         }
 
-    def _client(self):
+    def _client(self, user=None):
         app = Flask(__name__)
         app.testing = True
 
         @app.before_request
         def set_user():
-            g.current_user = {
+            g.current_user = user if user is not None else {
                 "id": 1, "displayName": "管理员", "username": "admin",
                 "canAccessAdmin": True, "isSuperAdmin": True,
             }
@@ -98,14 +100,223 @@ class WarehouseTransferTests(unittest.TestCase):
         app.register_blueprint(warehouse_transfers_bp)
         return app.test_client()
 
+    def _audit_saved_transfer(self, client, transfer):
+        self.assertEqual(transfer["status"], "draft")
+        response = client.post(
+            f"/api/warehouse-transfers/{transfer['id']}/audit", json={"version": transfer["version"]}
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        return response.get_json()["transfer"]
+
+    def _audit_in_transaction(self, conn, transfer):
+        with Flask(__name__).test_request_context():
+            g.current_user = self.user
+            return _audit_transfer(conn, _get_transfer_row(conn, transfer["id"]))
+
+    def _ledger(self, document_no):
+        with db.get_db() as conn:
+            balances = conn.execute(
+                "SELECT warehouse_id, quantity FROM stock_balances "
+                "WHERE product_type = 'finished-product' AND product_id = 1 ORDER BY warehouse_id"
+            ).fetchall()
+            movements = conn.execute(
+                "SELECT source_type, movement_type, warehouse_id, quantity FROM stock_movements "
+                "WHERE source_document_no = ? ORDER BY id", (document_no,)
+            ).fetchall()
+        return [tuple(row) for row in balances], [tuple(row) for row in movements]
+
+    def test_draft_audit_reverse_reaudit_and_delete_leave_a_complete_history(self):
+        client = self._client()
+        response = client.post("/api/warehouse-transfers", json=self._payload(postStock=True))
+        self.assertEqual(response.status_code, 201, response.get_json())
+        draft = response.get_json()["transfer"]
+        base = f"/api/warehouse-transfers/{draft['id']}"
+        self.assertEqual(self._ledger(draft["documentNo"]), ([(1, 10), (2, 2)], []))
+        posted = self._audit_saved_transfer(client, draft)
+        movements = [("warehouse_transfer", "out", 1, 4), ("warehouse_transfer", "in", 2, 4)]
+        self.assertEqual(self._ledger(draft["documentNo"]), ([(1, 6), (2, 6)], movements))
+        repeated = client.post(base + "/audit", json={"version": draft["version"]})
+        self.assertEqual(repeated.status_code, 200, repeated.get_json())
+        self.assertEqual(self._ledger(draft["documentNo"])[1], movements)
+
+        response = client.post(base + "/un-audit", json={"version": posted["version"]})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        reversed_document = response.get_json()["transfer"]
+        reversal = [
+            ("warehouse_transfer_reversal", "in", 1, 4),
+            ("warehouse_transfer_reversal", "out", 2, 4),
+        ]
+        self.assertEqual(reversed_document["status"], "draft")
+        self.assertEqual(self._ledger(draft["documentNo"]), ([(1, 10), (2, 2)], movements + reversal))
+        duplicate = client.post(base + "/un-audit", json={"version": posted["version"]})
+        self.assertEqual(duplicate.status_code, 200, duplicate.get_json())
+        posted_again = self._audit_saved_transfer(client, reversed_document)
+        stale = client.post(base + "/un-audit", json={"version": posted["version"]})
+        self.assertEqual(stale.status_code, 409, stale.get_json())
+        response = client.post(base + "/un-audit", json={"version": posted_again["version"]})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        reversed_again = response.get_json()["transfer"]
+        deleted = client.post(base + "/delete", json={"version": reversed_again["version"]})
+        self.assertEqual(deleted.status_code, 200, deleted.get_json())
+        self.assertEqual(self._ledger(draft["documentNo"]), ([(1, 10), (2, 2)], (movements + reversal) * 2))
+        self.assertTrue(client.get(base).get_json()["transfer"]["isDeleted"])
+
+    def test_archiving_a_posted_transfer_does_not_reverse_its_inventory(self):
+        client = self._client()
+        draft = client.post("/api/warehouse-transfers", json=self._payload()).get_json()["transfer"]
+        posted = self._audit_saved_transfer(client, draft)
+        recorded_ledger = self._ledger(posted["documentNo"])
+        base = f"/api/warehouse-transfers/{posted['id']}"
+        deleted = client.post("/api/warehouse-transfers/bulk-delete", json={
+            "ids": [posted["id"]], "versions": {str(posted["id"]): posted["version"]},
+        })
+        self.assertEqual(deleted.status_code, 200, deleted.get_json())
+        self.assertEqual(deleted.get_json()["deletedCount"], 1)
+        self.assertEqual(client.get("/api/warehouse-transfers").get_json()["items"], [])
+        history = client.get(base).get_json()["transfer"]
+        self.assertTrue(history["isDeleted"])
+        self.assertEqual(history["status"], "posted")
+        cannot_reverse = client.post(base + "/un-audit", json={"version": history["version"]})
+        self.assertEqual(cannot_reverse.status_code, 409, cannot_reverse.get_json())
+        self.assertEqual(self._ledger(posted["documentNo"]), recorded_ledger)
+        retry = client.post("/api/warehouse-transfers", json=self._payload())
+        self.assertEqual(retry.status_code, 409, retry.get_json())
+
+    def test_entry_permission_cannot_audit_reverse_or_archive_a_posted_transfer(self):
+        operator = self._client({
+            **self.user, "canAccessAdmin": True, "permissions": ["admin.route.inventory.transfers"],
+        })
+        created = operator.post("/api/warehouse-transfers", json=self._payload())
+        self.assertEqual(created.status_code, 201, created.get_json())
+        draft = created.get_json()["transfer"]
+        base = f"/api/warehouse-transfers/{draft['id']}"
+        denied = operator.post(base + "/audit", json={"version": draft["version"]})
+        self.assertEqual(denied.status_code, 403, denied.get_json())
+
+        posted = self._audit_saved_transfer(self._client(), draft)
+        for action in ("un-audit", "delete"):
+            denied = operator.post(base + "/" + action, json={"version": posted["version"]})
+            self.assertEqual(denied.status_code, 403, denied.get_json())
+        self.assertEqual(self._ledger(posted["documentNo"])[0], [(1, 6), (2, 6)])
+
+    def test_audit_and_reverse_revalidate_live_stock_and_leave_no_partial_movements(self):
+        client = self._client()
+        draft = client.post("/api/warehouse-transfers", json=self._payload()).get_json()["transfer"]
+        base = f"/api/warehouse-transfers/{draft['id']}"
+        with db.get_db() as conn:
+            conn.execute("UPDATE stock_balances SET quantity = 3 WHERE warehouse_id = 1")
+        failed_audit = client.post(base + "/audit", json={"version": draft["version"]})
+        self.assertEqual(failed_audit.status_code, 409, failed_audit.get_json())
+        self.assertEqual(self._ledger(draft["documentNo"]), ([(1, 3), (2, 2)], []))
+        self.assertEqual(client.get(base).get_json()["transfer"]["status"], "draft")
+
+        with db.get_db() as conn:
+            conn.execute("UPDATE stock_balances SET quantity = 10 WHERE warehouse_id = 1")
+        posted = self._audit_saved_transfer(client, draft)
+        with db.get_db() as conn:
+            conn.execute("UPDATE stock_balances SET quantity = 3 WHERE warehouse_id = 2")
+        before = self._ledger(draft["documentNo"])
+        failed_reverse = client.post(base + "/un-audit", json={"version": posted["version"]})
+        self.assertEqual(failed_reverse.status_code, 409, failed_reverse.get_json())
+        self.assertEqual(self._ledger(draft["documentNo"]), before)
+        self.assertEqual(client.get(base).get_json()["transfer"]["status"], "posted")
+
+    def test_audit_uses_the_saved_physical_allocation_instead_of_reallocating_a_lot(self):
+        client = self._client()
+        with db.get_db() as conn:
+            conn.execute(
+                """INSERT INTO stock_balances (
+                    product_type, product_id, variant_id, warehouse_id, store_id,
+                    bin_code, batch_no, quantity
+                ) VALUES ('finished-product', 1, 9, 1, 1, 'A-01', 'B-1', 5)"""
+            )
+        draft = client.post("/api/warehouse-transfers", json=self._payload(items=[{"balanceId": 1, "quantity": 4}])).get_json()["transfer"]
+        with db.get_db() as conn:
+            conn.execute("UPDATE stock_balances SET quantity = 2 WHERE id = 1")
+            conn.execute("UPDATE stock_balances SET quantity = 13 WHERE variant_id = 9")
+        base = f"/api/warehouse-transfers/{draft['id']}"
+        response = client.post(base + "/audit", json={"version": draft["version"]})
+        self.assertEqual(response.status_code, 409, response.get_json())
+        self.assertEqual(self._ledger(draft["documentNo"])[1], [])
+        self.assertEqual(client.get(base).get_json()["transfer"]["status"], "draft")
+
+    def test_reverse_requires_the_same_attribute_stock_mode_as_audit(self):
+        client = self._client()
+        draft = client.post("/api/warehouse-transfers", json=self._payload()).get_json()["transfer"]
+        posted = self._audit_saved_transfer(client, draft)
+        with db.get_db() as conn:
+            set_setting(ATTRIBUTE_STOCK_MERGED_KEY, "0", conn=conn)
+        base = f"/api/warehouse-transfers/{draft['id']}"
+        before = self._ledger(draft["documentNo"])
+        response = client.post(base + "/un-audit", json={"version": posted["version"]})
+        self.assertEqual(response.status_code, 409, response.get_json())
+        self.assertEqual(response.get_json().get("code"), "TRANSFER_STOCK_MODE_CHANGED")
+        self.assertEqual(self._ledger(draft["documentNo"]), before)
+        self.assertEqual(client.get(base).get_json()["transfer"]["status"], "posted")
+
+    def test_legacy_posted_schema_is_upgraded_without_losing_identity_and_movements(self):
+        with db.get_db() as conn:
+            conn.execute("""
+                CREATE TABLE warehouse_transfers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, document_no TEXT NOT NULL UNIQUE,
+                    store_id INTEGER NOT NULL, source_warehouse_id INTEGER NOT NULL,
+                    destination_warehouse_id INTEGER NOT NULL, document_date TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK (status IN ('posted', 'cancelled')),
+                    remark TEXT, created_by TEXT, request_key TEXT UNIQUE, created_at TEXT
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE warehouse_transfer_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, transfer_id INTEGER NOT NULL
+                    REFERENCES warehouse_transfers(id) ON DELETE CASCADE, line_no INTEGER NOT NULL,
+                    product_type TEXT NOT NULL, product_id INTEGER NOT NULL,
+                    variant_id INTEGER NOT NULL DEFAULT 0, bin_code TEXT NOT NULL, batch_no TEXT NOT NULL,
+                    quantity REAL NOT NULL, unit_price REAL NOT NULL, UNIQUE (transfer_id, line_no)
+                )
+            """)
+            conn.execute("""
+                INSERT INTO warehouse_transfers VALUES
+                    (41, 'DB-LEGACY', 1, 1, 2, '2026-12-22', 'posted', '历史备注',
+                     '旧制单人', 'old-request', '2026-12-22 12:00:00')
+            """)
+            conn.execute("""
+                INSERT INTO warehouse_transfer_items VALUES
+                    (71, 41, 1, 'finished-product', 1, 0, 'A-01', 'B-1', 4, 5)
+            """)
+            conn.execute("UPDATE stock_balances SET quantity = 6")
+            conn.executemany("""
+                INSERT INTO stock_movements (
+                    movement_type, receipt_type, source_type, source_document_id, source_document_no,
+                    source_item_id, product_type, product_id, warehouse_id, store_id,
+                    bin_code, batch_no, quantity, unit_price, total_amount
+                ) VALUES (?, 'finished-product', 'warehouse_transfer', 41, 'DB-LEGACY',
+                          71, 'finished-product', 1, ?, 1, 'A-01', 'B-1', 4, 5, 20)
+            """, [("out", 1), ("in", 2)])
+
+        client = self._client()
+        base = "/api/warehouse-transfers/41"
+        legacy = client.get(base).get_json()["transfer"]
+        self.assertEqual((legacy["id"], legacy["status"], legacy["remark"]), (41, "posted", "历史备注"))
+        self.assertEqual((legacy["items"][0]["id"], legacy["items"][0]["remark"]), (71, ""))
+        reversed_result = client.post(base + "/un-audit", json={"version": legacy["version"]})
+        self.assertEqual(reversed_result.status_code, 200, reversed_result.get_json())
+        self.assertEqual(self._ledger("DB-LEGACY")[0], [(1, 10), (2, 2)])
+        draft = client.post("/api/warehouse-transfers", json=self._payload()).get_json()["transfer"]
+        self.assertGreater(draft["id"], 41)
+        self.assertGreater(draft["items"][0]["id"], 71)
+
     def test_posts_two_traceable_movements_and_preserves_total_quantity(self):
         with db.get_db() as conn:
             _ensure_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
             transfer, created = _create_transfer(conn, self.user, self._payload())
             self.assertTrue(created)
-            self.assertEqual(transfer["status"], "posted")
+            self.assertEqual(transfer["status"], "draft")
             self.assertEqual(transfer["items"][0]["productName"], "商品甲")
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM stock_movements WHERE source_type='warehouse_transfer'"
+            ).fetchone()[0], 0)
+            self.assertEqual(self._audit_in_transaction(conn, transfer)["status"], "posted")
             self.assertEqual(transfer["items"][0]["unitPrice"], 5)
 
             balances = conn.execute(
@@ -133,8 +344,12 @@ class WarehouseTransferTests(unittest.TestCase):
     def test_rejects_other_store_scope_and_insufficient_stock_without_writes(self):
         with db.get_db() as conn:
             _ensure_schema(conn)
-            with self.assertRaisesRegex(ValueError, "同一门店"):
+            with self.assertRaisesRegex(PermissionError, "无权操作调出或调入仓库"):
                 _create_transfer(conn, self.user, self._payload(destinationWarehouseId=3))
+            with self.assertRaisesRegex(ValueError, "同一门店"):
+                _create_transfer(
+                    conn, {**self.user, "warehouseIds": [1, 2, 3]}, self._payload(destinationWarehouseId=3)
+                )
             with self.assertRaisesRegex(ValueError, "超过"):
                 _create_transfer(conn, self.user, self._payload(items=[{"balanceId": 1, "quantity": 11}]))
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM warehouse_transfers").fetchone()[0], 0)
@@ -165,7 +380,7 @@ class WarehouseTransferTests(unittest.TestCase):
                 conn, self.user, self._payload(items=[{"balanceId": 1, "quantity": 1}])
             )
             self.assertTrue(created)
-            self.assertEqual(transfer["status"], "posted")
+            self.assertEqual(self._audit_in_transaction(conn, transfer)["status"], "posted")
             with self.assertRaisesRegex(ValueError, "销售预占"):
                 _create_transfer(conn, self.user, self._payload(
                     requestKey="second-request", items=[{"balanceId": 1, "quantity": 5}]
@@ -236,6 +451,7 @@ class WarehouseTransferTests(unittest.TestCase):
             ],
         ))
         self.assertEqual(response.status_code, 201, response.get_json())
+        self._audit_saved_transfer(client, response.get_json()["transfer"])
         document = response.get_json()["transfer"]
         self.assertEqual(document["remark"], "整单调拨说明")
         self.assertEqual([line["remark"] for line in document["items"]], ["首行搬运说明", ""])
@@ -350,6 +566,7 @@ class WarehouseTransferTests(unittest.TestCase):
 
         response = post([item])
         self.assertEqual(response.status_code, 201, response.get_json())
+        self._audit_saved_transfer(client, response.get_json()["transfer"])
         transfer_id = response.get_json()["transfer"]["id"]
         response = client.get(f"/api/warehouse-transfers/{transfer_id}")
         self.assertEqual(response.status_code, 200, response.get_json())
@@ -403,6 +620,7 @@ class WarehouseTransferTests(unittest.TestCase):
             items=[{"balanceId": second_id, "quantity": 2}, {"balanceId": first_id, "quantity": 4}],
         ))
         self.assertEqual(response.status_code, 201, response.get_json())
+        self._audit_saved_transfer(client, response.get_json()["transfer"])
         lines = response.get_json()["transfer"]["items"]
         self.assertEqual([(line["variantId"], line["quantity"]) for line in lines], [(0, 2), (0, 4)])
         with db.get_db() as conn:
@@ -421,6 +639,7 @@ class WarehouseTransferTests(unittest.TestCase):
         payload = self._payload(attributeStockMerged=True)
         response = client.post("/api/warehouse-transfers", json=payload)
         self.assertEqual(response.status_code, 201, response.get_json())
+        self._audit_saved_transfer(client, response.get_json()["transfer"])
         transfer_id = response.get_json()["transfer"]["id"]
         with db.get_db() as conn:
             # A document created before shared inventory stopped storing a selected variant.
@@ -463,6 +682,7 @@ class WarehouseTransferTests(unittest.TestCase):
             attributeStockMerged=True, items=[{"balanceId": balance["balanceId"], "quantity": balance["quantity"]}],
         ))
         self.assertEqual(response.status_code, 201, response.get_json())
+        self._audit_saved_transfer(client, response.get_json()["transfer"])
         self.assertEqual(response.get_json()["transfer"]["items"][0]["quantity"], 0.1)
         with db.get_db() as conn:
             remaining = conn.execute("SELECT quantity FROM stock_balances WHERE id = 1").fetchone()[0]
@@ -476,6 +696,7 @@ class WarehouseTransferTests(unittest.TestCase):
             _ensure_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
             transfer, _ = _create_transfer(conn, self.user, self._payload(documentDate="2026-12-02"))
+            self._audit_in_transaction(conn, transfer)
 
         app = Flask(__name__)
         app.testing = True

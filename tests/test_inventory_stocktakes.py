@@ -13,7 +13,7 @@ from utils import db
 from utils.base_schema import initialize_base_schema
 from utils.document_numbers import save_document_number_rules
 from utils.permission_catalog import ADMIN_AUDIT_NOTIFICATION_PERMISSIONS, ADMIN_ROUTE_BRANCH_PERMISSIONS
-from utils.system_settings import ATTRIBUTE_STOCK_MERGED_KEY, set_setting
+from utils.system_settings import ALLOW_NEGATIVE_STOCK_KEY, ATTRIBUTE_STOCK_MERGED_KEY, set_setting
 
 
 class InventoryStocktakeTests(unittest.TestCase):
@@ -181,7 +181,7 @@ class InventoryStocktakeTests(unittest.TestCase):
                 ('[{"id": 12, "name": "红色"}, {"id": 13, "name": "蓝色"}]',),
             )
 
-    def _selected_payload(self, *items, request_key="selected-count-1", posted=True):
+    def _selected_payload(self, *items, request_key="selected-count-1", posted=False):
         return {
             "storeId": 1,
             "warehouseId": 1,
@@ -215,7 +215,16 @@ class InventoryStocktakeTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 403)
 
-    def test_selected_save_posts_only_entered_rows_and_is_idempotent(self):
+    def _review(self, record, *, reverse=False):
+        action = "un-audit" if reverse else "audit"
+        response = self.client.post(
+            f"/api/inventory-stocktakes/{record['id']}/{action}",
+            json={"version": record["version"]},
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        return response.get_json()["stocktake"]
+
+    def test_selected_save_is_idempotent_and_only_audit_posts_entered_rows(self):
         self._seed_finished(100)
         self._seed_finished(18, product=2)
         self._seed_raw(7)
@@ -226,7 +235,13 @@ class InventoryStocktakeTests(unittest.TestCase):
         )
         response = self.client.post("/api/inventory-stocktakes", json=payload)
         self.assertEqual(response.status_code, 201, response.get_json())
-        posted = response.get_json()["stocktake"]
+        draft = response.get_json()["stocktake"]
+        self.assertEqual(draft["status"], "draft")
+        self.assertEqual(self._balance(), 100)
+        self.assertTrue(all(item["appliedDifference"] is None for item in draft["items"]))
+        with db.get_db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM stock_movements").fetchone()[0], 0)
+        posted = self._review(draft)
         self.assertEqual(posted["status"], "audited")
         self.assertEqual(posted["remark"], "年末抽盘")
         self.assertEqual(
@@ -291,10 +306,10 @@ class InventoryStocktakeTests(unittest.TestCase):
     def test_entry_only_user_saves_complete_document_then_auditor_posts(self):
         self._seed_finished(10)
         option = next(option for option in self._options() if option["productId"] == 1)
-        payload = self._selected_payload({**option, "countedQuantity": 8, "remark": "初盘"})
+        payload = self._selected_payload({**option, "countedQuantity": 8, "remark": "初盘"}, posted=True)
         headers = {"Test-Scope": "entry-only"}
         denied = self.client.post("/api/inventory-stocktakes", json=payload, headers=headers)
-        self.assertEqual(denied.status_code, 403, denied.get_json())
+        self.assertEqual(denied.status_code, 409, denied.get_json())
         self.assertEqual(self.client.get("/api/inventory-stocktakes").get_json()["items"], [])
 
         draft = self.client.post("/api/inventory-stocktakes", json={**payload, "postStock": False}, headers=headers)
@@ -312,10 +327,21 @@ class InventoryStocktakeTests(unittest.TestCase):
             "postStock": True,
         }
         denied_put = self.client.put(f"/api/inventory-stocktakes/{record['id']}/items", json=post_data, headers=headers)
-        self.assertEqual(denied_put.status_code, 403, denied_put.get_json())
-        approved = self.client.put(f"/api/inventory-stocktakes/{record['id']}/items", json=post_data)
+        self.assertEqual(denied_put.status_code, 409, denied_put.get_json())
+        approved = self.client.put(
+            f"/api/inventory-stocktakes/{record['id']}/items",
+            json={**post_data, "postStock": False}, headers=headers,
+        )
         self.assertEqual(approved.status_code, 200, approved.get_json())
-        completed = approved.get_json()["stocktake"]
+        saved = approved.get_json()["stocktake"]
+        self.assertEqual(saved["status"], "draft")
+        self.assertEqual(self._balance(), 13)
+        denied_audit = self.client.post(
+            f"/api/inventory-stocktakes/{record['id']}/audit",
+            json={"version": saved["version"]}, headers=headers,
+        )
+        self.assertEqual(denied_audit.status_code, 403, denied_audit.get_json())
+        completed = self._review(saved)
         self.assertEqual(completed["status"], "audited")
         self.assertEqual(completed["items"][0]["remark"], "复核无误")
         self.assertEqual(self._balance(), 11)
@@ -325,11 +351,11 @@ class InventoryStocktakeTests(unittest.TestCase):
         draft = self._create()
         draft = self._save_counts(draft, (draft["items"][0], 8))
         option = next(option for option in self._options() if option["productId"] == 1)
-        posted = self.client.post("/api/inventory-stocktakes", json=self._selected_payload({**option, "countedQuantity": 8}))
-        self.assertEqual(posted.status_code, 201, posted.get_json())
-        result = self.client.put(
-            f"/api/inventory-stocktakes/{draft['id']}/items",
-            json={"items": [], "version": draft["version"], "postStock": True},
+        other = self._create(**self._selected_payload({**option, "countedQuantity": 8}))
+        self._review(other)
+        result = self.client.post(
+            f"/api/inventory-stocktakes/{draft['id']}/audit",
+            json={"version": draft["version"]},
         )
         self.assertEqual(result.status_code, 409, result.get_json())
         self.assertEqual(result.get_json()["code"], "STOCKTAKE_ALREADY_ADJUSTED")
@@ -339,11 +365,11 @@ class InventoryStocktakeTests(unittest.TestCase):
             json={
                 "items": [{"itemId": draft["items"][0]["id"], "countedQuantity": 8, "bookQuantity": 8, "recount": True}],
                 "version": draft["version"],
-                "postStock": True,
             },
         )
         self.assertEqual(recount.status_code, 200, recount.get_json())
-        self.assertEqual(recount.get_json()["stocktake"]["items"][0]["appliedDifference"], 0)
+        audited = self._review(recount.get_json()["stocktake"])
+        self.assertEqual(audited["items"][0]["appliedDifference"], 0)
         self.assertEqual(self._balance(), 8)
 
     def test_draft_does_not_adjust_stock_and_audit_is_idempotent(self):
@@ -379,6 +405,89 @@ class InventoryStocktakeTests(unittest.TestCase):
         self.assertEqual(self._balance(), 97)
         with db.get_db() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM stock_movements WHERE source_type='stocktake'").fetchone()[0], 1)
+
+    def test_posted_delete_leaves_inventory_and_source_movements_intact(self):
+        self._seed_finished(10)
+        option = next(option for option in self._options() if option["productId"] == 1)
+        draft = self._create(**self._selected_payload({**option, "countedQuantity": 8, "remark": "外箱破损"}))
+        audited = self._review(draft)
+        route = f"/api/inventory-stocktakes/{audited['id']}"
+        deletion = {"ids": [audited["id"]], "versions": {str(audited["id"]): audited["version"]}}
+        for path in (route + "/un-audit", "/api/inventory-stocktakes/bulk-delete"):
+            denied = self.client.post(path, json=deletion, headers={"Test-Scope": "entry-only"})
+            self.assertEqual(denied.status_code, 403, denied.get_json())
+        removed = self.client.post("/api/inventory-stocktakes/bulk-delete", json=deletion)
+        self.assertEqual(removed.status_code, 200, removed.get_json())
+        self.assertEqual(self._balance(), 8)
+        self.assertEqual(self.client.get("/api/inventory-stocktakes").get_json()["items"], [])
+        archived = self.client.get(route).get_json()["stocktake"]
+        self.assertTrue(archived["isDeleted"])
+        self.assertEqual((archived["status"], archived["items"][0]["remark"]), ("audited", "外箱破损"))
+        self.assertEqual(
+            self.client.post(route + "/un-audit", json={"version": archived["version"]}).status_code, 409
+        )
+        with db.get_db() as conn:
+            movements = conn.execute(
+                "SELECT movement_type, source_type, source_document_no, quantity FROM stock_movements"
+            ).fetchall()
+            self.assertEqual([tuple(m) for m in movements], [("out", "stocktake", audited["documentNo"], 2)])
+
+    def test_reverse_keeps_later_movements_and_delete_does_not_repeat_reversal(self):
+        self._seed_finished(10)
+        option = next(option for option in self._options() if option["productId"] == 1)
+        draft = self._create(**self._selected_payload({**option, "countedQuantity": 8}))
+        audited = self._review(draft)
+        self._movement("in", 3)
+        reversed_record = self._review(audited, reverse=True)
+        self.assertEqual(reversed_record["status"], "draft")
+        self.assertIsNone(reversed_record["items"][0]["appliedDifference"])
+        self.assertEqual(self._balance(), 13)
+        self._review(audited, reverse=True)
+        self.assertEqual(self._balance(), 13)
+        audited_again = self._review(reversed_record)
+        self.assertEqual(self._balance(), 11)
+        reversed_again = self._review(audited_again, reverse=True)
+        removed = self.client.post("/api/inventory-stocktakes/bulk-delete", json={
+            "ids": [reversed_again["id"]], "versions": {str(reversed_again["id"]): reversed_again["version"]},
+        })
+        self.assertEqual(removed.status_code, 200, removed.get_json())
+        self.assertEqual(self._balance(), 13)
+        with db.get_db() as conn:
+            self.assertEqual(conn.execute("SELECT stock FROM inventory WHERE product_id=1").fetchone()[0], 13)
+            movements = conn.execute(
+                "SELECT movement_type, source_type, quantity, created_at FROM stock_movements WHERE source_document_no=? ORDER BY id",
+                (draft["documentNo"],),
+            ).fetchall()
+            self.assertEqual([tuple(m)[:3] for m in movements], [
+                ("out", "stocktake", 2), ("in", "stocktake_reversal", 2),
+                ("out", "stocktake", 2), ("in", "stocktake_reversal", 2),
+            ])
+            self.assertEqual(len({movement["created_at"] for movement in movements}), 4)
+
+    def test_reverse_is_atomic_when_consumed_gain_would_make_a_lot_negative(self):
+        with db.get_db() as conn:
+            set_setting(ALLOW_NEGATIVE_STOCK_KEY, "0", conn=conn)
+        self._seed_finished(10)
+        self._seed_finished(10, product=2)
+        options = {option["productId"]: option for option in self._options()}
+        draft = self._create(**self._selected_payload(
+            {**options[1], "countedQuantity": 8},
+            {**options[2], "countedQuantity": 14},
+        ))
+        audited = self._review(draft)
+        self._movement("out", 12, product=2)
+        response = self.client.post(
+            f"/api/inventory-stocktakes/{audited['id']}/un-audit", json={"version": audited["version"]},
+        )
+        self.assertEqual(response.status_code, 409, response.get_json())
+        self.assertEqual((self._balance(1), self._balance(2)), (8, 2))
+        with db.get_db() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM stock_movements WHERE source_type='stocktake_reversal'"
+            ).fetchone()[0], 0)
+        self.assertEqual(
+            self.client.get(f"/api/inventory-stocktakes/{audited['id']}").get_json()["stocktake"]["status"], "audited"
+        )
 
     def test_count_rows_include_product_code_variant_name_and_unit(self):
         self._set_stock_mode(False)
@@ -453,10 +562,11 @@ class InventoryStocktakeTests(unittest.TestCase):
             [(option["variantId"], option["bookQuantity"], option["variantName"]) for option in buckets],
             [(12, 7, "红色"), (13, 5, "蓝色")],
         )
-        document = self._create(**{
+        draft = self._create(**{
             **self._selected_payload({**buckets[1], "countedQuantity": 4}),
             "attributeStockMerged": False,
         })
+        document = self._review(draft)
         self.assertIs(document["documentAttributeStockMerged"], False)
         self.assertEqual((document["items"][0]["variantId"], document["items"][0]["appliedDifference"]), (13, -1))
         with db.get_db() as conn:
