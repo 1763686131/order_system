@@ -38,34 +38,45 @@
       <p v-if="successMessage" class="inline-message success" role="status">{{ successMessage }}</p>
 
       <div class="list-table-wrap" :aria-busy="loadingHistory">
-        <table class="list-table">
+        <table v-table-layout="{ storageKey: 'inventory-warehouse-transfers-list', resizeMode: 'fit', minWidth: 52 }" class="list-table" aria-label="仓库调拨单据">
+          <colgroup>
+            <col data-column-key="selection" data-column-fixed="start" data-column-hideable="false" data-resizable="false" style="width: 46px" />
+            <col data-column-key="document-no" style="width: 156px" />
+            <col data-column-key="date" style="width: 112px" />
+            <col data-column-key="store" style="width: 112px" />
+            <col data-column-key="source-warehouse" style="width: 130px" />
+            <col data-column-key="destination-warehouse" style="width: 130px" />
+            <col data-column-key="creator" style="width: 105px" />
+            <col data-column-key="status" style="width: 94px" />
+            <col data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" style="width: 166px" />
+          </colgroup>
           <thead>
             <tr>
-              <th class="selection-cell" scope="col">
+              <th data-column-key="selection" data-column-fixed="start" data-column-hideable="false" data-resizable="false" class="selection-cell" scope="col">
                 <input type="checkbox" aria-label="选择全部可删除调拨单" :checked="allTransfersSelected"
                   :indeterminate="someTransfersSelected" :disabled="changingRecords || !selectableTransfers.length" @change="toggleSelectAll" />
               </th>
-              <th>单据编号</th><th>单据日期</th><th>门店</th><th>调出仓库</th><th>调入仓库</th><th>制单人</th><th>状态</th><th>操作</th>
+              <th data-column-key="document-no" scope="col">单据编号</th><th data-column-key="date" scope="col">单据日期</th><th data-column-key="store" scope="col">门店</th><th data-column-key="source-warehouse" scope="col">调出仓库</th><th data-column-key="destination-warehouse" scope="col">调入仓库</th><th data-column-key="creator" scope="col">制单人</th><th data-column-key="status" scope="col">状态</th><th data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="loadingHistory && !transfers.length"><td colspan="9" class="empty-cell">正在读取调拨单据…</td></tr>
             <tr v-else-if="!visibleTransfers.length"><td colspan="9" class="empty-cell">{{ historyError ? '调拨单据暂不可用' : transfers.length ? '没有符合筛选条件的调拨单' : '暂无调拨单，点击「新建调拨」录入。' }}</td></tr>
             <tr v-for="transfer in visibleTransfers" :key="transfer.id">
-              <td class="selection-cell">
+              <td data-column-key="selection" class="selection-cell">
                 <input type="checkbox" :aria-label="'选择调拨单 ' + transfer.documentNo" :checked="selectedIds.includes(transfer.id)"
                   :disabled="changingRecords || !canDelete(transfer)"
                   :title="transfer.status === 'posted' ? (canDelete(transfer) ? '删除时保留库存及流水' : '需要审核权限') : '选择此调拨单'"
                   @change="toggleTransfer(transfer.id)" />
               </td>
-              <td><button class="link-button document-no" type="button" @click="goDetail(transfer.id)">{{ transfer.documentNo }}</button></td>
-              <td>{{ transfer.documentDate }}</td>
-              <td>{{ storeName(transfer.storeId) }}</td>
-              <td>{{ warehouseName(transfer.sourceWarehouseId) }}</td>
-              <td>{{ warehouseName(transfer.destinationWarehouseId) }}</td>
-              <td>{{ transfer.createdBy || '—' }}</td>
-              <td><span class="status-label" :class="{ posted: transfer.status === 'posted' }">{{ statusLabel(transfer.status) }}</span></td>
-              <td>
+              <td data-column-key="document-no"><button class="link-button document-no" type="button" @click="goDetail(transfer.id)">{{ transfer.documentNo }}</button></td>
+              <td data-column-key="date">{{ transfer.documentDate }}</td>
+              <td data-column-key="store">{{ storeName(transfer.storeId) }}</td>
+              <td data-column-key="source-warehouse">{{ warehouseName(transfer.sourceWarehouseId) }}</td>
+              <td data-column-key="destination-warehouse">{{ warehouseName(transfer.destinationWarehouseId) }}</td>
+              <td data-column-key="creator">{{ transfer.createdBy || '—' }}</td>
+              <td data-column-key="status"><span class="status-label" :class="{ posted: transfer.status === 'posted' }">{{ statusLabel(transfer.status) }}</span></td>
+              <td data-column-key="actions">
                 <div class="record-actions">
                   <button v-if="canReview && transfer.status === 'draft'" class="link-button review-button" type="button"
                     :disabled="loadingHistory || changingRecords" @click="reviewTransfer(transfer)">
