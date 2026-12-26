@@ -166,7 +166,7 @@ export function createResizableColumns(table, value) {
     document.removeEventListener('pointercancel', endDrag)
     window.removeEventListener('blur', stopDrag)
     document.documentElement.classList.remove('is-resizing-table-column')
-    current.column.handle?.classList.remove('is-resizing')
+    current.handle.classList.remove('is-resizing')
     if (current.changed) {
       notifyResize(current.column, current.widths[current.index], true, current.initialWidths)
     }
@@ -179,25 +179,27 @@ export function createResizableColumns(table, value) {
   const moveDrag = event => {
     if (!drag || event.pointerId !== drag.pointerId) return
     event.preventDefault()
-    const widths = resizedWidths(drag.initialWidths, drag.index, drag.startWidth + event.clientX - drag.startX)
+    const delta = (event.clientX - drag.startX) * drag.direction
+    const widths = resizedWidths(drag.initialWidths, drag.index, drag.startWidth + delta)
     if (widths[drag.index] === drag.widths[drag.index]) return
     drag.widths = widths
     drag.changed = true
     applyWidths(drag.widths)
   }
 
-  const startDrag = (event, column) => {
+  const startDrag = (event, column, direction) => {
     if (event.button !== 0 || drag) return
     const widths = measureWidths()
     if (widths.some(width => width <= 0)) return
     event.preventDefault()
     event.stopPropagation()
     const index = columns.indexOf(column)
+    const handle = event.currentTarget
     drag = {
-      column, index, widths, initialWidths: widths.slice(), pointerId: event.pointerId,
+      column, handle, index, direction, widths, initialWidths: widths.slice(), pointerId: event.pointerId,
       startX: event.clientX, startWidth: widths[index], changed: false
     }
-    column.handle.classList.add('is-resizing')
+    handle.classList.add('is-resizing')
     document.documentElement.classList.add('is-resizing-table-column')
     document.addEventListener('pointermove', moveDrag, { passive: false })
     document.addEventListener('pointerup', endDrag)
@@ -243,9 +245,33 @@ export function createResizableColumns(table, value) {
     notifyResize(column, next[index], true, widths)
   }
 
+  const createHandle = (column, direction) => {
+    const handle = document.createElement('span')
+    handle.className = HANDLE_CLASS
+    handle.title = '\u62d6\u52a8\u8c03\u6574\u5217\u5bbd，\u53cc\u51fb\u6062\u590d\u9ed8\u8ba4'
+    if (direction === -1) {
+      // The second pointer target does not add a duplicate keyboard stop.
+      handle.classList.add('is-left')
+      handle.setAttribute('aria-hidden', 'true')
+    } else {
+      handle.tabIndex = 0
+      handle.setAttribute('role', 'separator')
+      handle.setAttribute('aria-orientation', 'vertical')
+      handle.setAttribute('aria-label', `\u8c03\u6574${column.label}\u5217\u5bbd`)
+      handle.setAttribute('aria-valuemin', String(column.minWidth))
+      if (Number.isFinite(column.maxWidth)) handle.setAttribute('aria-valuemax', String(column.maxWidth))
+      handle.addEventListener('keydown', event => resizeWithKeyboard(event, column))
+    }
+    handle.addEventListener('pointerdown', event => startDrag(event, column, direction))
+    handle.addEventListener('dblclick', event => resetColumn(event, column))
+    handle.addEventListener('click', event => event.stopPropagation())
+    return handle
+  }
+
   const removeHandles = () => {
     columns.forEach(column => {
       column.handle?.remove()
+      column.leftHandle?.remove()
       if (column.positionChanged) column.header.style.position = column.originalPosition
     })
   }
@@ -281,7 +307,8 @@ export function createResizableColumns(table, value) {
         return column.header === previous.header && column.col === previous.col &&
           column.key === previous.key && column.minWidth === previous.minWidth &&
           column.maxWidth === previous.maxWidth && column.resizable === previous.resizable &&
-          (!previous.resizable || previous.handle?.parentNode === column.header) &&
+          (!previous.resizable || (previous.handle?.parentNode === column.header &&
+            previous.leftHandle?.parentNode === column.header)) &&
           (!previous.appliedWidth || column.col.style.width === previous.appliedWidth)
       })
     if (unchanged) {
@@ -313,21 +340,9 @@ export function createResizableColumns(table, value) {
     })
     resizable.forEach(column => {
       if (column.positionChanged) column.header.style.position = 'relative'
-      const handle = document.createElement('span')
-      handle.className = HANDLE_CLASS
-      handle.tabIndex = 0
-      handle.title = '\u62d6\u52a8\u8c03\u6574\u5217\u5bbd\uff0c\u53cc\u51fb\u6062\u590d\u9ed8\u8ba4'
-      handle.setAttribute('role', 'separator')
-      handle.setAttribute('aria-orientation', 'vertical')
-      handle.setAttribute('aria-label', `\u8c03\u6574${column.label}\u5217\u5bbd`)
-      handle.setAttribute('aria-valuemin', String(column.minWidth))
-      if (Number.isFinite(column.maxWidth)) handle.setAttribute('aria-valuemax', String(column.maxWidth))
-      handle.addEventListener('pointerdown', event => startDrag(event, column))
-      handle.addEventListener('dblclick', event => resetColumn(event, column))
-      handle.addEventListener('keydown', event => resizeWithKeyboard(event, column))
-      handle.addEventListener('click', event => event.stopPropagation())
-      column.handle = handle
-      column.header.appendChild(handle)
+      column.handle = createHandle(column, 1)
+      column.leftHandle = createHandle(column, -1)
+      column.header.append(column.handle, column.leftHandle)
     })
     restoreSavedWidths()
   }

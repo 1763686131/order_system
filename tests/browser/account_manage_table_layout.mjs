@@ -23,6 +23,7 @@ import { createApp, h } from 'vue'
 import { createPinia } from 'pinia'
 import AccountManage from '/src/views/admin/hr/AccountManage.vue'
 import tableLayout from '/src/directives/tableLayout.js'
+import '/src/assets/styles/resizable-columns.css'
 import { useUserStore } from '/src/stores/user.js'
 import request from '/src/api/request.js'
 
@@ -110,8 +111,8 @@ try {
   assert(headers()[1].dataset.columnKey === 'job' && table().querySelector('tbody tr.record-row').cells[1].textContent.includes('销售经理'), 'Column layout and row alignment must survive Vue data updates')
 
   const accountHeader = table().querySelector('th[data-column-key="account"]')
-  const resizeHandle = accountHeader.querySelector('.table-column-resize-handle')
-  assert(resizeHandle, 'Resizable columns must expose a keyboard and pointer handle')
+  const [resizeHandle, leftHandle] = accountHeader.querySelectorAll('.table-column-resize-handle')
+  assert(resizeHandle?.tabIndex === 0 && leftHandle?.getAttribute('aria-hidden') === 'true', 'Both edges must be draggable with just one keyboard stop')
   const originalColumnWidth = accountHeader.getBoundingClientRect().width
   const originalTableWidth = table().getBoundingClientRect().width
   const bounds = accountHeader.getBoundingClientRect()
@@ -143,6 +144,39 @@ try {
 }
 document.querySelector('#result').textContent = JSON.stringify(result)
 </script></body></html>`
+
+async function verifyResizeGuides(send) {
+  const evaluate = async expression => {
+    const response = await send('Runtime.evaluate', { expression, returnByValue: true })
+    if (response.exceptionDetails) throw new Error(response.result.description)
+    return response.result.value
+  }
+  const assert = (condition, message) => { if (!condition) throw new Error(message) }
+  const mouse = (type, x, y, options) => send('Input.dispatchMouseEvent', { type, x, y, ...options })
+  const header = `document.querySelector('.employee-table th[data-column-key="account"]')`
+  const lineOpacity = () => evaluate(`Array.from(${header}.querySelectorAll('.table-column-resize-handle'),
+    handle => getComputedStyle(handle, '::after').opacity).join(',')`)
+  const bounds = await evaluate(`${header}.getBoundingClientRect().toJSON()`)
+  const y = bounds.top + bounds.height / 2
+  const leftEdge = bounds.left + 1
+  await mouse('mouseMoved', 0, 0)
+  assert(await lineOpacity() === '0,0', 'Resize guides must be hidden before hover')
+  await mouse('mouseMoved', bounds.left + bounds.width / 2, y)
+  assert(await lineOpacity() === '1,1', 'Hovering the header must reveal both resize guides')
+  assert(await evaluate(`[${leftEdge}, ${bounds.right - 1}].every(x => {
+    const element = document.elementFromPoint(x, ${y})
+    return element?.matches('.table-column-resize-handle') && element.parentElement === ${header} &&
+      getComputedStyle(element).cursor === 'col-resize'
+  })`), 'Both visible guides must be draggable edges of the hovered column')
+
+  await mouse('mousePressed', leftEdge, y, { button: 'left', buttons: 1, clickCount: 1 })
+  await mouse('mouseMoved', leftEdge + 12, 1, { button: 'left', buttons: 1 })
+  assert(await lineOpacity() === '1,1', 'Both guides must stay visible during a drag outside the header')
+  await mouse('mouseReleased', leftEdge + 12, 1, { button: 'left', clickCount: 1 })
+  const width = await evaluate(`${header}.getBoundingClientRect().width`)
+  assert(Math.abs(width - (bounds.width - 12)) < 2, 'Dragging the left guide inward must narrow its column')
+  assert(await lineOpacity() === '0,0', 'Resize guides must disappear after dragging away from the header')
+}
 
 const profile = await mkdtemp(join(tmpdir(), 'account-table-layout-'))
 const server = await createServer({
@@ -212,8 +246,18 @@ try {
       if (result && result !== 'pending') break
       await new Promise(resolve => setTimeout(resolve, 100))
     }
-    console.log((mobile ? 'mobile' : 'desktop') + ': ' + (result || stderr.slice(-2000)))
-    if (!result || result === 'pending' || !JSON.parse(result).pass) process.exitCode = 1
+    const report = result && result !== 'pending' ? JSON.parse(result) : null
+    if (report?.pass && !mobile) {
+      try {
+        await verifyResizeGuides(send)
+        report.checks.push('hover resize guides', 'left and right edge hit targets', 'left edge drag')
+      } catch (error) {
+        report.pass = false
+        report.errors.push(String(error.stack || error))
+      }
+    }
+    console.log((mobile ? 'mobile' : 'desktop') + ': ' + (report ? JSON.stringify(report) : result || stderr.slice(-2000)))
+    if (!report?.pass) process.exitCode = 1
     await send('Browser.close')
   } finally {
     socket?.close()

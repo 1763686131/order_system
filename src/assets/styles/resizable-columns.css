@@ -13,6 +13,10 @@
   user-select: none;
 }
 
+.resizable-columns-table .table-column-resize-handle.is-left {
+  inset: 0 auto 0 0;
+}
+
 .resizable-columns-table .table-column-resize-handle::after {
   position: absolute;
   top: 6px;
@@ -21,10 +25,16 @@
   width: 2px;
   background: var(--accent, #0f9f78);
   opacity: 0;
+  pointer-events: none;
   content: '';
 }
 
-.resizable-columns-table .table-column-resize-handle:hover::after,
+.resizable-columns-table .table-column-resize-handle.is-left::after {
+  right: auto;
+  left: 0;
+}
+
+.resizable-columns-table > thead > tr > :is(:hover, :has(> .table-column-resize-handle.is-resizing)) > .table-column-resize-handle::after,
 .resizable-columns-table .table-column-resize-handle:focus-visible::after,
 .resizable-columns-table .table-column-resize-handle.is-resizing::after {
   opacity: 1;
