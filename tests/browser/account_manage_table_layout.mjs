@@ -162,12 +162,19 @@ async function verifyResizeGuides(send) {
   await mouse('mouseMoved', 0, 0)
   assert(await lineOpacity() === '0,0', 'Resize guides must be hidden before hover')
   await mouse('mouseMoved', bounds.left + bounds.width / 2, y)
-  assert(await lineOpacity() === '1,1', 'Hovering the header must reveal both resize guides')
+  assert(await evaluate(`[...${header}.querySelectorAll('.table-column-resize-handle')].every(handle =>
+    Number(getComputedStyle(handle, '::after').opacity) > 0)`), 'Hovering the header must reveal both resize guides')
+  assert(await evaluate(`${header}.querySelector('.table-column-resize-handle').getAnimations({ subtree: true }).length === 1`),
+    'Hovering the header must breathe the resize guides')
   assert(await evaluate(`[${leftEdge}, ${bounds.right - 1}].every(x => {
     const element = document.elementFromPoint(x, ${y})
     return element?.matches('.table-column-resize-handle') && element.parentElement === ${header} &&
       getComputedStyle(element).cursor === 'col-resize'
   })`), 'Both visible guides must be draggable edges of the hovered column')
+  await mouse('mouseMoved', leftEdge, y)
+  assert(await evaluate(`[...${header}.querySelectorAll('.table-column-resize-handle')].every(handle =>
+    getComputedStyle(handle, '::after').animationName === 'none' && getComputedStyle(handle, '::after').opacity === '1')`),
+  'Hovering either resize guide must hold both guides bright without animation')
 
   await mouse('mousePressed', leftEdge, y, { button: 'left', buttons: 1, clickCount: 1 })
   await mouse('mouseMoved', leftEdge + 12, 1, { button: 'left', buttons: 1 })

@@ -34,10 +34,28 @@
   left: 0;
 }
 
-.resizable-columns-table > thead > tr > :is(:hover, :has(> .table-column-resize-handle.is-resizing)) > .table-column-resize-handle::after,
+.resizable-columns-table > thead > tr > :hover > .table-column-resize-handle::after {
+  opacity: 1;
+  animation: table-column-resize-breathe 0.9s ease-in-out infinite;
+}
+
+.resizable-columns-table > thead > tr > :is(:hover:has(> .table-column-resize-handle:hover), :has(> .table-column-resize-handle.is-resizing)) > .table-column-resize-handle::after,
 .resizable-columns-table .table-column-resize-handle:focus-visible::after,
 .resizable-columns-table .table-column-resize-handle.is-resizing::after {
   opacity: 1;
+  animation: none;
+}
+
+@keyframes table-column-resize-breathe {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .resizable-columns-table > thead > tr > :hover > .table-column-resize-handle::after {
+    animation: none;
+    opacity: 1;
+  }
 }
 
 .resizable-columns-table .table-column-resize-handle:focus-visible {
