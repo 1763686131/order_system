@@ -6591,7 +6591,6 @@ ON print_templates(is_default);
 | `admin.route.finance.receivables` | 应收管理 | 应收欠款和债务详情 |
 | `admin.route.finance.payment_history` | 收款历史 | 收款历史 |
 | `admin.route.finance.bank_accounts` | 银行账户 | 银行账户 |
-| `admin.route.hr.company` | 公司资料 | 公司资料 |
 | `admin.route.hr.reports` | 检测报告 | 检测报告 |
 | `admin.route.system.stores` | 门店管理 | 门店管理 |
 | `admin.route.system.settings` | 系统设置 | 系统设置 |
@@ -6603,6 +6602,8 @@ ON print_templates(is_default);
 `admin.employee.*`、`admin.department.*` 权限。升级时，旧的大类路由权限会一次性转换成对应的分支访问权限，
 旧的大类授权项随后从权限目录移除。新增敏感接口时仍应使用
 `require_super_admin`、`require_admin_access`、`require_admin_permission` 或 `require_permission`。
+
+后台各业务的细粒度动作权限、共享数据白名单、附件/打印/导出授权及旧角色一次性迁移规则，见[全路由组件权限补齐](全路由组件权限补齐.md)。公司资料空菜单已从导航和默认落点中移除。
 
 ### 员工信息管理权限
 
