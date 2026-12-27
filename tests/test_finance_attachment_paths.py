@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from flask import Flask
+from flask import Flask, g
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
@@ -32,6 +32,16 @@ class FinanceAttachmentPathSettingsTests(unittest.TestCase):
 
         app = Flask(__name__)
         app.config["TESTING"] = True
+        self.user = {
+            "canAccessAdmin": True,
+            "isSuperAdmin": False,
+            "permissions": ["admin.route.system.settings", "admin.system.settings.paths.edit"],
+        }
+
+        @app.before_request
+        def set_current_user():
+            g.current_user = self.user
+
         app.register_blueprint(settings_bp)
         self.client = app.test_client()
 

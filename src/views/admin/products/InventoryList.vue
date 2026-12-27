@@ -55,10 +55,10 @@
           <button class="btn btn-secondary" :class="{ 'is-filtered': hasActiveFilters }" type="button" @click="resetFilters">
             <RotateCcw :size="16" aria-hidden="true" />重置筛选
           </button>
-          <button class="btn btn-secondary" type="button" :disabled="loading || !!loadError" @click="handleExport">
+          <button v-if="canExport" class="btn btn-secondary" type="button" :disabled="loading || !!loadError" @click="handleExport">
             <Download :size="16" aria-hidden="true" />导出
           </button>
-          <button v-if="canManageProducts" class="btn btn-primary" type="button" data-tutorial-target="product-add" :disabled="deleting || loading" @click="handleNew">
+          <button v-if="canCreateProducts" class="btn btn-primary" type="button" data-tutorial-target="product-add" :disabled="deleting || loading" @click="handleNew">
             <Plus :size="16" aria-hidden="true" />新增{{ entityLabel }}
           </button>
         </div>
@@ -93,7 +93,7 @@
             </button>
           </div>
         </div>
-        <div v-if="canManageProducts" class="batch-toolbar" role="group" aria-label="批量操作">
+        <div v-if="canDeleteProducts" class="batch-toolbar" role="group" aria-label="批量操作">
           <span class="selection-count" role="status" :title="`已选 ${selectedCount} 项`">已选 <strong>{{ selectedCount }}</strong> 项</span>
           <button class="btn btn-danger" type="button" :disabled="!selectedCount || deleting || loading" @click="handleBatchDelete">
             <Trash2 :size="15" aria-hidden="true" />批量删除
@@ -138,7 +138,7 @@
           <thead>
             <tr>
               <th class="col-checkbox" data-column-key="selection" data-resizable="false">
-                <input type="checkbox" :checked="allPageSelected" :indeterminate="somePageSelected" :disabled="!canManageProducts || loading || deleting || paginatedInventory.length === 0" :aria-label="`选择本页全部${entityLabel}`" @change="handleSelectAll($event.target.checked)" />
+                <input type="checkbox" :checked="allPageSelected" :indeterminate="somePageSelected" :disabled="!canDeleteProducts || loading || deleting || paginatedInventory.length === 0" :aria-label="`选择本页全部${entityLabel}`" @change="handleSelectAll($event.target.checked)" />
               </th>
               <th class="col-id" data-column-key="id">ID</th>
               <th class="col-code sortable" data-column-key="code" :data-column-label="`${entityLabel}编号`" :aria-sort="getAriaSort('code')" @click="handleSort('code')">
@@ -177,13 +177,13 @@
               :class="{ 'row-disabled': item.enabled === false, 'row-selected': isSelected(item) }"
             >
               <td class="col-checkbox" @click.stop @keydown.stop>
-                <input type="checkbox" :checked="isSelected(item)" :disabled="!canManageProducts || loading || deleting" :aria-label="`选择${entityLabel}${item.productName}`" @change="handleSelect(item, $event.target.checked)" />
+                <input type="checkbox" :checked="isSelected(item)" :disabled="!canDeleteProducts || loading || deleting" :aria-label="`选择${entityLabel}${item.productName}`" @change="handleSelect(item, $event.target.checked)" />
               </td>
               <td class="col-id">{{ item.id }}</td>
               <td class="col-code">{{ item.productCode || '-' }}</td>
               <td class="col-name">
                 <button v-if="!isRawMaterial" type="button" class="product-link product-detail-trigger" aria-haspopup="dialog" @click="openAttributeDetail(item)">{{ item.productName }}</button>
-                <a v-else-if="canManageProducts" href="#" class="product-link" @click.stop.prevent="handleEdit(item)" @keydown.stop>{{ item.productName }}</a>
+                <a v-else-if="canEditProducts" href="#" class="product-link" @click.stop.prevent="handleEdit(item)" @keydown.stop>{{ item.productName }}</a>
                 <span v-else>{{ item.productName }}</span>
                 <small v-if="isRawMaterial || item.storeIds.length || item.visibleBalanceCount" class="store-name" :title="item.storeName">{{ item.storeName }}</small>
               </td>
@@ -241,13 +241,13 @@
                     <List :size="15" aria-hidden="true" />
                   </button>
                   <template v-if="canManageProducts">
-                    <button class="table-action-button" type="button" :title="`修改${entityLabel}`" :aria-label="`修改${entityLabel}${item.productName}`" :disabled="deleting || loading" @click="handleEdit(item)">
+                    <button v-if="canEditProducts" class="table-action-button" type="button" :title="`修改${entityLabel}`" :aria-label="`修改${entityLabel}${item.productName}`" :disabled="deleting || loading" @click="handleEdit(item)">
                       <Pencil :size="15" aria-hidden="true" />
                     </button>
-                    <button class="table-action-button" type="button" :title="`复制${entityLabel}`" :aria-label="`复制${entityLabel}${item.productName}`" :disabled="deleting || loading" @click="handleCopy(item)">
+                    <button v-if="canCreateProducts" class="table-action-button" type="button" :title="`复制${entityLabel}`" :aria-label="`复制${entityLabel}${item.productName}`" :disabled="deleting || loading" @click="handleCopy(item)">
                       <Copy :size="15" aria-hidden="true" />
                     </button>
-                    <button class="table-action-button is-danger" type="button" :title="`删除${entityLabel}`" :aria-label="`删除${entityLabel}${item.productName}`" :disabled="deleting || loading" @click="deleteProducts([item])">
+                    <button v-if="canDeleteProducts" class="table-action-button is-danger" type="button" :title="`删除${entityLabel}`" :aria-label="`删除${entityLabel}${item.productName}`" :disabled="deleting || loading" @click="deleteProducts([item])">
                       <Trash2 :size="15" aria-hidden="true" />
                     </button>
                   </template>
@@ -304,7 +304,7 @@
       :message="deleteConfirmationMessage"
       confirm-text="确定删除"
       :danger="true"
-      :confirm-disabled="deleting || loading || !canManageProducts"
+      :confirm-disabled="deleting || loading || !canDeleteProducts"
       @confirm="confirmDeleteProducts"
       @cancel="deleteConfirmation = null"
     />
@@ -414,11 +414,12 @@ const apiPrefix = computed(() => isRawMaterial.value ? '/raw-material-products' 
 const userStore = useUserStore()
 const route = useRoute()
 const router = useRouter()
-const canManageProducts = computed(() => userStore.hasPerm(
-  isRawMaterial.value
-    ? ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.MATERIALS
-    : ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.PRODUCTS
-))
+const productPermissionPrefix = computed(() => isRawMaterial.value ? 'admin.inventory.material' : 'admin.inventory.product')
+const canCreateProducts = computed(() => userStore.hasPerm(`${productPermissionPrefix.value}.create`))
+const canEditProducts = computed(() => userStore.hasPerm(`${productPermissionPrefix.value}.edit`))
+const canDeleteProducts = computed(() => userStore.hasPerm(`${productPermissionPrefix.value}.delete`))
+const canManageProducts = computed(() => canCreateProducts.value || canEditProducts.value || canDeleteProducts.value)
+const canExport = computed(() => userStore.hasPerm(`${productPermissionPrefix.value}.export`))
 const canOpenStocktakes = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.STOCKTAKES))
 const canOpenTransfers = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.TRANSFERS))
 
@@ -818,13 +819,13 @@ const clearSearch = () => {
   searchInput.value?.focus()
 }
 const handleSelect = (item, selected) => {
-  if (!canManageProducts.value || loading.value || deleting.value) return
+  if (!canDeleteProducts.value || loading.value || deleting.value) return
   const id = String(item.id)
   selectedIds.value = selected ? [...new Set([...selectedIds.value, id])] : selectedIds.value.filter(value => value !== id)
 }
 const handleSelectAll = selected => paginatedInventory.value.forEach(item => handleSelect(item, selected))
 const handleNew = () => {
-  if (!canManageProducts.value || loading.value || deleting.value) return
+  if (!canCreateProducts.value || loading.value || deleting.value) return
   productFormModal.value?.open(selectedStoreId.value === null ? null : { storeIds: [selectedStoreId.value] })
 }
 const openInventoryWorkflow = path => {
@@ -842,12 +843,12 @@ const getFormData = item => {
   return product ? JSON.parse(JSON.stringify(product)) : null
 }
 const handleEdit = item => {
-  if (!canManageProducts.value || loading.value || deleting.value) return
+  if (!canEditProducts.value || loading.value || deleting.value) return
   const product = getFormData(item)
   if (product) productFormModal.value?.open(product)
 }
 const handleCopy = item => {
-  if (!canManageProducts.value || loading.value || deleting.value) return
+  if (!canCreateProducts.value || loading.value || deleting.value) return
   const product = getFormData(item)
   if (!product) return
   delete product.id
@@ -855,7 +856,7 @@ const handleCopy = item => {
 }
 const handleProductSaved = () => loadInventory()
 const deleteProducts = items => {
-  if (disposed || !canManageProducts.value || !items.length || deleting.value || loading.value) return
+  if (disposed || !canDeleteProducts.value || !items.length || deleting.value || loading.value) return
   deleteConfirmation.value = {
     items: items.map(item => ({ id: item.id })),
     mode: props.mode,
@@ -864,7 +865,7 @@ const deleteProducts = items => {
 }
 const confirmDeleteProducts = async () => {
   const confirmation = deleteConfirmation.value
-  if (!confirmation || !canManageProducts.value || deleting.value || loading.value) return
+  if (!confirmation || !canDeleteProducts.value || deleting.value || loading.value) return
   deleteConfirmation.value = null
   const { items, mode, generation } = confirmation
   if (disposed || generation !== modeVersion || mode !== props.mode) return
@@ -901,7 +902,7 @@ const jumpToPage = () => {
 }
 
 const handleExport = () => {
-  if (loading.value || loadError.value) return
+  if (!canExport.value || loading.value || loadError.value) return
   const header = ['编号', `${entityLabel.value}名称`, '分类', '型号编码', '门店', '仓库',
     ...(isRawMaterial.value ? ['当前库存'] : ['在库数量', '预占数量', '可用数量']), '单位',
     ...(isRawMaterial.value ? ['库存金额'] : ['商品属性', '零售价格']),
@@ -1047,7 +1048,7 @@ onBeforeUnmount(() => {
   movementVersion++
   movementController?.abort()
 })
-defineExpose({ reload: loadInventory })
+defineExpose({ reload: loadInventory, canExport })
 </script>
 
 <style scoped>

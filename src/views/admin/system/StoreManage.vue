@@ -40,7 +40,7 @@
               <List :size="15" aria-hidden="true" /><span>表格</span>
             </button>
           </div>
-          <button class="primary-button" type="button" data-tutorial-target="store-add" @click="handleNew">
+          <button v-if="can('create')" class="primary-button" type="button" data-tutorial-target="store-add" @click="handleNew">
             <Plus :size="15" aria-hidden="true" />新增门店
           </button>
         </div>
@@ -73,7 +73,7 @@
                 {{ store.status === 'active' ? '启用中' : '已停用' }}
               </span>
               <label class="switch-wrap" :title="store.status === 'active' ? '停用门店' : '启用门店'">
-                <input type="checkbox" :checked="store.status === 'active'" :aria-label="`切换${store.name}状态`" @change="requestStatusToggle(store, $event)" />
+                <input type="checkbox" :disabled="!can('edit')" :checked="store.status === 'active'" :aria-label="`切换${store.name}状态`" @change="requestStatusToggle(store, $event)" />
                 <span class="switch-track" aria-hidden="true"></span>
               </label>
             </div>
@@ -109,13 +109,13 @@
           <div class="card-footer">
             <div class="created-date"><span>创建时间</span><strong>{{ store.created_at || '-' }}</strong></div>
             <div class="card-actions">
-              <button type="button" title="编辑门店" :aria-label="`编辑${store.name}`" @click="handleEdit(store)"><Pencil :size="14" aria-hidden="true" /></button>
-              <button type="button" class="danger-action" title="删除门店" :aria-label="`删除${store.name}`" @click="requestDelete(store)"><Trash2 :size="14" aria-hidden="true" /></button>
+              <button v-if="can('edit')" type="button" title="编辑门店" :aria-label="`编辑${store.name}`" @click="handleEdit(store)"><Pencil :size="14" aria-hidden="true" /></button>
+              <button v-if="can('delete')" type="button" class="danger-action" title="删除门店" :aria-label="`删除${store.name}`" @click="requestDelete(store)"><Trash2 :size="14" aria-hidden="true" /></button>
             </div>
           </div>
         </article>
 
-        <button v-if="!searchQuery.trim() && statusFilter === 'all'" class="ghost-add-card" type="button" @click="handleNew">
+        <button v-if="can('create') && !searchQuery.trim() && statusFilter === 'all'" class="ghost-add-card" type="button" @click="handleNew">
           <span class="ghost-add-icon"><Plus :size="19" aria-hidden="true" /></span>
           <strong>新增门店</strong>
           <span>配置独立门店编码与单据配色</span>
@@ -153,14 +153,14 @@
                 <td class="date-cell">{{ store.created_at || '-' }}</td>
                 <td class="center-cell">
                   <label class="switch-wrap" :title="store.status === 'active' ? '停用门店' : '启用门店'">
-                    <input type="checkbox" :checked="store.status === 'active'" :aria-label="`切换${store.name}状态`" @change="requestStatusToggle(store, $event)" />
+                    <input type="checkbox" :disabled="!can('edit')" :checked="store.status === 'active'" :aria-label="`切换${store.name}状态`" @change="requestStatusToggle(store, $event)" />
                     <span class="switch-track" aria-hidden="true"></span>
                   </label>
                 </td>
                 <td class="right-cell">
                   <div class="table-actions">
-                    <button class="edit-text-button" type="button" @click="handleEdit(store)">编辑</button>
-                    <button class="icon-button danger-icon-button" type="button" title="删除门店" :aria-label="`删除${store.name}`" @click="requestDelete(store)"><Trash2 :size="14" aria-hidden="true" /></button>
+                    <button v-if="can('edit')" class="edit-text-button" type="button" @click="handleEdit(store)">编辑</button>
+                    <button v-if="can('delete')" class="icon-button danger-icon-button" type="button" title="删除门店" :aria-label="`删除${store.name}`" @click="requestDelete(store)"><Trash2 :size="14" aria-hidden="true" /></button>
                   </div>
                 </td>
               </tr>
@@ -173,7 +173,7 @@
         <Store :size="34" aria-hidden="true" />
         <strong>{{ stores.length ? '暂无符合条件的门店' : '还没有门店' }}</strong>
         <p>{{ stores.length ? '可以切换状态筛选或清空搜索词。' : '新增门店后，可为不同业务设置独立的单据行配色。' }}</p>
-        <button v-if="!stores.length" class="primary-button" type="button" data-tutorial-target="store-add" @click="handleNew"><Plus :size="15" aria-hidden="true" />新增门店</button>
+        <button v-if="can('create') && !stores.length" class="primary-button" type="button" data-tutorial-target="store-add" @click="handleNew"><Plus :size="15" aria-hidden="true" />新增门店</button>
         <button v-else-if="searchQuery || statusFilter !== 'all'" class="secondary-button" type="button" @click="resetFilters">清除筛选条件</button>
       </section>
 
@@ -227,8 +227,11 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Check, ChevronDown, Info, LayoutGrid, List, LoaderCircle, Pencil, Plus, RefreshCw, Search, Store, Trash2, X } from '@lucide/vue'
 import StoreFormModal from '@/components/admin/StoreFormModal.vue'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
 import { clearStoreCache } from '@/utils/storeHelper'
 
+const user = useUserStore()
+const can = action => user.hasPerm(`admin.system.store.${action}`)
 const stores = ref([])
 const storeFormModal = ref(null)
 const searchQuery = ref('')
@@ -297,14 +300,19 @@ const loadStores = async () => {
   }
 }
 
-const handleNew = () => storeFormModal.value?.open()
-const handleEdit = store => storeFormModal.value?.open(store)
+const handleNew = () => {
+  if (can('create')) storeFormModal.value?.open()
+}
+const handleEdit = store => {
+  if (can('edit')) storeFormModal.value?.open(store)
+}
 const resetFilters = () => {
   searchQuery.value = ''
   statusFilter.value = 'all'
 }
 
 const handleSave = async storeData => {
+  if (!can(storeData.id ? 'edit' : 'create')) return
   if (saving.value) return
   saving.value = true
   try {
@@ -329,16 +337,19 @@ const handleSave = async storeData => {
 
 const requestStatusToggle = (store, event) => {
   event.target.checked = store.status === 'active'
+  if (!can('edit')) return
   pendingAction.value = { type: 'status', store, status: store.status === 'active' ? 'inactive' : 'active' }
 }
 
 const requestDelete = store => {
+  if (!can('delete')) return
   pendingAction.value = { type: 'delete', store }
 }
 
 const confirmPendingAction = async () => {
   if (!pendingAction.value || actionBusy.value) return
   const action = pendingAction.value
+  if (!can(action.type === 'delete' ? 'delete' : 'edit')) return
   actionBusy.value = true
   try {
     let response

@@ -93,7 +93,7 @@
           >
               <RefreshCw :size="16" :class="{ spinning: loading }" aria-hidden="true" />
           </button>
-          <button class="toolbar-button" type="button" :disabled="loading" @click="openExportSettings">
+          <button v-if="canExport" class="toolbar-button" type="button" :disabled="loading" @click="openExportSettings">
             导出 Excel
           </button>
         </form>
@@ -317,13 +317,16 @@ const router = useRouter()
 const route = useRoute()
 const user = useUserStore()
 const payableMode = computed(() => props.mode === 'payable')
+const canExport = computed(() => !reconciliationTab.value && user.hasPerm(`admin.finance.${payableMode.value ? 'payable' : 'receivable'}.export`))
+defineExpose({ canExport, exportExcel: () => openExportSettings() })
 const exportDialogVisible = ref(false)
 const partyLabel = computed(() => payableMode.value ? '供应商' : '客户')
 const debtLabel = computed(() => payableMode.value ? '应付欠款' : '应收欠款')
 const canReadBalances = computed(() => !payableMode.value || user.hasPerm('admin.route.finance.payables'))
 const canReconcile = computed(() => payableMode.value && user.hasPerm('admin.route.finance.supplier_reconciliations'))
 const canStatement = computed(() => !payableMode.value || user.hasPerm('admin.finance.supplier_statement.read'))
-const canPayment = computed(() => user.hasPerm(payableMode.value ? 'admin.route.finance.supplier_payments' : 'admin.route.finance.payment_history'))
+const canPayment = computed(() => user.hasPerm(payableMode.value ? 'admin.route.finance.supplier_payments' : 'admin.route.finance.payment_history')
+  && user.hasPerm(payableMode.value ? 'admin.finance.supplier_payment.create' : 'admin.finance.payment_receipt.create'))
 const reconciliationTab = computed(() => payableMode.value && route.query.tab === 'reconciliation')
 const balanceSupplier = ref(null)
 const suppliers = ref([])
@@ -570,6 +573,7 @@ const setStore = storeId => {
 }
 
 const openExportSettings = () => {
+  if (!canExport.value) return
   if (!filteredReceivables.value.length) {
     showError(null, `当前没有可导出的${debtLabel.value}记录`)
     return
@@ -577,7 +581,14 @@ const openExportSettings = () => {
   exportDialogVisible.value = true
 }
 
-const exportConfiguredBalances = settings => {
+const exportConfiguredBalances = async settings => {
+  if (!canExport.value) return
+  try {
+    await requestBalances(payableMode.value, { export: '1' })
+  } catch (error) {
+    showError(error, '导出授权失败')
+    return
+  }
   const valueFor = {
     party: item => item.partyName,
     partyCode: item => item.partyCode || item.partyId,
@@ -620,10 +631,13 @@ const viewDebtDetails = item => router.push({
   query: { name: item.partyName, storeId: selectedStoreId.value ?? undefined }
 })
 const showError = (err, fallback) => { error.value = err?.response?.data?.error || err?.response?.data?.message || err?.message || fallback }
-const createPayment = item => router.push({
-  name: payableMode.value ? 'admin-supplier-payments' : 'admin-finance-payment-history',
-  query: { create: '1', [payableMode.value ? 'supplierId' : 'customerId']: item.partyId, storeId: selectedStoreId.value || item.storeId || undefined }
-})
+const createPayment = item => {
+  if (!canPayment.value) return
+  router.push({
+    name: payableMode.value ? 'admin-supplier-payments' : 'admin-finance-payment-history',
+    query: { create: '1', [payableMode.value ? 'supplierId' : 'customerId']: item.partyId, storeId: selectedStoreId.value || item.storeId || undefined }
+  })
+}
 function clearQuery(keys) {
   const query = { ...route.query }
   keys.forEach(key => delete query[key])
@@ -632,6 +646,7 @@ function clearQuery(keys) {
 function closeBalance() { balanceSupplier.value = null; if (route.query.balanceSupplierId) clearQuery(['balanceSupplierId']) }
 function setTab(tab) { router.replace({ query: { ...route.query, tab: tab || undefined } }) }
 function openInitial() {
+  if (!user.hasPerm('admin.finance.payable.initial')) return
   const storeId = activeStores.value.some(store => Number(store.id) === Number(selectedStoreId.value))
     ? selectedStoreId.value
     : ''
@@ -640,6 +655,7 @@ function openInitial() {
   initialOpen.value = true
 }
 async function saveInitial() {
+  if (!user.hasPerm('admin.finance.payable.initial') || saving.value) return
   saving.value = true
   initialError.value = ''
   try { await request.post(`/suppliers/${initial.supplierId}/initial-balances`, initial); initialOpen.value = false; await loadReceivables() }

@@ -335,7 +335,8 @@ const customerTypeLabels = { ORDER: '销售订单', RETURN: '退货单', PAYMENT
 const transactionLabels = { audited: '已入账', reversed: '已冲销', reversal: '冲销流水' }
 const typeOptions = computed(() => props.type === 'payable' ? supplierBusinessLabels : customerTypeLabels)
 const displayName = computed(() => props.targetName || statement.value.supplier?.name || statement.value.customerName || `${props.type === 'payable' ? '供应商' : '客户'}#${props.targetId}`)
-const canExport = computed(() => props.type === 'receivable' || user.hasPerm('admin.finance.supplier_statement.export'))
+const canExport = computed(() => user.hasPerm(props.type === 'receivable' ? 'admin.finance.customer_statement.export' : 'admin.finance.supplier_statement.export'))
+defineExpose({ canExport, exportExcel: openStatementExport })
 const canReconcile = computed(() => props.type === 'payable' && user.hasPerm('admin.route.finance.supplier_reconciliations'))
 const filteredRecords = computed(() => props.type === 'payable' ? records.value : records.value.filter(row => {
   const businessDate = String(row.businessDate || '').slice(0, 10)
@@ -554,7 +555,7 @@ async function exportStatement(settings = {}) {
   try {
     const data = props.type === 'payable'
       ? await request.get(`/suppliers/${props.targetId}/debt-details`, { params: { ...apiParams(), export: '1' } })
-      : statement.value
+      : await request.get(`/customers/${props.targetId}/debt-details`, { params: { expandProducts: true, export: '1' } })
     if (props.type === 'payable') {
       const balanceRow = (label, balance) => ({ 单号: label, 应付余额: balance.payable, 预付款余额: balance.prepayment, 贷项余额: balance.credit })
       const rows = [
@@ -689,6 +690,9 @@ async function printStatement() {
   const printWindow = window.open('', '_blank', 'width=1200,height=800')
   if (!printWindow) { error.value = '浏览器拦截了打印窗口，请允许弹窗后重试'; return }
   try {
+    if (props.type === 'receivable') {
+      await request.get(`/customers/${props.targetId}/debt-details`, { params: { expandProducts: true, export: '1' } })
+    }
     const data = props.type === 'payable'
       ? await request.get(`/suppliers/${props.targetId}/debt-details`, { params: { ...apiParams(), export: '1' } })
       : null

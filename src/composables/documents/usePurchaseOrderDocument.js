@@ -631,6 +631,7 @@ export function usePurchaseOrderDocument(props) {
     ? { name: 'admin-purchase-inbound', query: { view: 'applications' } }
     : { name: 'admin-purchase-orders' })
   const save = async (status = 'pending') => {
+    if (!userStore.hasPerm(`admin.purchase.order.${auditMode.value ? 'audit' : savedDocumentId.value ? 'edit' : 'create'}`)) return false
     if (saving.value || readOnly.value || loading.value || loadFailed.value || !validateForm()) return false
     const isAudit = auditMode.value
     saving.value = true
@@ -702,9 +703,10 @@ export function usePurchaseOrderDocument(props) {
     form.value = { ...blankForm(), orderNo, status, version, reviewHistory, paidAmount }
     validation.dismissValidationHint()
   }
-  const openPrint = () => { printTemplateDialogOpen.value = true }
+  const openPrint = () => { if (userStore.hasPerm('admin.inventory.stock_inbound.print')) printTemplateDialogOpen.value = true }
   const closePrintTemplateDialog = () => { printTemplateDialogOpen.value = false }
   const openPrintTemplate = (template, printer, autoPrint) => {
+    if (!userStore.hasPerm('admin.inventory.stock_inbound.print')) return
     selectedPrintTemplate.value = template
     selectedPrintPrinter.value = printer
     printPreviewAutoPrint.value = autoPrint

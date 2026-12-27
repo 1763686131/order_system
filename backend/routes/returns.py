@@ -12,7 +12,8 @@ from utils.document_numbers import configured_document_number
 from utils.sales_stock import ensure_stock_removable
 from utils.system_settings import attribute_stock_merged, stock_variant_id
 from utils.store_visibility import store_is_visible, store_visibility_sql
-from utils.auth import current_identity, require_admin_permission
+from utils.auth import current_identity, get_current_user, require_admin_permission, require_any_admin_permission
+from utils.access_scope import can_access_scope, filter_records_by_scope
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.permission_catalog import ADMIN_AUDIT_NOTIFICATION_PERMISSIONS
 from utils.bank_account_helpers import (
@@ -24,6 +25,34 @@ from utils.bank_account_helpers import (
 returns_bp = Blueprint('returns', __name__, url_prefix='/api/returns')
 _write_lock = threading.Lock()
 _MONEY_QUANT = Decimal('0.01')
+
+
+@returns_bp.before_request
+def check_return_scope():
+    user = get_current_user()
+    if not user or not user.get('canAccessAdmin'):
+        return None
+    return_id = (request.view_args or {}).get('return_id')
+    with get_db() as conn:
+        if return_id is not None:
+            row = conn.execute('SELECT store_id FROM return_orders WHERE id = ?', (return_id,)).fetchone()
+            if row and not can_access_scope(user, 'store', row['store_id']):
+                return jsonify({'success': False, 'message': '无权访问该退货单所属门店'}), 403
+            if request.method != 'GET':
+                warehouses = conn.execute('SELECT DISTINCT warehouse_id FROM return_order_items WHERE return_id = ?', (return_id,)).fetchall()
+                if any(row['warehouse_id'] and not can_access_scope(user, 'warehouse', row['warehouse_id']) for row in warehouses):
+                    return jsonify({'success': False, 'message': '无权操作该退货单所属仓库'}), 403
+    data = request.get_json(silent=True)
+    if isinstance(data, dict):
+        if data.get('storeId') and not can_access_scope(user, 'store', data['storeId']):
+            return jsonify({'success': False, 'message': '无权操作该门店的退货单'}), 403
+        items = data.get('items') or []
+        if isinstance(items, list) and any(
+            isinstance(item, dict) and item.get('warehouseId', item.get('warehouse_id'))
+            and not can_access_scope(user, 'warehouse', item.get('warehouseId', item.get('warehouse_id'))) for item in items
+        ):
+            return jsonify({'success': False, 'message': '无权操作该仓库的退货单'}), 403
+    return None
 
 
 def _now():
@@ -546,6 +575,7 @@ def _create_return_transaction(conn, return_row, customer, return_amount,
 
 
 @returns_bp.route('', methods=['GET'])
+@require_admin_permission('admin.route.sales.returns')
 def list_returns():
     store_id = request.args.get('storeId', type=int)
     customer_id = request.args.get('customerId', type=int)
@@ -576,7 +606,7 @@ def list_returns():
         sql += ' GROUP BY r.id ORDER BY r.return_date DESC, r.id DESC'
         rows = conn.execute(sql, params).fetchall()
         items = []
-        for row in rows:
+        for row in filter_records_by_scope(rows, get_current_user(), 'store', lambda row: row['store_id']):
             item = _serialize_return(conn, row['id'], include_items=False)
             item['goodsName'] = row['goods_name'] or ''
             item['units'] = row['units'] or ''
@@ -585,6 +615,7 @@ def list_returns():
 
 
 @returns_bp.route('/<int:return_id>', methods=['GET'])
+@require_any_admin_permission('admin.route.sales.returns', 'admin.sales.return.edit', 'admin.sales.return.print')
 def get_return(return_id):
     with get_db() as conn:
         item = _serialize_return(conn, return_id)
@@ -596,6 +627,8 @@ def get_return(return_id):
 
 
 @returns_bp.route('/legacy-create', methods=['POST'])
+@require_admin_permission('admin.sales.return.create')
+@require_admin_permission('admin.sales.return.audit')
 def create_return():
     data = request.get_json(silent=True) or {}
     try:
@@ -804,6 +837,7 @@ def create_return():
 
 
 @returns_bp.route('', methods=['POST'])
+@require_admin_permission('admin.sales.return.create')
 def create_return_draft():
     data = request.get_json(silent=True) or {}
     try:
@@ -879,6 +913,7 @@ def create_return_draft():
 
 
 @returns_bp.route('/<int:return_id>', methods=['PUT'])
+@require_admin_permission('admin.sales.return.edit')
 def update_return_draft(return_id):
     data = request.get_json(silent=True) or {}
     try:
@@ -992,7 +1027,7 @@ def audit_return(return_id):
 
 
 @returns_bp.route('/<int:return_id>/reverse-audit', methods=['POST'])
-@require_admin_permission(ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["return_order"])
+@require_admin_permission('admin.sales.return.reverse_audit')
 def reverse_audit_return(return_id):
     try:
         with _write_lock:
@@ -1039,6 +1074,7 @@ def reverse_audit_return(return_id):
 
 
 @returns_bp.route('/<int:return_id>', methods=['DELETE'])
+@require_admin_permission('admin.sales.return.delete')
 def delete_return_draft(return_id):
     try:
         with _write_lock:
@@ -1058,6 +1094,8 @@ def delete_return_draft(return_id):
 
 
 @returns_bp.route('/legacy-delete/<int:return_id>', methods=['DELETE'])
+@require_admin_permission('admin.sales.return.delete')
+@require_admin_permission('admin.sales.return.reverse_audit')
 def delete_return(return_id):
     """删除退货单并反向恢复客户应收，仅允许撤销最近的账户流水。"""
     now = _now()

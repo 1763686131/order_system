@@ -125,11 +125,11 @@
             <Trash2 :size="15" aria-hidden="true" />{{ deleting ? '删除中...' : '批量删除' }}
           </button>
           <template v-if="!isReturn">
-            <button class="button button-export" type="button" @click="exportRecords">
+            <button v-if="canExport" class="button button-export" type="button" @click="exportRecords">
               <Download :size="14" aria-hidden="true" />导出 Excel
             </button>
             <button
-              v-if="!isApplicationQueue || canManageInbound"
+              v-if="canCreateRecord"
               class="button button-primary"
               type="button"
               :data-tutorial-target="isInbound && !isApplicationQueue ? 'purchase-inbound-add' : !isInbound ? 'purchase-order-add' : undefined"
@@ -1130,7 +1130,7 @@
               <div class="footer-actions">
                 <button v-if="isReceiptOrderDetail" class="button button-secondary" type="button" @click="closeDetail">关闭</button>
                 <button v-if="canReject(selectedRecord)" class="button button-secondary" type="button" @click="startWorkflow('reject')">退回修改</button>
-                <button v-if="canSupplement(selectedRecord)" class="button button-secondary" type="button" @click="startWorkflow('request')">申请短收结案</button>
+                <button v-if="canRequestShort(selectedRecord)" class="button button-secondary" type="button" @click="startWorkflow('request')">申请短收结案</button>
                 <template v-if="canReviewShort(selectedRecord)">
                   <button class="button button-secondary" type="button" @click="startWorkflow('decline')">继续收货</button>
                   <button class="button button-primary" type="button" @click="startWorkflow('approve')">确认短收结案</button>
@@ -1270,8 +1270,12 @@ const paymentFilterLabels = computed(() => isInbound.value ? paymentLabels : {
   unpaid: '未付款', partial: '部分付款', paid: '已结清', prepaid: '增加预付'
 })
 const canAudit = computed(() => userStore.hasPerm(ADMIN_PURCHASE_ORDER_PERMISSIONS.AUDIT))
-const canDelete = computed(() => userStore.hasPerm(ADMIN_PURCHASE_ORDER_PERMISSIONS.DELETE))
+const canDelete = computed(() => userStore.hasPerm(isInbound.value && !isApplicationQueue.value ? 'admin.inventory.stock_inbound.delete' : ADMIN_PURCHASE_ORDER_PERMISSIONS.DELETE))
 const canReverseAuditPermission = computed(() => userStore.hasPerm(ADMIN_PURCHASE_ORDER_PERMISSIONS.REVERSE_AUDIT))
+const canCreateRecord = computed(() => isInbound.value
+  ? canManageInbound.value && userStore.hasPerm(isApplicationQueue.value ? ADMIN_PURCHASE_ORDER_PERMISSIONS.CREATE : 'admin.inventory.stock_inbound.create')
+  : userStore.hasPerm(ADMIN_PURCHASE_ORDER_PERMISSIONS.CREATE))
+const canExport = computed(() => userStore.hasPerm(isInbound.value ? 'admin.inventory.stock_inbound.export' : 'admin.purchase.order.export'))
 const canReturn = action => userStore.hasPerm(`admin.purchase.return.${action}`)
 const returnStatusLabels = purchaseReturnStatusLabels
 
@@ -1808,12 +1812,12 @@ function canEdit(record) {
       && userStore.hasPerm(ADMIN_PURCHASE_ORDER_PERMISSIONS.EDIT) && ['draft', 'pending', 'rejected'].includes(record.status)
   }
   if (!canManageInbound.value || record.procurementAuditedAt) return false
-  if (isApplicationQueue.value) return ['draft', 'pending_review', 'rejected'].includes(record.status)
-  return Boolean(record.editableInboundId)
+  if (isApplicationQueue.value) return userStore.hasPerm(ADMIN_PURCHASE_ORDER_PERMISSIONS.EDIT) && ['draft', 'pending_review', 'rejected'].includes(record.status)
+  return userStore.hasPerm('admin.inventory.stock_inbound.edit') && Boolean(record.editableInboundId)
 }
 
 function canCreateInbound(record) {
-  return isInbound.value && canManageInbound.value && record.status === 'awaiting_receipt'
+  return isInbound.value && canManageInbound.value && userStore.hasPerm('admin.inventory.stock_inbound.create') && record.status === 'awaiting_receipt'
     && record.remainingQuantity > 0.0000001 && !record.editableInboundId
 }
 
@@ -1847,6 +1851,7 @@ function cancelWorkflow() {
 async function submitWorkflow({ reason, itemId }) {
   const record = selectedRecord.value
   const action = workflowAction.value
+  if (!userStore.hasPerm(`admin.purchase.order.${action === 'request' ? 'edit' : 'audit'}`)) return
   if (!record || !action || workflowBusy.value || (action !== 'approve' && !reason)) return
   const target = record.sourceType === 'warehouse-inbound' ? `inbound/${record.inboundId}` : record.purchaseOrderId || record.id
   workflowBusy.value = true
@@ -1913,10 +1918,16 @@ async function reverseAuditOrder() {
 }
 
 function canSupplement(record) {
-  return isInbound.value && canManageInbound.value && record.procurementStatus === 'partial'
+  return isInbound.value && canManageInbound.value && userStore.hasPerm('admin.inventory.stock_inbound.create') && record.procurementStatus === 'partial'
     && record.shortClosure?.status !== 'pending'
     && record.remainingQuantity > 0.0000001
     && !record.editableInboundId
+}
+
+function canRequestShort(record) {
+  return isInbound.value && canManageInbound.value && userStore.hasPerm(ADMIN_PURCHASE_ORDER_PERMISSIONS.EDIT)
+    && record.procurementStatus === 'partial' && record.shortClosure?.status !== 'pending'
+    && record.remainingQuantity > 0.0000001 && !record.editableInboundId
 }
 
 function supplementRecord(record) {
@@ -2019,7 +2030,7 @@ function confirmDeleteSelected() {
 }
 
 async function deleteSelected() {
-  if (deleting.value || !deleteTargets.value.length) return
+  if (!canDelete.value || deleting.value || !deleteTargets.value.length) return
   deleteConfirmOpen.value = false
   deleting.value = true
   try {
@@ -2167,6 +2178,7 @@ function showNotice(message) {
 }
 
 async function createRecord() {
+  if (!canCreateRecord.value) return
   if (!isInbound.value) {
     router.push({ name: 'admin-purchase-order-create' })
     return
@@ -2222,18 +2234,20 @@ function printRecord(record) {
 }
 
 function canPrintRecord(record) {
-  return isInbound.value && (isApplicationQueue.value
+  return userStore.hasPerm('admin.inventory.stock_inbound.print') && isInbound.value && (isApplicationQueue.value
     ? Boolean(record.purchaseOrderId)
     : Boolean(record.inboundId) && ['reviewed', 'posted', 'partial', 'received_pending_review'].includes(record.status))
 }
 
 function exportRecords() {
+  if (!canExport.value) return
   const rows = filteredRecords.value
   if (!rows.length) { showNotice('当前没有可导出的记录'); return }
   exportDialogVisible.value = true
 }
 
 function exportConfiguredRecords(settings) {
+  if (!canExport.value) return
   const valueFor = isInbound.value ? {
     documentNo: record => getRecordNo(record),
     type: record => documentTypeFor(record).label,
@@ -2513,6 +2527,7 @@ onBeforeUnmount(() => {
   refreshVersion += 1
   window.clearTimeout(showNotice.timer)
 })
+defineExpose({ canExport, exportOrders: exportRecords, handleExport: exportRecords })
 </script>
 
 <style scoped src="@/assets/styles/table-row-actions.css"></style>

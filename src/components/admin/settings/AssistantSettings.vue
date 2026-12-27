@@ -13,6 +13,7 @@
 
       <p v-if="loading" class="sc-empty">正在读取服务商配置…</p>
       <form v-else-if="loaded" id="settings-ai-form" class="sc-stack" autocomplete="off" @submit.prevent="save">
+        <fieldset class="sc-stack" :disabled="!canEdit || saving" style="border: 0; padding: 0; margin: 0; min-width: 0">
         <label>
           <span class="sc-field-label">服务商</span>
           <select v-model="form.provider" class="sc-field" :disabled="saving" @change="changeProvider">
@@ -45,6 +46,7 @@
             {{ needsKey ? '请填写密钥。接口地址变更时不能沿用已保存的密钥。' : '留空沿用已保存的密钥；系统不会返回完整密钥。' }}
           </p>
         </div>
+        </fieldset>
       </form>
       <p v-if="error" class="sc-notice is-error" role="alert">{{ error }}</p>
     </div>
@@ -52,10 +54,10 @@
     <template #status>{{ status }}</template>
     <template #actions>
       <template v-if="loaded">
-        <button v-if="saved?.configured || saved?.configurationError" class="sc-button is-danger" type="button" :disabled="saving || loading" @click="clear">
+        <button v-if="canEdit && (saved?.configured || saved?.configurationError)" class="sc-button is-danger" type="button" :disabled="saving || loading" @click="clear">
           <Trash2 :size="14" aria-hidden="true" />清除密钥
         </button>
-        <button class="sc-button is-primary" type="submit" form="settings-ai-form" :disabled="saving || loading || !canSave">
+        <button v-if="canEdit" class="sc-button is-primary" type="submit" form="settings-ai-form" :disabled="saving || loading || !canSave">
           {{ saving ? '处理中…' : '验证并启用' }}
         </button>
       </template>
@@ -68,9 +70,12 @@
 import { computed, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { Eye, EyeOff, Trash2 } from '@lucide/vue'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
 import SettingsPanel from './SettingsPanel.vue'
 
 const props = defineProps({ section: { type: Object, required: true } })
+const user = useUserStore()
+const canEdit = computed(() => user.hasPerm('admin.system.settings.ai.edit'))
 const emit = defineEmits(['update-badge'])
 const endpoint = '/settings/ai'
 const form = reactive({ provider: '', baseUrl: '', model: '', apiKey: '' })
@@ -136,6 +141,7 @@ function changeProvider() {
 }
 
 async function update(payload, timeout) {
+  if (!canEdit.value) return
   if (!loaded.value || loading.value || saving.value) return
   saving.value = true
   error.value = notice.value = ''

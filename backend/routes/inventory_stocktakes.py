@@ -14,7 +14,6 @@ from utils.auth import admin_permission_granted, current_identity, get_current_u
 from utils.db import get_db
 from utils.document_numbers import DocumentNumberError, configured_document_number
 from utils.permission_catalog import (
-    ADMIN_AUDIT_NOTIFICATION_PERMISSIONS,
     ADMIN_ROUTE_BRANCH_PERMISSIONS,
 )
 from utils.sales_stock import SalesStockError, ensure_stock_removable
@@ -25,7 +24,7 @@ inventory_stocktakes_bp = Blueprint("inventory_stocktakes", __name__, url_prefix
 _EPSILON = Decimal("0.0000001")
 _PRODUCT_TABLES = {"finished-product": "products", "raw-material": "raw_material_products"}
 _MAX_SELECTED_ITEMS = 1000
-_STOCKTAKE_AUDIT_PERMISSION = ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["stock_inbound"]
+_STOCKTAKE_AUDIT_PERMISSION = 'admin.inventory.stocktake.audit'
 _STOCKTAKE_SOURCE = "stocktake"
 _STOCKTAKE_REVERSAL = "stocktake_reversal"
 
@@ -833,6 +832,7 @@ def stocktake_options():
 
 @inventory_stocktakes_bp.route("/inventory-stocktakes", methods=["POST"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stocktakes"])
+@require_admin_permission('admin.inventory.stocktake.create')
 def create_stocktake():
     try:
         data = _request_data()
@@ -957,6 +957,7 @@ def get_stocktake(stocktake_id):
 
 @inventory_stocktakes_bp.route("/inventory-stocktakes/bulk-delete", methods=["POST"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stocktakes"])
+@require_admin_permission('admin.inventory.stocktake.delete')
 def delete_stocktakes():
     try:
         data = _request_data()
@@ -984,7 +985,7 @@ def delete_stocktakes():
                 raise StocktakeError("部分盘点单不存在，请刷新列表后重试", 404)
             for document in documents:
                 _check_scope(get_current_user(), document["store_id"], document["warehouse_id"])
-                if document["status"] == "audited" and not admin_permission_granted(_STOCKTAKE_AUDIT_PERMISSION):
+                if document["status"] == "audited" and not admin_permission_granted('admin.inventory.stocktake.reverse_audit'):
                     raise StocktakeError("无权删除已审核的盘点单", 403)
                 if versions is not None and not document["deleted_at"]:
                     _check_document_version({"version": versions[str(document["id"])]}, document, required=True)
@@ -1024,6 +1025,7 @@ def _check_legacy_merged_lot(conn, key, store_id, warehouse_id):
 
 @inventory_stocktakes_bp.route("/inventory-stocktakes/<int:stocktake_id>/items", methods=["PUT"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stocktakes"])
+@require_admin_permission('admin.inventory.stocktake.edit')
 def save_stocktake_counts(stocktake_id):
     try:
         data = _request_data()
@@ -1321,7 +1323,7 @@ def audit_stocktake(stocktake_id):
 
 @inventory_stocktakes_bp.route("/inventory-stocktakes/<int:stocktake_id>/un-audit", methods=["POST"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stocktakes"])
-@require_admin_permission(_STOCKTAKE_AUDIT_PERMISSION)
+@require_admin_permission('admin.inventory.stocktake.reverse_audit')
 def un_audit_stocktake(stocktake_id):
     try:
         data = _request_data()

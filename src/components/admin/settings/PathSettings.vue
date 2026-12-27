@@ -22,12 +22,12 @@
               autocomplete="off"
               :placeholder="item.key === 'reportPath' ? reportDefault : undefined"
               :aria-describedby="'settings-hint-' + item.key"
-              :disabled="saving"
+              :disabled="saving || !canEdit"
               @input="delete results[item.key]"
             >
             <button
               class="sc-button" type="button" aria-haspopup="dialog" :aria-label="'选择目录：' + item.title"
-              :disabled="saving" @click="openBrowser(item)"
+              :disabled="saving || !canEdit" @click="openBrowser(item)"
             >
               选择目录
             </button>
@@ -49,7 +49,7 @@
     <template #actions>
       <template v-if="saved">
         <button class="sc-button is-quiet" type="button" :disabled="saving || pending.size > 0" @click="testAll">一键测试全部</button>
-        <button class="sc-button is-primary" type="submit" form="settings-paths-form" :disabled="saving || !changed || pending.size > 0">
+        <button v-if="canEdit" class="sc-button is-primary" type="submit" form="settings-paths-form" :disabled="saving || !changed || pending.size > 0">
           {{ saving ? '保存中…' : '保存路径配置' }}
         </button>
       </template>
@@ -95,9 +95,12 @@
 import { computed, onDeactivated, onMounted, reactive, ref } from 'vue'
 import { Activity, ArrowUp, ChevronRight, Folder, X } from '@lucide/vue'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
 import SettingsPanel from './SettingsPanel.vue'
 
 defineProps({ section: { type: Object, required: true } })
+const user = useUserStore()
+const canEdit = computed(() => user.hasPerm('admin.system.settings.paths.edit'))
 
 const fields = [
   { key: 'reportPath', title: '检测报告文件路径', hint: '存储检测报告，留空恢复部署默认目录', readOnly: true },
@@ -166,6 +169,7 @@ async function load() {
 }
 
 async function save() {
+  if (!canEdit.value) return
   if (!changed.value || saving.value || pending.size) return
   saving.value = true
   savedNotice.value = error.value = ''
@@ -243,6 +247,7 @@ function stopBrowsing() {
 }
 
 function useDirectory() {
+  if (!canEdit.value) return
   const key = browser.target?.key
   if (!key || !browser.selectable || browser.loading || saving.value) return
   form[key] = browser.path

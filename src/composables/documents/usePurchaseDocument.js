@@ -378,6 +378,7 @@ export function usePurchaseDocument(props) {
   const printPreviewAutoPrint = ref(false)
   const closePrintTemplateDialog = () => { printTemplateDialogOpen.value = false }
   const openPrintTemplate = (template, printer, autoPrint) => {
+    if (!userStore.hasPerm('admin.inventory.stock_inbound.print')) return
     selectedPrintTemplate.value = template
     selectedPrintPrinter.value = printer
     printPreviewAutoPrint.value = autoPrint
@@ -385,12 +386,13 @@ export function usePurchaseDocument(props) {
     printPreviewVisible.value = true
   }
   const closePrintPreview = () => { printPreviewVisible.value = false; selectedPrintTemplate.value = null; selectedPrintPrinter.value = null; printPreviewAutoPrint.value = false }
-  const openPrint = () => { printTemplateDialogOpen.value = true }
+  const openPrint = () => { if (userStore.hasPerm('admin.inventory.stock_inbound.print')) printTemplateDialogOpen.value = true }
   const validateForm = () => {
     validation.dismissValidationHint()
     return !validatePurchase(form.value, validation.showValidationHint)
   }
   const save = async (confirmation = {}) => {
+    if (!userStore.hasPerm(`admin.inventory.stock_inbound.${savedDocumentId.value ? 'edit' : 'create'}`)) return false
     if (readOnly.value || saving.value || loading.value || loadFailed.value) return
     if (!validateForm()) return
     saving.value = true

@@ -59,7 +59,9 @@ class InventoryStocktakeTests(unittest.TestCase):
                     "warehouseIds": [1],
                     "permissions": [
                         ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stocktakes"],
-                        *([ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["stock_inbound"]] if scope == "warehouse-1" else []),
+                        'admin.inventory.stocktake.create', 'admin.inventory.stocktake.edit',
+                        'admin.inventory.stocktake.delete',
+                        *(['admin.inventory.stocktake.audit', 'admin.inventory.stocktake.reverse_audit'] if scope == "warehouse-1" else []),
                     ],
                 }
             else:

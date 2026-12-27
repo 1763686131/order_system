@@ -220,7 +220,7 @@
           </button>
 
           <button
-            v-if="mode !== 'finance' || canExportSalesOrders"
+            v-if="canExport"
             class="button button-export mobile-overflow-action"
             type="button"
             title="导出Excel"
@@ -1895,6 +1895,8 @@ const canPrintSalesOrders = computed(() =>
 const canExportSalesOrders = computed(() =>
   userStore.hasPerm(ADMIN_SALES_ORDER_PERMISSIONS.EXPORT)
 )
+const canExportLogistics = computed(() => userStore.hasPerm('admin.sales.logistics.export'))
+const canExport = computed(() => props.mode === 'logistics' ? canExportLogistics.value : canExportSalesOrders.value)
 const canCompleteSalesOrders = computed(() =>
   userStore.hasPerm(ADMIN_SALES_ORDER_PERMISSIONS.COMPLETE)
 )
@@ -2076,7 +2078,7 @@ onMounted(() => {
           '导出数据'
         ])
       )
-    } else if (props.mode === 'logistics') {
+    } else if (props.mode === 'logistics' && canExportLogistics.value) {
       // 物流列表只显示导出按钮
       setHeaderActions(() =>
         h('button', {
@@ -4270,6 +4272,7 @@ const getLogisticsExportDateRange = records => {
 }
 
 const exportConfiguredLogisticsOrders = async settings => {
+  if (!canExportLogistics.value) return
   if (loading.value || logisticsExportBusy.value) return
   const records = filteredOrders.value
   if (records.length === 0) {
@@ -4318,6 +4321,7 @@ const exportConfiguredLogisticsOrders = async settings => {
 }
 
 const handleExport = () => {
+  if (!canExport.value) return
   if (props.mode === 'logistics') {
     if (loading.value || logisticsExportBusy.value) return
     logisticsExportDialogVisible.value = true
@@ -4560,7 +4564,7 @@ const changePageSize = (size) => {
 
 // 供顶栏「⋮」菜单调用：手机上导出按钮被收起后，从这里触发
 defineExpose({
-  canExport: computed(() => props.mode !== 'finance' || canExportSalesOrders.value),
+  canExport,
   exportOrders: handleExport,
   updateOrderReceipt,
   updateLogisticsShipment

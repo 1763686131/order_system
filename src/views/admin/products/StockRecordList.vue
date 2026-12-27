@@ -154,7 +154,7 @@
               <path d="M15 14h6v6"></path>
             </svg>
           </button>
-          <button class="button button-secondary export-button" type="button" @click="exportExcel">
+          <button v-if="canExport" class="button button-secondary export-button" type="button" @click="exportExcel">
             <svg aria-hidden="true" viewBox="0 0 24 24">
               <path d="M12 3v12"></path>
               <path d="m7 10 5 5 5-5"></path>
@@ -163,7 +163,7 @@
             导出 Excel
           </button>
           <button
-            v-if="!isOutbound"
+            v-if="!isOutbound && canCreate"
             class="button button-primary create-button"
             type="button"
             data-tutorial-target="stock-in-add"
@@ -261,7 +261,7 @@
                     </svg>
                   </button>
                   <button
-                    v-if="!isOutbound"
+                    v-if="!isOutbound && canCancel"
                     class="danger-action"
                     type="button"
                     title="红冲或作废"
@@ -274,7 +274,7 @@
                       <path d="M7 7l1 13h8l1-13"></path>
                     </svg>
                   </button>
-                  <button type="button" title="打印单据" @click="handlePrint(record)">
+                  <button v-if="canPrint" type="button" title="打印单据" @click="handlePrint(record)">
                     <svg aria-hidden="true" viewBox="0 0 24 24">
                       <path d="M7 8V3h10v5"></path>
                       <path d="M6 18H4a2 2 0 0 1-2-2v-5a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v5a2 2 0 0 1-2 2h-2"></path>
@@ -432,7 +432,7 @@
             <footer :class="['drawer-footer', { 'drawer-footer-readonly': isOutbound }]">
               <div v-if="!isOutbound" class="drawer-state-actions">
                 <button
-                  v-if="selectedRecord.status === 'pending' && !selectedRecord.purchaseOrderId && !selectedRecord.requiresProcurementAudit"
+                  v-if="canAudit && selectedRecord.status === 'pending' && !selectedRecord.purchaseOrderId && !selectedRecord.requiresProcurementAudit"
                   class="button button-primary"
                   type="button"
                   :disabled="documentAction.pending"
@@ -445,7 +445,7 @@
                   请在采购订单中审核
                 </span>
                 <button
-                  v-if="!selectedRecord.purchaseOrderId && !selectedRecord.source.procurementAuditedAt && (selectedRecord.status === 'reviewed' || selectedRecord.status === 'posted')"
+                  v-if="canReverseAudit && !selectedRecord.purchaseOrderId && !selectedRecord.source.procurementAuditedAt && (selectedRecord.status === 'reviewed' || selectedRecord.status === 'posted')"
                   class="button button-secondary"
                   type="button"
                   :disabled="documentAction.pending"
@@ -455,7 +455,7 @@
                   {{ isDocumentAction(selectedRecord, 'reverse-audit') ? '正在反审核...' : '反审核' }}
                 </button>
                 <button
-                  v-if="selectedRecord.status === 'cancelled'"
+                  v-if="canRestart && selectedRecord.status === 'cancelled'"
                   class="button button-secondary"
                   type="button"
                   :disabled="documentAction.pending"
@@ -464,7 +464,7 @@
                   重新启用
                 </button>
                 <button
-                  v-if="selectedRecord.status === 'cancelled'"
+                  v-if="canDelete && selectedRecord.status === 'cancelled'"
                   class="button button-danger-light"
                   type="button"
                   :disabled="documentAction.pending"
@@ -474,7 +474,7 @@
                 </button>
               </div>
               <button
-                v-if="!isOutbound"
+                v-if="!isOutbound && canCancel"
                 class="button button-danger-light"
                 type="button"
                 :disabled="selectedRecord.status !== 'pending' || documentAction.pending"
@@ -484,7 +484,7 @@
               </button>
               <div>
                 <button class="button button-secondary" type="button" @click="closeDrawer">关闭</button>
-                <button class="button button-primary" type="button" @click="handlePrint(selectedRecord)">
+                <button v-if="canPrint" class="button button-primary" type="button" @click="handlePrint(selectedRecord)">
                   <svg aria-hidden="true" viewBox="0 0 24 24">
                     <path d="M7 8V3h10v5"></path>
                     <path d="M6 18H4a2 2 0 0 1-2-2v-5a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v5a2 2 0 0 1-2 2h-2"></path>
@@ -505,6 +505,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import * as XLSX from 'xlsx'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
 
 const props = defineProps({
   mode: {
@@ -621,6 +622,16 @@ const mockOutboundRecords = [
 ]
 
 const isOutbound = computed(() => props.mode === 'OUTBOUND')
+const userStore = useUserStore()
+const permissionPrefix = computed(() => isOutbound.value ? 'admin.inventory.stock_outbound' : 'admin.inventory.stock_inbound')
+const canExport = computed(() => userStore.hasPerm(`${permissionPrefix.value}.export`))
+const canPrint = computed(() => userStore.hasPerm(`${permissionPrefix.value}.print`))
+const canCreate = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.create'))
+const canAudit = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.audit'))
+const canReverseAudit = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.reverse_audit'))
+const canCancel = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.cancel'))
+const canRestart = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.restart'))
+const canDelete = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.delete'))
 const themeClass = computed(() => isOutbound.value ? 'theme-outbound' : 'theme-inbound')
 const documentLabel = computed(() => isOutbound.value ? '出库' : '入库')
 const counterpartyLabel = computed(() => isOutbound.value ? '客户名称' : '供应商')
@@ -1084,7 +1095,7 @@ const loadRecords = async () => {
 }
 
 const handleCreate = () => {
-  if (isOutbound.value) return
+  if (isOutbound.value || !canCreate.value) return
   emit('create', { mode: props.mode })
 }
 
@@ -1152,11 +1163,11 @@ const applyServerRecord = (record, source, fallbackStatus) => {
 }
 
 const handleRedFlush = record => {
-  if (!isOutbound.value && record?.status === 'pending') emit('red-flush', record)
+  if (canCancel.value && !isOutbound.value && record?.status === 'pending') emit('red-flush', record)
 }
 
 const handleReview = async record => {
-  if (isOutbound.value || record?.purchaseOrderId || record?.requiresProcurementAudit
+  if (!canAudit.value || isOutbound.value || record?.purchaseOrderId || record?.requiresProcurementAudit
     || record?.status !== 'pending' || !beginDocumentAction(record, 'audit')) return
   try {
     const response = await request({ url: `/stock-inbounds/${record.id}/audit`, method: 'POST' })
@@ -1171,7 +1182,7 @@ const handleReview = async record => {
 
 const handleReverseAudit = async record => {
   if (
-    isOutbound.value
+    !canReverseAudit.value || isOutbound.value
     || record?.purchaseOrderId
     || !['reviewed', 'posted'].includes(record?.status)
     || !beginDocumentAction(record, 'reverse-audit')
@@ -1188,7 +1199,7 @@ const handleReverseAudit = async record => {
 }
 
 const handleRestart = async record => {
-  if (isOutbound.value || record?.status !== 'cancelled' || !beginDocumentAction(record, 'restart')) return
+  if (!canRestart.value || isOutbound.value || record?.status !== 'cancelled' || !beginDocumentAction(record, 'restart')) return
   try {
     const response = await request({ url: `/stock-inbounds/${record.id}/restart`, method: 'POST' })
     const updated = applyServerRecord(record, responseRecord(response, record, 'draft'), 'draft')
@@ -1202,7 +1213,7 @@ const handleRestart = async record => {
 
 const handleDelete = async record => {
   if (
-    isOutbound.value
+    !canDelete.value || isOutbound.value
     || record?.status !== 'cancelled'
     || record?.id === undefined
     || record?.id === null
@@ -1228,6 +1239,7 @@ const handleDelete = async record => {
 }
 
 const handlePrint = async record => {
+  if (!canPrint.value) return
   selectedRecord.value = record
   drawerOpen.value = true
   emit('print', record)
@@ -1236,6 +1248,7 @@ const handlePrint = async record => {
 }
 
 const exportExcel = () => {
+  if (!canExport.value) return
   const rows = filteredRecords.value.map(record => ({
     单据编号: record.documentNo,
     业务类型: record.businessType,
@@ -1289,7 +1302,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown))
 
-defineExpose({ formatMoney, formatDate, reload: loadRecords, openDetail, closeDrawer })
+defineExpose({ formatMoney, formatDate, reload: loadRecords, openDetail, closeDrawer, canExport })
 </script>
 
 <style scoped>

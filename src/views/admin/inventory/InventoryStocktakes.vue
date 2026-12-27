@@ -17,7 +17,7 @@
             :disabled="changingRecords || loading || loadingScope" @click="deleteSelected">
             <Trash2 :size="15" aria-hidden="true" />删除（{{ selectedRecords.length }}）
           </button>
-          <button class="list-button primary" type="button" :disabled="loadingScope" @click="openNewEntry">
+          <button v-if="canCreate" class="list-button primary" type="button" :disabled="loadingScope" @click="openNewEntry">
             <Plus :size="16" aria-hidden="true" />新建盘点单
           </button>
         </div>
@@ -130,7 +130,7 @@
                   <button v-if="canAudit(record)" class="record-link audit-link" type="button" :disabled="changingRecords || loading" @click="reviewRecord(record)">
                     {{ auditBusy === record.id ? '审核中…' : '审核' }}
                   </button>
-                  <button v-else-if="canReview && record.status === 'audited'" class="record-link audit-link" type="button" :disabled="changingRecords || loading" @click="reviewRecord(record, true)">
+                  <button v-else-if="canReverse && record.status === 'audited'" class="record-link audit-link" type="button" :disabled="changingRecords || loading" @click="reviewRecord(record, true)">
                     {{ auditBusy === record.id ? '反审核中…' : '反审核' }}
                   </button>
                   <button class="record-link" type="button" @click="openRecord(record.id)">{{ record.status === 'audited' ? '查看' : '打开单据' }}</button>
@@ -169,7 +169,10 @@ const selectedIds = ref([])
 const deleting = ref(false)
 const auditBusy = ref(null)
 const changingRecords = computed(() => deleting.value || auditBusy.value !== null)
-const canReview = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.audit'))
+const canReview = computed(() => userStore.hasPerm('admin.inventory.stocktake.audit'))
+const canReverse = computed(() => userStore.hasPerm('admin.inventory.stocktake.reverse_audit'))
+const canCreate = computed(() => userStore.hasPerm('admin.inventory.stocktake.create'))
+const canDeletePermission = computed(() => userStore.hasPerm('admin.inventory.stocktake.delete'))
 const sortKey = ref('date')
 const sortOrder = ref('desc')
 
@@ -237,7 +240,7 @@ function canAudit(record) {
     record.itemCount > 0 && record.countedItemCount === record.itemCount
 }
 function canDelete(record) {
-  return record.status !== 'audited' || canReview.value
+  return canDeletePermission.value && (record.status !== 'audited' || canReverse.value)
 }
 function isSelected(id) {
   return selectedIds.value.includes(id)
@@ -266,7 +269,7 @@ function sortLabel(key) {
 }
 async function reviewRecord(record, reverse = false) {
   if (changingRecords.value || loading.value) return
-  if (reverse ? !canReview.value || record.status !== 'audited' : !canAudit(record)) return
+  if (reverse ? !canReverse.value || record.status !== 'audited' : !canAudit(record)) return
   if (reverse && !window.confirm(`反审核盘点单「${record.documentNo}」？本单的库存调整将被冲回，原流水会保留。`)) return
   auditBusy.value = record.id
   listError.value = ''
@@ -350,6 +353,7 @@ function refresh() {
   return Promise.all([loadRecords(), loadScope()])
 }
 function openNewEntry() {
+  if (!canCreate.value) return
   router.push({
     name: 'admin-inventory-stocktake-new',
     query: { ...route.query }

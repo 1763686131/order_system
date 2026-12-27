@@ -2,6 +2,7 @@
 订单管理 API 路由
 """
 from collections import Counter
+from functools import wraps
 
 from flask import Blueprint, request, jsonify, Response, stream_with_context
 from utils.db_helper import read_orders, save_order, serialize_order, read_carrier_tags, write_carrier_tags
@@ -42,6 +43,22 @@ import threading
 from queue import Queue, Empty
 
 orders_bp = Blueprint('orders', __name__, url_prefix='/api/orders')
+
+
+def require_order_read(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not get_current_user():
+            return jsonify(success=False, message='请先登录'), 401
+        admin_reads = (
+            'admin.route.sales.orders', 'admin.route.sales.logistics',
+            'admin.route.finance.receivables', 'admin.route.inventory.stock_out',
+            'admin.sales.order.create', 'admin.sales.order.edit', 'admin.sales.order.print',
+        )
+        if not permission_granted('touch.order.read') and not any(admin_permission_granted(code) for code in admin_reads):
+            return jsonify(success=False, message='没有读取订单的权限'), 403
+        return view(*args, **kwargs)
+    return wrapped
 
 # 线程锁
 orders_lock = threading.Lock()
@@ -125,7 +142,7 @@ def money(value):
 # ==========================================
 
 @orders_bp.route('', methods=['GET'])
-@require_permission('touch.order.read')
+@require_order_read
 def get_orders():
     """获取所有订单"""
     orders_data = read_orders(active_only=active_stores_only())
@@ -269,7 +286,7 @@ def get_customer_order_history():
 
 
 @orders_bp.route('/history-price', methods=['GET'])
-@require_permission('touch.order.read')
+@require_order_read
 def get_history_price():
     """获取客户购买指定商品的最近一次成交单价。"""
     customer_id = request.args.get('customerId', type=int)
@@ -285,6 +302,9 @@ def get_history_price():
         return jsonify(success=False, message='商品规格无效'), 400
 
     with get_db() as conn:
+        customer = conn.execute('SELECT store_id FROM customers WHERE id = ?', (customer_id,)).fetchone()
+        if customer and not can_access_scope(get_current_user(), 'store', customer['store_id']):
+            return jsonify(success=False, message='无权读取该客户的历史价格'), 403
         visible = store_visibility_sql(ORDER_STORE_ID_SQL)
         rows = conn.execute(
             f"""
@@ -363,10 +383,11 @@ def get_history_price():
 
 
 @orders_bp.route('/events', methods=['GET'])
-@require_permission('touch.order.read')
+@require_order_read
 def order_events():
     """通过 SSE 推送订单变化，避免前台每隔几秒重复查询整张订单表。"""
     subscriber = Queue()
+    user = get_current_user()
 
     with order_event_subscribers_lock:
         order_event_subscribers.add(subscriber)
@@ -379,6 +400,11 @@ def order_events():
             while True:
                 try:
                     payload = subscriber.get(timeout=20)
+                    order = payload.get('order')
+                    if order and not can_access_scope(user, 'store', order_store_id(order)):
+                        continue
+                    if not order:
+                        payload = {'action': payload.get('action'), 'orderId': payload.get('orderId')}
                     data = json.dumps(payload, ensure_ascii=False)
                     yield f'event: order-change\ndata: {data}\n\n'
                 except Empty:
@@ -399,7 +425,7 @@ def order_events():
     )
 
 @orders_bp.route('/<int:order_id>', methods=['GET'])
-@require_permission('touch.order.read')
+@require_order_read
 def get_order(order_id):
     """获取单个订单详情"""
     orders_data = read_orders(active_only=active_stores_only(), order_id=order_id)
@@ -1675,12 +1701,14 @@ def delete_order_receipt(order_id):
 # ==========================================
 
 @orders_bp.route('/carrier_tags', methods=['GET'], endpoint='get_carrier_tags')
+@require_order_read
 def get_carrier_tags():
     """获取运营商标签"""
     tags = read_carrier_tags()
     return jsonify(tags)
 
 @orders_bp.route('/carrier_tags', methods=['POST'], endpoint='add_carrier_tag')
+@require_any_admin_permission(ADMIN_SALES_ORDER_PERMISSIONS['create'], ADMIN_SALES_ORDER_PERMISSIONS['edit'])
 def add_carrier_tag():
     """添加运营商标签"""
     data = request.json or {}

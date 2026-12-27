@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from flask import Flask
+from flask import Flask, g
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
@@ -73,6 +73,11 @@ class StoreWarehouseManagementTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         app = Flask(__name__)
         app.config["TESTING"] = True
+
+        @app.before_request
+        def authorize_admin():
+            g.current_user = {'id': 1, 'isSuperAdmin': True, 'canAccessAdmin': True}
+
         app.register_blueprint(stores_bp)
         app.register_blueprint(warehouses_bp)
         self.client = app.test_client()

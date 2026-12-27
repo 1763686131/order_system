@@ -64,6 +64,7 @@
 
         <!-- 主按钮（保留教程引导锚点） -->
         <button
+          v-if="canWarehouse('create')"
           type="button"
           class="btn-primary"
           data-tutorial-target="warehouse-add"
@@ -96,6 +97,7 @@
             </span>
           </div>
           <button
+            v-if="canWarehouse('create')"
             type="button"
             class="btn-text-add"
             :disabled="busy"
@@ -132,6 +134,7 @@
 
               <div class="warehouse-actions">
                 <button
+                  v-if="canWarehouse('edit')"
                   type="button"
                   class="icon-btn"
                   title="修改仓库"
@@ -145,6 +148,7 @@
                   </svg>
                 </button>
                 <button
+                  v-if="canWarehouse('delete')"
                   type="button"
                   class="icon-btn icon-btn-danger"
                   title="删除仓库"
@@ -221,6 +225,7 @@
 
                     <div class="category-actions">
                       <button
+                        v-if="canCategory('edit')"
                         type="button"
                         class="icon-btn-sm"
                         title="修改分类"
@@ -233,6 +238,7 @@
                         </svg>
                       </button>
                       <button
+                        v-if="canCategory('delete')"
                         type="button"
                         class="icon-btn-sm icon-btn-danger"
                         title="删除分类"
@@ -284,7 +290,7 @@
                   </button>
                 </div>
                 <button
-                  v-else
+                  v-else-if="canCategory('create')"
                   type="button"
                   class="btn-add-category"
                   :disabled="busy"
@@ -301,7 +307,7 @@
 
           <!-- 门店区块尾部快捷新增幽灵卡片 -->
           <button
-            v-if="!searchKeyword"
+            v-if="!searchKeyword && canWarehouse('create')"
             type="button"
             class="warehouse-ghost-card"
             :disabled="busy"
@@ -466,6 +472,11 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
+
+const userStore = useUserStore()
+const canWarehouse = action => userStore.hasPerm(`admin.inventory.warehouse.${action}`)
+const canCategory = action => userStore.hasPerm(`admin.inventory.warehouse_category.${action}`)
 
 const selectedStoreId = ref('')
 const searchKeyword = ref('')
@@ -613,7 +624,7 @@ const handleStoreChange = (storeId) => {
 }
 
 const handleAddWarehouse = (presetStoreId = null) => {
-  if (busy.value || loadFailed.value) return
+  if (!canWarehouse('create') || busy.value || loadFailed.value) return
   if (!stores.value.length) {
     showToast('请先新增或启用门店', 'warning')
     return
@@ -631,7 +642,7 @@ const handleAddWarehouse = (presetStoreId = null) => {
 }
 
 const handleEditWarehouse = (warehouse) => {
-  if (busy.value) return
+  if (!canWarehouse('edit') || busy.value) return
   const store = stores.value.find((store) => Number(store.id) === Number(warehouse.storeId))
   isEditMode.value = true
   formError.value = ''
@@ -651,7 +662,7 @@ const closeWarehouseModal = () => {
 }
 
 const saveWarehouse = async () => {
-  if (busy.value) return
+  if (!canWarehouse(isEditMode.value ? 'edit' : 'create') || busy.value) return
   const { id, code, name, storeId } = warehouseForm.value
   if (!code) {
     formError.value = '请输入仓库 ID'
@@ -697,7 +708,7 @@ const cancelCategoryEdit = () => {
 }
 
 const startAddCategory = async (warehouseId) => {
-  if (busy.value) return
+  if (!canCategory('create') || busy.value) return
   resetCategoryDrafts()
   addingCategoryWarehouseId.value = warehouseId
   await nextTick()
@@ -705,7 +716,7 @@ const startAddCategory = async (warehouseId) => {
 }
 
 const confirmAddCategory = async (warehouse) => {
-  if (busy.value || addingCategoryWarehouseId.value !== warehouse.id) return
+  if (!canCategory('create') || busy.value || addingCategoryWarehouseId.value !== warehouse.id) return
   const name = newCategoryName.value
   if (!name) {
     showToast('请输入分类名称', 'warning')
@@ -729,7 +740,7 @@ const isEditingCategory = (warehouseId, categoryId) =>
   editingCategory.value?.categoryId === categoryId
 
 const startEditCategory = async (warehouseId, category) => {
-  if (busy.value) return
+  if (!canCategory('edit') || busy.value) return
   resetCategoryDrafts()
   editingCategory.value = {
     warehouseId,
@@ -741,7 +752,7 @@ const startEditCategory = async (warehouseId, category) => {
 }
 
 const confirmEditCategory = async (warehouse, category) => {
-  if (busy.value || !isEditingCategory(warehouse.id, category.id)) return
+  if (!canCategory('edit') || busy.value || !isEditingCategory(warehouse.id, category.id)) return
   const { name } = editingCategory.value
   if (!name) {
     showToast('分类名称不能为空', 'warning')
@@ -761,7 +772,7 @@ const confirmEditCategory = async (warehouse, category) => {
 }
 
 const requestDeleteWarehouse = (warehouse) => {
-  if (busy.value) return
+  if (!canWarehouse('delete') || busy.value) return
   const { categories } = warehouse
   const linkedCategoryCount = categories.filter((category) => category.productCount > 0).length
   let warning = ''
@@ -776,6 +787,7 @@ const requestDeleteWarehouse = (warehouse) => {
     message: `确定要删除“${warehouse.name}”吗？删除后将无法恢复。`,
     warning,
     onConfirm: async () => {
+      if (!canWarehouse('delete')) return
       await request({ url: `/warehouses/${warehouse.id}`, method: 'DELETE' })
       warehouses.value = warehouses.value.filter((item) => item.id !== warehouse.id)
       if (addingCategoryWarehouseId.value === warehouse.id || editingCategory.value?.warehouseId === warehouse.id) {
@@ -787,7 +799,7 @@ const requestDeleteWarehouse = (warehouse) => {
 }
 
 const requestDeleteCategory = (warehouse, category) => {
-  if (busy.value) return
+  if (!canCategory('delete') || busy.value) return
   confirmDialog.value = {
     title: '删除分类',
     message: `确定要删除“${warehouse.name}”下的分类“${category.name}”吗？`,
@@ -795,6 +807,7 @@ const requestDeleteCategory = (warehouse, category) => {
       ? `该分类当前关联了 ${category.productCount} 件商品，删除前请确认是否已迁移库存。`
       : '',
     onConfirm: async () => {
+      if (!canCategory('delete')) return
       await request({
         url: `/warehouses/${warehouse.id}/categories/${category.id}`,
         method: 'DELETE'

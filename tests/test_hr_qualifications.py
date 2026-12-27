@@ -31,7 +31,11 @@ class CompanyQualificationTests(unittest.TestCase):
         self.user = {
             "canAccessAdmin": True,
             "isSuperAdmin": False,
-            "permissions": [QUALIFICATION_PERMISSION],
+            "permissions": [
+                QUALIFICATION_PERMISSION, "admin.hr.qualification_folder.create",
+                "admin.hr.qualification.create", "admin.hr.qualification.edit",
+                "admin.hr.qualification.share",
+            ],
             "displayName": "Qualification tester",
         }
         app = Flask(__name__)
@@ -167,7 +171,11 @@ class CompanyQualificationTests(unittest.TestCase):
             module for module in PERMISSION_MODULES
             if module["code"] == "admin_company_qualifications"
         )
-        self.assertEqual([item["code"] for item in module["permissions"]], [QUALIFICATION_PERMISSION])
+        self.assertEqual({item["code"] for item in module["permissions"]}, {
+            QUALIFICATION_PERMISSION, "admin.hr.qualification_folder.create",
+            "admin.hr.qualification.create", "admin.hr.qualification.edit",
+            "admin.hr.qualification.share",
+        })
 
     def test_folder_name_is_unique_case_insensitively(self):
         response = self.create_folder("环境管理体系认证")

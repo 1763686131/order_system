@@ -116,6 +116,14 @@ class CustomerReceivableSnapshotApiTests(unittest.TestCase):
             [("SO-OLD", 70), ("SO-NEW", 100)],
         )
 
+    def test_snapshot_export_requires_action_permission(self):
+        url = '/api/customer-receivables/snapshot?periodStart=2025-02-01&asOf=2025-03-31&export=1'
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.user['permissions'].append('admin.finance.receivable.export')
+        result = self.client.get(url)
+        self.assertEqual(result.status_code, 200, result.get_json())
+        self.assertEqual(result.get_json()['total'], 1)
+
     def test_manual_payment_after_cutoff_does_not_change_earlier_snapshot(self):
         response = self.client.get(
             "/api/customer-receivables/snapshot?periodStart=2025-02-01&asOf=2025-03-31&activeStoresOnly=1"

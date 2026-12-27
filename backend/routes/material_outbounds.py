@@ -15,8 +15,8 @@ from utils.auth import (
     current_identity,
     get_current_user,
     permission_granted,
-    require_admin_access,
     require_admin_permission,
+    require_any_admin_permission,
     require_any_permission,
     require_permission,
 )
@@ -654,13 +654,14 @@ def _serialize_document(conn, row, include_items=True, viewer=None):
     requested_by = document.pop("delete_requested_by", None)
     document["deleteRequestedAt"] = document.pop("delete_requested_at", None)
     can_manage_deletion = bool(viewer and _can_delete_outbound(viewer, row))
+    can_request_deletion = can_manage_deletion and admin_permission_granted('admin.inventory.material_outbound.delete')
     deletion_pending = bool(document["deleteRequestedAt"])
-    document["canRequestDeletion"] = can_manage_deletion and not deletion_pending
+    document["canRequestDeletion"] = can_request_deletion and not deletion_pending
     document["canWithdrawDeletion"] = bool(
-        can_manage_deletion and deletion_pending and requested_by == viewer["id"]
+        can_request_deletion and deletion_pending and requested_by == viewer["id"]
     )
     document["canApproveDeletion"] = bool(
-        can_manage_deletion and deletion_pending and admin_permission_granted(_OUTBOUND_AUDIT_PERMISSION)
+        can_manage_deletion and deletion_pending and admin_permission_granted('admin.inventory.material_outbound.delete_approve')
     )
     document["updatedAt"] = document.pop("updated_at", None)
     if include_items:
@@ -1647,7 +1648,7 @@ def get_material_outbound_settings():
 
 
 @material_outbounds_bp.route("/material-outbound-settings", methods=["PUT"])
-@require_admin_access
+@require_admin_permission('admin.inventory.material_outbound.settings')
 def update_material_outbound_settings():
     data = request.get_json(silent=True) or {}
     try:
@@ -1814,7 +1815,7 @@ def get_material_outbound(outbound_id):
 
 
 @material_outbounds_bp.route("/material-outbounds/admin", methods=["POST"])
-@require_admin_access
+@require_admin_permission('admin.inventory.material_outbound.create')
 def create_admin_material_outbound():
     data = request.get_json(silent=True) or {}
     try:
@@ -1828,6 +1829,8 @@ def create_admin_material_outbound():
                     raise ValueError("单据日期格式应为 YYYY-MM-DD")
 
                 values = _resolve_admin_document_values(conn, data)
+                if not _can_delete_outbound(get_current_user(), values):
+                    return _deletion_forbidden()
                 settings = _settings_row(conn)
                 if not settings:
                     raise ValueError("原材料出库设置尚未初始化")
@@ -1936,7 +1939,7 @@ def create_material_outbound():
 
 
 @material_outbounds_bp.route("/material-outbounds/<int:outbound_id>", methods=["PUT"])
-@require_admin_access
+@require_admin_permission('admin.inventory.material_outbound.edit')
 def update_material_outbound(outbound_id):
     data = request.get_json(silent=True) or {}
     try:
@@ -1955,6 +1958,8 @@ def update_material_outbound(outbound_id):
                     return jsonify(
                         {"success": False, "message": "只有草稿状态可以修改"}
                     ), 409
+                if not _can_delete_outbound(get_current_user(), row):
+                    return _deletion_forbidden()
                 old_items = conn.execute(
                     """
                     SELECT * FROM material_outbound_items
@@ -1984,6 +1989,8 @@ def update_material_outbound(outbound_id):
                     existing=existing,
                     enforce_allowed_products=False,
                 )
+                if not _can_delete_outbound(get_current_user(), values):
+                    return _deletion_forbidden()
                 settings = _settings_row(conn)
                 items = _resolve_draft_items(
                     conn,
@@ -2147,6 +2154,8 @@ def audit_material_outbound(outbound_id):
                     return jsonify(
                         {"success": False, "message": "只有草稿状态可以审核"}
                     ), 409
+                if not all(can_access_scope(get_current_user(), scope_type, scope_id) for scope_type, scope_id in _outbound_scope(document)):
+                    return _deletion_forbidden()
                 movement_exists = conn.execute(
                     """
                     SELECT 1 FROM stock_movements
@@ -2267,7 +2276,7 @@ def audit_material_outbound(outbound_id):
     "/material-outbounds/<int:outbound_id>/audit",
     methods=["DELETE"],
 )
-@require_admin_permission(ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["material_outbound"])
+@require_admin_permission('admin.inventory.material_outbound.reverse_audit')
 def reverse_audit_material_outbound(outbound_id):
     try:
         with _write_lock:
@@ -2338,7 +2347,7 @@ def reverse_audit_material_outbound(outbound_id):
     "/material-outbounds/<int:outbound_id>",
     methods=["DELETE"],
 )
-@require_admin_access
+@require_any_admin_permission('admin.inventory.material_outbound.cancel', 'admin.inventory.material_outbound.delete')
 def cancel_material_outbound(outbound_id):
     with _write_lock:
         with get_db() as conn:
@@ -2358,6 +2367,8 @@ def cancel_material_outbound(outbound_id):
                     {"success": False, "message": "已审核单据需要提交删除申请"}
                 ), 409
             if document["status"] == "cancelled":
+                if not admin_permission_granted('admin.inventory.material_outbound.delete'):
+                    return jsonify({'success': False, 'message': '没有删除原材料出库单的权限'}), 403
                 _delete_document(conn, outbound_id)
                 conn.commit()
                 broadcast_material_outbound_event(
@@ -2365,6 +2376,8 @@ def cancel_material_outbound(outbound_id):
                     outbound_id=outbound_id,
                 )
                 return jsonify({"success": True, "message": "已作废单据已删除"})
+            if not admin_permission_granted('admin.inventory.material_outbound.cancel'):
+                return jsonify({'success': False, 'message': '没有作废原材料出库单的权限'}), 403
             conn.execute(
                 """
                 UPDATE material_outbounds
@@ -2389,6 +2402,7 @@ def cancel_material_outbound(outbound_id):
 
 @material_outbounds_bp.route("/material-outbounds/deletion-requests", methods=["POST"])
 @require_admin_permission(_OUTBOUND_PAGE_PERMISSION)
+@require_admin_permission('admin.inventory.material_outbound.delete')
 def request_material_outbound_deletion():
     data = request.get_json(silent=True)
     try:
@@ -2455,6 +2469,7 @@ def request_material_outbound_deletion():
 
 @material_outbounds_bp.route("/material-outbounds/<int:outbound_id>/deletion-request", methods=["DELETE"])
 @require_admin_permission(_OUTBOUND_PAGE_PERMISSION)
+@require_admin_permission('admin.inventory.material_outbound.delete')
 def withdraw_material_outbound_deletion(outbound_id):
     user = get_current_user()
     with _write_lock, get_db() as conn:
@@ -2486,7 +2501,7 @@ def withdraw_material_outbound_deletion(outbound_id):
 
 @material_outbounds_bp.route("/material-outbounds/deletion-approvals", methods=["POST"])
 @require_admin_permission(_OUTBOUND_PAGE_PERMISSION)
-@require_admin_permission(_OUTBOUND_AUDIT_PERMISSION)
+@require_admin_permission('admin.inventory.material_outbound.delete_approve')
 def approve_material_outbound_deletion():
     try:
         ids = _deletion_ids(request.get_json(silent=True))
@@ -2526,7 +2541,7 @@ def approve_material_outbound_deletion():
     "/material-outbounds/<int:outbound_id>/restart",
     methods=["POST"],
 )
-@require_admin_access
+@require_admin_permission('admin.inventory.material_outbound.restart')
 def restart_material_outbound(outbound_id):
     with _write_lock:
         with get_db() as conn:
@@ -2543,6 +2558,8 @@ def restart_material_outbound(outbound_id):
                 return jsonify(
                     {"success": False, "message": "只有已作废单据可以重新启用"}
                 ), 409
+            if not _can_delete_outbound(get_current_user(), document):
+                return _deletion_forbidden()
             now = _now()
             conn.execute(
                 """

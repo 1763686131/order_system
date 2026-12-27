@@ -232,7 +232,7 @@
                   <Check v-if="formData.unitId === unit.id" :size="13" :stroke-width="2.5" />
                   {{ unit.name }}
                 </button>
-                <button type="button" class="btn-add-unit" @click="handleAddUnit()"><Plus :size="14" /> 新增单位</button>
+                <button v-if="canCreateUnit" type="button" class="btn-add-unit" @click="handleAddUnit()"><Plus :size="14" /> 新增单位</button>
               </div>
             </div>
 
@@ -323,10 +323,10 @@
                       <span class="attr-item-check"><Check v-if="attr.selected" :size="12" :stroke-width="2.5" /></span>
                       <span class="attr-item-name" :title="'双击编辑'" @dblclick="editAttributeName(attr)">{{ attr.name }}</span>
                       <span class="attr-item-actions">
-                        <button type="button" class="micro-btn danger" :aria-label="`删除${attr.name}属性`" title="删除属性" @click.prevent="deleteAttributeById(attr.id)"><X :size="13" /></button>
+                        <button v-if="canDeleteAttribute" type="button" class="micro-btn danger" :aria-label="`删除${attr.name}属性`" title="删除属性" @click.prevent="deleteAttributeById(attr.id)"><X :size="13" /></button>
                       </span>
                     </label>
-                    <button type="button" class="btn-dashed-add attr-add-button" @click="addNewAttribute"><Plus :size="14" /> 新增属性</button>
+                    <button v-if="canCreateAttribute" type="button" class="btn-dashed-add attr-add-button" @click="addNewAttribute"><Plus :size="14" /> 新增属性</button>
                   </div>
                 </div>
 
@@ -349,9 +349,9 @@
                           <input v-model="option.selected" type="checkbox" class="visually-hidden-checkbox" :aria-label="`选择${attr.name}${option.name}`" />
                           <Check v-if="option.selected" :size="13" :stroke-width="2.7" />
                           <span :title="'双击编辑'" @dblclick="editAttributeOption(attr, option)">{{ option.name }}</span>
-                          <button type="button" class="option-del-btn" :aria-label="`删除${option.name}`" title="删除选项" @click.prevent="deleteAttributeOption(attr.id, option.id)">×</button>
+                          <button v-if="canDeleteAttribute" type="button" class="option-del-btn" :aria-label="`删除${option.name}`" title="删除选项" @click.prevent="deleteAttributeOption(attr.id, option.id)">×</button>
                         </label>
-                        <button type="button" class="btn-dashed-add option-add-button" @click="addAttributeOption(attr)"><Plus :size="13" /> 新增选项</button>
+                        <button v-if="canCreateAttribute" type="button" class="btn-dashed-add option-add-button" @click="addAttributeOption(attr)"><Plus :size="13" /> 新增选项</button>
                       </div>
                     </div>
                   </div>
@@ -537,8 +537,8 @@
         </span>
         <div class="footer-actions">
           <button class="btn-cancel" @click="handleClose">取消</button>
-          <button class="btn-save-continue" :disabled="!requiredFieldsComplete" @click="handleSaveAndContinue">保存并继续新增</button>
-          <button class="btn-save" :disabled="!requiredFieldsComplete" :data-tutorial-target="!isEdit ? 'product-save' : undefined" @click="handleSave">保存</button>
+          <button v-if="canSave && canCreateProduct" class="btn-save-continue" :disabled="!requiredFieldsComplete" @click="handleSaveAndContinue">保存并继续新增</button>
+          <button v-if="canSave" class="btn-save" :disabled="!requiredFieldsComplete" :data-tutorial-target="!isEdit ? 'product-save' : undefined" @click="handleSave">保存</button>
         </div>
       </div>
     </div>
@@ -586,6 +586,7 @@
 <script setup>
 import { ref, reactive, onMounted, onBeforeUnmount, computed, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
+import { useUserStore } from '@/stores/user'
 import { X, Plus, Trash2, Package, FileText, Layers, Tag, Scale, Barcode, Check, Sparkles, ArrowRight, ChevronUp, ChevronDown } from '@lucide/vue'
 import request from '@/api/request'
 import CustomModal from '@/components/CustomModal.vue'
@@ -605,6 +606,11 @@ const props = defineProps({
 })
 
 const route = useRoute()
+const userStore = useUserStore()
+const canCreateUnit = computed(() => userStore.hasPerm('admin.inventory.unit.create'))
+const canCreateAttribute = computed(() => userStore.hasPerm('admin.inventory.attribute.create'))
+const canEditAttribute = computed(() => userStore.hasPerm('admin.inventory.attribute.edit'))
+const canDeleteAttribute = computed(() => userStore.hasPerm('admin.inventory.attribute.delete'))
 const visible = ref(false)
 const feedback = ref(null)
 const modalBody = ref(null)
@@ -830,6 +836,9 @@ const isRawMaterial = computed(() => (
 ))
 
 const entityLabel = computed(() => isRawMaterial.value ? '原材料' : '商品')
+const permissionPrefix = computed(() => isRawMaterial.value ? 'admin.inventory.material' : 'admin.inventory.product')
+const canCreateProduct = computed(() => userStore.hasPerm(`${permissionPrefix.value}.create`))
+const canSave = computed(() => userStore.hasPerm(`${permissionPrefix.value}.${isEdit.value ? 'edit' : 'create'}`))
 const apiPrefix = computed(() => isRawMaterial.value ? '/raw-material-products' : '/products')
 const conversionUnits = computed(() => [...units.value, ...packagingUnits.value])
 
@@ -1312,6 +1321,7 @@ const loadAttributes = async () => {
 
 // 新增单位
 const handleAddUnit = async (unitType = 'measurement') => {
+  if (!canCreateUnit.value) return
   const unitName = prompt('请输入新单位名称：')
   if (!unitName || !unitName.trim()) return
 
@@ -1383,6 +1393,7 @@ const clearSelectedOptions = () => {
 
 // 双击编辑属性选项
 const editAttributeOption = async (attr, option) => {
+  if (!canEditAttribute.value) return
   const newName = prompt('修改选项名称：', option.name)
   if (!newName || !newName.trim() || newName === option.name) return
 
@@ -1407,6 +1418,7 @@ const editAttributeOption = async (attr, option) => {
 
 // 删除属性选项
 const deleteAttributeOption = async (attrId, optionId) => {
+  if (!canDeleteAttribute.value) return
   if (!confirm('确定要删除这个选项吗？')) return
 
   try {
@@ -1424,6 +1436,7 @@ const deleteAttributeOption = async (attrId, optionId) => {
 
 // 双击编辑属性名称
 const editAttributeName = async (attr) => {
+  if (!canEditAttribute.value) return
   const newName = prompt('修改属性名称：', attr.name)
   if (!newName || !newName.trim() || newName === attr.name) return
 
@@ -1443,6 +1456,7 @@ const editAttributeName = async (attr) => {
 
 // 删除属性（通过ID）
 const deleteAttributeById = async (attrId) => {
+  if (!canDeleteAttribute.value) return
   const attr = attributesList.value.find(a => a.id === attrId)
   if (!attr) return
 
@@ -1470,6 +1484,7 @@ const deleteAttribute = async () => {
 
 // 新增属性选项
 const addAttributeOption = async (attr) => {
+  if (!canCreateAttribute.value) return
   if (!attr || !selectedAttributes.value.some(item => String(item.id) === String(attr.id))) {
     showAlert('请先选择一个属性')
     return
@@ -1494,6 +1509,7 @@ const addAttributeOption = async (attr) => {
 
 // 新增属性
 const addNewAttribute = async () => {
+  if (!canCreateAttribute.value) return
   const attrName = prompt('请输入新属性名称：')
   if (!attrName || !attrName.trim()) return
 
@@ -1521,6 +1537,7 @@ onMounted(() => {
 
 // 打开弹窗
 const open = (product = null) => {
+  if (!userStore.hasPerm(`${permissionPrefix.value}.${product?.id ? 'edit' : 'create'}`)) return
   feedback.value = null
   validationField.value = ''
   visible.value = true
@@ -1900,6 +1917,7 @@ const getAttributeCombinationsForSubmit = () => {
 
 // 保存
 const handleSave = async () => {
+  if (!canSave.value) return
   if (!validateForm()) return
 
   try {
@@ -1945,6 +1963,7 @@ const handleSave = async () => {
 
 // 保存并继续新增
 const handleSaveAndContinue = async () => {
+  if (!canSave.value || !canCreateProduct.value) return
   if (!validateForm()) return
 
   try {

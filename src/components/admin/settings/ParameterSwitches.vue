@@ -14,7 +14,7 @@
           </div>
           <input
             :id="item.key" v-model="form[item.key]" class="sc-switch" type="checkbox" role="switch"
-            :aria-describedby="item.key + '-hint'" :disabled="saving"
+            :aria-describedby="item.key + '-hint'" :disabled="saving || !canEdit"
           >
         </div>
       </template>
@@ -24,7 +24,7 @@
 
     <template #status>{{ status }}</template>
     <template #actions>
-      <button v-if="saved" class="sc-button is-primary" type="submit" form="settings-parameters-form" :disabled="saving || !changed">
+      <button v-if="saved && canEdit" class="sc-button is-primary" type="submit" form="settings-parameters-form" :disabled="saving || !changed">
         {{ saving ? '保存中…' : '保存参数' }}
       </button>
       <button v-else-if="!loading" class="sc-button" type="button" @click="load">重新读取</button>
@@ -36,9 +36,12 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { Box, Layers } from '@lucide/vue'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
 import SettingsPanel from './SettingsPanel.vue'
 
 defineProps({ section: { type: Object, required: true } })
+const user = useUserStore()
+const canEdit = computed(() => user.hasPerm('admin.system.settings.parameters.edit'))
 
 const switches = [
   {
@@ -92,6 +95,7 @@ async function load() {
 }
 
 async function save() {
+  if (!canEdit.value) return
   if (saving.value || !changed.value) return
   saving.value = true
   error.value = ''

@@ -9,6 +9,7 @@ from datetime import datetime
 from flask import Blueprint, jsonify, request
 
 from utils.db import get_db
+from utils.auth import require_admin_permission, require_any_permission
 from utils.system_settings import attribute_stock_merged
 
 
@@ -86,6 +87,14 @@ def _payload_values(data):
 
 
 @raw_material_products_bp.route('', methods=['GET'])
+@require_any_permission(
+    'admin.route.inventory.materials', 'admin.route.inventory.material_outbounds',
+    'admin.route.inventory.stock_in', 'admin.route.inventory.stocktakes',
+    'admin.route.inventory.transfers', 'admin.route.purchase.orders',
+    'admin.route.purchase.inbound', 'admin.route.purchase.returns',
+    'admin.route.sales.returns',
+    'touch.material.read', 'touch.material.create',
+)
 def get_raw_material_products():
     """获取全部原材料商品档案。"""
     with get_db() as conn:
@@ -97,6 +106,7 @@ def get_raw_material_products():
 
 
 @raw_material_products_bp.route('', methods=['POST'])
+@require_admin_permission('admin.inventory.material.create')
 def add_raw_material_product():
     """新增原材料商品档案。"""
     data = request.get_json(silent=True) or {}
@@ -126,6 +136,7 @@ def add_raw_material_product():
 
 
 @raw_material_products_bp.route('/<int:product_id>', methods=['PUT'])
+@require_admin_permission('admin.inventory.material.edit')
 def update_raw_material_product(product_id):
     """修改原材料商品档案。"""
     data = request.get_json(silent=True) or {}
@@ -166,6 +177,7 @@ def update_raw_material_product(product_id):
 
 
 @raw_material_products_bp.route('/<int:product_id>', methods=['DELETE'])
+@require_admin_permission('admin.inventory.material.delete')
 def delete_raw_material_product(product_id):
     """删除原材料商品档案。"""
     with get_db() as conn:

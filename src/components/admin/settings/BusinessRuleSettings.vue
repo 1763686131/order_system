@@ -14,7 +14,7 @@
             <label :id="`${field.id}-label`" :for="field.id" class="sc-field-label">{{ field.label }}</label>
             <DepartmentSelect
               :id="field.id" v-model="personnel[field.key]"
-              :label="field.label" :departments="departments" described-by="settings-personnel-hint" :disabled="saving"
+              :label="field.label" :departments="departments" described-by="settings-personnel-hint" :disabled="saving || !canEditPersonnel"
             />
           </div>
         </div>
@@ -69,7 +69,7 @@
     </template>
     <template #actions>
       <button v-if="retryPersonnel || retryInvoice" class="sc-button" type="button" :disabled="saving" @click="retryLoad">重新读取</button>
-      <button v-if="savedPersonnel || (canEditRule && saved !== null)" class="sc-button is-primary" type="button" :disabled="!changed || saving" @click="save">
+      <button v-if="(canEditPersonnel && savedPersonnel) || (canEditRule && saved !== null)" class="sc-button is-primary" type="button" :disabled="!changed || saving" @click="save">
         {{ saving ? '保存中…' : '保存业务规则' }}
       </button>
     </template>
@@ -89,6 +89,7 @@ const props = defineProps({ section: { type: Object, required: true } })
 const emit = defineEmits(['update-badge'])
 const user = useUserStore()
 const canManagePersonnel = computed(() => user.hasPerm(ACCESS.SYSTEM.SETTINGS))
+const canEditPersonnel = computed(() => canManagePersonnel.value && user.hasPerm('admin.system.settings.personnel.edit'))
 const canReadRule = computed(() => user.hasPerm(ACCESS.FINANCE.SUPPLIER_PAYMENTS))
 const canEditRule = computed(() => canReadRule.value && user.hasPerm('admin.finance.supplier_payment.rules'))
 const canOpenOutbound = computed(() => user.hasPerm(ACCESS.INVENTORY.MATERIAL_OUTBOUNDS))
@@ -112,7 +113,7 @@ const invoiceError = ref('')
 const notice = ref('')
 const invoiceChanged = computed(() => canEditRule.value && saved.value !== null && enabled.value !== saved.value)
 const personnelUpdates = computed(() => {
-  if (!canManagePersonnel.value || !savedPersonnel.value) return {}
+  if (!canEditPersonnel.value || !savedPersonnel.value) return {}
   return Object.fromEntries(personnelFields.map(({ key }) => [key, personnel.value[key]])
     .filter(([key, value]) => value !== savedPersonnel.value[key]))
 })

@@ -3,13 +3,36 @@
 """
 from flask import Blueprint, request, jsonify
 from utils.db import get_db
+from utils.auth import admin_permission_granted, require_admin_access, require_admin_permission
 import json
 from datetime import datetime
 
 print_templates_bp = Blueprint('print_templates', __name__, url_prefix='/api/print-templates')
 
+_READ_PERMISSION = 'admin.route.system.print_template'
+_PRINT_PERMISSIONS = {
+    'sale': ('admin.sales.order.print', 'admin.inventory.stock_outbound.print'),
+    'purchase': ('admin.inventory.stock_inbound.print',),
+    'return': ('admin.sales.return.print',),
+    'receipt': ('admin.finance.payment_receipt.print',),
+    'payment': ('admin.finance.supplier_payment.print',),
+}
+
+
+def _can_read_template(business_type):
+    return admin_permission_granted(_READ_PERMISSION) or any(
+        admin_permission_granted(code) for code in _PRINT_PERMISSIONS.get(business_type, ())
+    )
+
+
+def _default_permission_error(data):
+    if data.get('isDefault') and not admin_permission_granted('admin.system.print_template.set_default'):
+        return jsonify({'success': False, 'message': '没有设置默认模板的权限'}), 403
+    return None
+
 
 @print_templates_bp.route('', methods=['GET'])
+@require_admin_access
 def get_print_templates():
     """获取打印模板列表"""
     try:
@@ -18,6 +41,8 @@ def get_print_templates():
 
             # 获取查询参数
             business_type = request.args.get('businessType', '').strip()
+            if not _can_read_template(business_type):
+                return jsonify({'success': False, 'message': '没有查看此类打印模板的权限'}), 403
             enabled_only = request.args.get('enabledOnly', 'false').lower() == 'true'
 
             # 构建查询
@@ -29,6 +54,8 @@ def get_print_templates():
                 params.append(business_type)
 
             if enabled_only:
+                query += " AND enabled = 1"
+            elif not admin_permission_granted(_READ_PERMISSION):
                 query += " AND enabled = 1"
 
             query += " ORDER BY is_default DESC, created_at DESC"
@@ -53,6 +80,7 @@ def get_print_templates():
 
 
 @print_templates_bp.route('/<int:template_id>', methods=['GET'])
+@require_admin_access
 def get_print_template(template_id):
     """获取单个打印模板"""
     try:
@@ -63,6 +91,11 @@ def get_print_template(template_id):
 
             if not template:
                 return jsonify({'success': False, 'message': '模板不存在'}), 404
+
+            if not _can_read_template(template['business_type']) or (
+                not template['enabled'] and not admin_permission_granted(_READ_PERMISSION)
+            ):
+                return jsonify({'success': False, 'message': '没有查看此打印模板的权限'}), 403
 
             template = dict(template)
 
@@ -82,10 +115,15 @@ def get_print_template(template_id):
 
 
 @print_templates_bp.route('', methods=['POST'])
+@require_admin_permission(_READ_PERMISSION)
+@require_admin_permission('admin.system.print_template.create')
 def create_print_template():
     """创建打印模板"""
     try:
         data = request.json
+        error = _default_permission_error(data)
+        if error:
+            return error
 
         # 验证必填字段
         required_fields = ['name', 'businessType', 'pageWidth', 'pageHeight']
@@ -140,10 +178,15 @@ def create_print_template():
 
 
 @print_templates_bp.route('/<int:template_id>', methods=['PUT'])
+@require_admin_permission(_READ_PERMISSION)
+@require_admin_permission('admin.system.print_template.edit')
 def update_print_template(template_id):
     """更新打印模板"""
     try:
         data = request.json
+        error = _default_permission_error(data)
+        if error:
+            return error
 
         with get_db() as conn:
             cursor = conn.cursor()
@@ -231,6 +274,8 @@ def update_print_template(template_id):
 
 
 @print_templates_bp.route('/<int:template_id>', methods=['DELETE'])
+@require_admin_permission(_READ_PERMISSION)
+@require_admin_permission('admin.system.print_template.delete')
 def delete_print_template(template_id):
     """删除打印模板"""
     try:
@@ -259,6 +304,8 @@ def delete_print_template(template_id):
 
 
 @print_templates_bp.route('/<int:template_id>/set-default', methods=['POST'])
+@require_admin_permission(_READ_PERMISSION)
+@require_admin_permission('admin.system.print_template.set_default')
 def set_default_template(template_id):
     """设置默认模板"""
     try:
@@ -297,6 +344,8 @@ def set_default_template(template_id):
 
 
 @print_templates_bp.route('/migrate', methods=['POST'])
+@require_admin_permission(_READ_PERMISSION)
+@require_admin_permission('admin.system.print_template.create')
 def migrate_templates():
     """从 localStorage 迁移模板到数据库"""
     try:
@@ -305,6 +354,9 @@ def migrate_templates():
 
         if not templates or not isinstance(templates, list):
             return jsonify({'success': False, 'message': '无效的模板数据'}), 400
+
+        if any(template.get('isDefault') for template in templates) and not admin_permission_granted('admin.system.print_template.set_default'):
+            return jsonify({'success': False, 'message': '没有设置默认模板的权限'}), 403
 
         with get_db() as conn:
             cursor = conn.cursor()

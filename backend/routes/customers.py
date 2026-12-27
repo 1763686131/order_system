@@ -6,6 +6,8 @@ from math import isfinite
 from flask import Blueprint, jsonify, request
 
 from utils.db import get_db
+from utils.access_scope import can_access_scope, filter_records_by_scope
+from utils.auth import get_current_user, require_admin_permission, require_any_admin_permission
 from utils.db_helper import read_customers
 from utils.customer_receivables import HIDDEN_CUSTOMER_TRANSACTIONS_SQL, get_open_receivable_documents
 from utils.store_visibility import active_stores_only, store_is_visible, store_visibility_sql
@@ -14,11 +16,42 @@ from utils.store_visibility import active_stores_only, store_is_visible, store_v
 customers_bp = Blueprint('customers', __name__, url_prefix='/api/customers')
 
 _MONEY_QUANT = Decimal('0.01')
+_CUSTOMER_READ_PERMISSIONS = (
+    'admin.route.sales.customers', 'admin.route.sales.orders', 'admin.route.sales.returns',
+    'admin.route.sales.logistics', 'admin.route.finance.receivables',
+    'admin.route.finance.payment_history', 'admin.route.inventory.stock_out',
+    'admin.sales.customer.create', 'admin.sales.customer.edit',
+    'admin.sales.order.create', 'admin.sales.order.edit',
+    'admin.sales.return.create', 'admin.sales.return.edit',
+    'admin.finance.payment_receipt.create', 'admin.finance.payment_receipt.edit',
+)
+_RECEIVABLE_READ_PERMISSIONS = (
+    'admin.route.finance.receivables', 'admin.route.finance.payment_history',
+    'admin.finance.payment_receipt.create', 'admin.finance.payment_receipt.edit',
+)
 _DEBT_TRANSACTION_TYPES = (
     'order_audit',
     'customer_return',
     'customer_payment',
 )
+
+
+@customers_bp.before_request
+def check_customer_scope():
+    user = get_current_user()
+    if not user or not user.get('canAccessAdmin'):
+        return None
+    customer_id = (request.view_args or {}).get('customer_id')
+    with get_db() as conn:
+        if customer_id is not None:
+            row = conn.execute('SELECT store_id FROM customers WHERE id = ?', (customer_id,)).fetchone()
+            if row and not can_access_scope(user, 'store', row['store_id']):
+                return jsonify({'success': False, 'message': '无权访问该客户所属门店'}), 403
+    data = request.get_json(silent=True)
+    if request.method in ('POST', 'PUT') and isinstance(data, dict) and data.get('storeId') not in (None, ''):
+        if not can_access_scope(user, 'store', data['storeId']):
+            return jsonify({'success': False, 'message': '无权操作该门店的客户'}), 403
+    return None
 
 
 def _payload():
@@ -476,8 +509,10 @@ def _customer_values(data, existing=None):
 
 @customers_bp.route('', methods=['GET'])
 @customers_bp.route('/', methods=['GET'])
+@require_any_admin_permission(*_CUSTOMER_READ_PERMISSIONS)
 def get_customers():
     customers = read_customers(active_only=active_stores_only()).get('customers', [])
+    customers = filter_records_by_scope(customers, get_current_user(), 'store', lambda item: item.get('storeId'))
 
     customer_name = (request.args.get('customerName') or '').strip().lower()
     phone = (request.args.get('phone') or '').strip()
@@ -509,6 +544,7 @@ def get_customers():
 
 
 @customers_bp.route('/receivables', methods=['GET'])
+@require_admin_permission('admin.route.finance.receivables')
 def get_customer_receivables():
     """获取客户应收欠款汇总，供财务应收列表使用。"""
     keyword = (request.args.get('keyword') or '').strip().lower()
@@ -594,7 +630,7 @@ def get_customer_receivables():
         ).fetchall()
 
     receivables = []
-    for row in rows:
+    for row in filter_records_by_scope(rows, get_current_user(), 'store', lambda row: row['store_id']):
         item = dict(row)
         search_text = ' '.join([
             str(item.get('id') or ''),
@@ -675,6 +711,7 @@ def get_customer_receivables():
 
 
 @customers_bp.route('/<int:customer_id>/debt-details', methods=['GET'])
+@require_admin_permission('admin.route.finance.receivables')
 def get_customer_debt_details(customer_id):
     """获取客户对账单及期初欠款、储值虚拟记录。"""
     requested_type = (request.args.get('businessType') or '').strip().upper()
@@ -898,6 +935,7 @@ def get_customer_debt_details(customer_id):
 
 
 @customers_bp.route('/<int:customer_id>/receivable-documents', methods=['GET'])
+@require_any_admin_permission(*_RECEIVABLE_READ_PERMISSIONS)
 def get_customer_receivable_documents(customer_id):
     """Return outstanding source documents for receipt allocation."""
     with get_db() as conn:
@@ -920,6 +958,7 @@ def get_customer_receivable_documents(customer_id):
 
 
 @customers_bp.route('/<int:customer_id>', methods=['GET'])
+@require_any_admin_permission(*_CUSTOMER_READ_PERMISSIONS)
 def get_customer(customer_id):
     with get_db() as conn:
         customer = _customer_response(conn.cursor(), customer_id)
@@ -932,6 +971,7 @@ def get_customer(customer_id):
 
 @customers_bp.route('', methods=['POST'])
 @customers_bp.route('/', methods=['POST'])
+@require_admin_permission('admin.sales.customer.create')
 def create_customer():
     data = _payload()
     now = datetime.now().isoformat(timespec='seconds')
@@ -998,6 +1038,7 @@ def create_customer():
 
 
 @customers_bp.route('/<int:customer_id>', methods=['PUT'])
+@require_admin_permission('admin.sales.customer.edit')
 def update_customer(customer_id):
     data = _payload()
 
@@ -1095,6 +1136,7 @@ def update_customer(customer_id):
 
 
 @customers_bp.route('/<int:customer_id>', methods=['DELETE'])
+@require_admin_permission('admin.sales.customer.delete')
 def delete_customer(customer_id):
     with get_db() as conn:
         cursor = conn.cursor()
@@ -1121,6 +1163,7 @@ def delete_customer(customer_id):
 
 
 @customers_bp.route('/<int:customer_id>/receivable', methods=['GET'])
+@require_any_admin_permission(*_CUSTOMER_READ_PERMISSIONS)
 def get_customer_receivable(customer_id):
     with get_db() as conn:
         row = conn.execute(

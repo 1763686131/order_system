@@ -522,6 +522,7 @@
                 {{ isCreateMode ? '取消录入' : '取消修改' }}
               </button>
               <button
+                v-if="canSave"
                 type="submit"
                 class="edit-button primary bottom-edit-button"
                 :disabled="saving || optionsLoading || Boolean(optionsError)"
@@ -591,6 +592,7 @@ const showAttributeColumn = computed(() => (
     .some(product => product?.attributeStockMerged === false)
 ))
 const isCreateMode = computed(() => props.mode === 'create')
+const canSave = computed(() => userStore.hasPerm(`admin.inventory.material_outbound.${isCreateMode.value ? 'create' : 'edit'}`))
 const sourceLabel = computed(() => {
   if (isCreateMode.value) return '新增订单来源'
   return props.record?.source === 'touch'
@@ -748,7 +750,7 @@ const resetForm = ({ editable = isCreateMode.value } = {}) => {
   clearErrors()
   if (isCreateMode.value) {
     finishedLinked.value = true
-    editing.value = true
+    editing.value = canSave.value
     form.storeId = ''
     form.warehouseId = ''
     form.warehouseName = ''
@@ -760,7 +762,7 @@ const resetForm = ({ editable = isCreateMode.value } = {}) => {
     return
   }
 
-  editing.value = editable
+  editing.value = editable && canSave.value
   finishedLinked.value = recordFinishedLinked(props.record)
   form.storeId = props.record?.storeId ? String(props.record.storeId) : ''
   form.warehouseId = props.record?.warehouseId ? String(props.record.warehouseId) : ''
@@ -1092,6 +1094,7 @@ const cancelEditing = () => {
 }
 
 const startEditing = () => {
+  if (!canSave.value) return
   clearErrors()
   editing.value = true
 }
@@ -1184,6 +1187,7 @@ const requestClose = () => {
 }
 
 const submitChanges = async () => {
+  if (!canSave.value) return
   if (saving.value || (!props.record && !isCreateMode.value)) return
   if (!editing.value) {
     startEditing()

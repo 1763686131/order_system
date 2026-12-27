@@ -27,7 +27,7 @@
             :disabled="loadingHistory || changingRecords" @click="deleteSelected">
             <Trash2 :size="15" aria-hidden="true" />删除（{{ selectedTransfers.length }}）
           </button>
-          <button class="sheet-button primary-button" type="button" @click="goCreate">
+          <button v-if="canCreate" class="sheet-button primary-button" type="button" @click="goCreate">
             <Plus :size="16" aria-hidden="true" />新建调拨
           </button>
         </div>
@@ -86,7 +86,7 @@
                     :disabled="loadingHistory || changingRecords" @click="reviewTransfer(transfer)">
                     {{ auditBusy === transfer.id ? '审核中…' : '审核' }}
                   </button>
-                  <button v-else-if="canReview && transfer.status === 'posted'" class="link-button review-button" type="button"
+                  <button v-else-if="canReverse && transfer.status === 'posted'" class="link-button review-button" type="button"
                     :disabled="loadingHistory || changingRecords" @click="reviewTransfer(transfer, true)">
                     {{ auditBusy === transfer.id ? '反审核中…' : '反审核' }}
                   </button>
@@ -378,7 +378,10 @@ const visibleTransfers = computed(() => {
     (!keyword || [transfer.documentNo, storeName(transfer.storeId), warehouseName(transfer.sourceWarehouseId), warehouseName(transfer.destinationWarehouseId)]
       .some(value => String(value || '').toLocaleLowerCase().includes(keyword))))
 })
-const canReview = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.audit'))
+const canReview = computed(() => userStore.hasPerm('admin.inventory.transfer.audit'))
+const canReverse = computed(() => userStore.hasPerm('admin.inventory.transfer.reverse_audit'))
+const canCreate = computed(() => userStore.hasPerm('admin.inventory.transfer.create'))
+const canDeletePermission = computed(() => userStore.hasPerm('admin.inventory.transfer.delete'))
 const changingRecords = computed(() => deleting.value || auditBusy.value !== null)
 const selectableTransfers = computed(() => visibleTransfers.value.filter(canDelete))
 const selectedTransfers = computed(() => selectableTransfers.value.filter(transfer => selectedIds.value.includes(transfer.id)))
@@ -461,7 +464,7 @@ function statusLabel(status) {
   return { posted: '已审核', draft: '待审核', cancelled: '已取消' }[status] || '—'
 }
 function canDelete(transfer) {
-  return transfer.status !== 'posted' || canReview.value
+  return canDeletePermission.value && (transfer.status !== 'posted' || canReverse.value)
 }
 function toggleTransfer(id) {
   selectedIds.value = selectedIds.value.includes(id)
@@ -600,7 +603,7 @@ function refreshList() {
   if (!loadingHistory.value) void loadHistory()
 }
 async function reviewTransfer(transfer, reverse = false) {
-  if (!canReview.value || loadingHistory.value || changingRecords.value ||
+  if (!(reverse ? canReverse.value : canReview.value) || loadingHistory.value || changingRecords.value ||
     transfer.status !== (reverse ? 'posted' : 'draft')) return
   if (reverse && !window.confirm(`反审核调拨单「${transfer.documentNo}」？本单的调拨数量将退回调出仓，原流水会保留。`)) return
   auditBusy.value = transfer.id
@@ -643,6 +646,7 @@ async function deleteSelected() {
   }
 }
 function goCreate() {
+  if (!canCreate.value) return
   router.push({ name: 'admin-inventory-transfer-new', query: {
     storeId: route.query.storeId,
     warehouseId: route.query.warehouseId,
@@ -719,6 +723,7 @@ async function showSheet() {
   if (mode.value && sheet.value) sheet.value.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 function openCreate() {
+  if (!canCreate.value) return
   successMessage.value = ''
   mode.value = 'create'
   detail.value = null
@@ -763,7 +768,7 @@ function closeSheet(force = false, savedDocumentNo) {
   }
 }
 async function submitTransfer() {
-  if (!editing.value || saving.value || loadingBalances.value || !enteredRows.value.length ||
+  if (!canCreate.value || !editing.value || saving.value || loadingBalances.value || !enteredRows.value.length ||
     attributeStockMerged.value === null || staleModeRows.value.length) return
   dialogError.value = ''
   if (!form.storeId || !form.sourceWarehouseId || !form.destinationWarehouseId || !form.documentDate) {

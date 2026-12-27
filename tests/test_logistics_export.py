@@ -193,6 +193,18 @@ class LogisticsExportSettingsApiTests(unittest.TestCase):
             self.conn.rollback()
             raise
 
+    def test_export_requires_action_permission(self):
+        self.user.update(isSuperAdmin=False, permissions=[
+            ADMIN_ROUTE_BRANCH_PERMISSIONS['sales']['logistics'], 'touch.order.read',
+        ])
+        self.assertEqual(self.client.get('/api/logistics-shipments/export-settings').status_code, 403)
+        self.assertEqual(self.client.post('/api/logistics-shipments/export', json={}).status_code, 403)
+        self.user['permissions'] = [
+            ADMIN_ROUTE_BRANCH_PERMISSIONS['sales']['logistics'], 'admin.sales.logistics.export',
+        ]
+        response = self.client.get('/api/logistics-shipments/export-settings')
+        self.assertEqual(response.status_code, 200, response.get_json())
+
     def test_settings_are_saved_for_current_account_only(self):
         settings = {
             **DEFAULT_EXPORT_SETTINGS,

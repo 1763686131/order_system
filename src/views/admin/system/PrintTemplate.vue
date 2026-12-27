@@ -60,7 +60,7 @@
             :disabled="loading || Boolean(pendingAction)"
             @click="handleRefresh"
           ><RefreshCw :size="15" :class="{ spinning: loading }" aria-hidden="true" /></button>
-          <button type="button" class="button primary-button" :disabled="loading || Boolean(pendingAction)" @click="openCreateDialog">
+          <button v-if="can('create')" type="button" class="button primary-button" :disabled="loading || Boolean(pendingAction)" @click="openCreateDialog">
             <Plus :size="15" aria-hidden="true" />新增模板
           </button>
         </div>
@@ -119,7 +119,7 @@
               </td>
               <td>
                 <span v-if="template.isDefault" class="default-label"><Star :size="13" aria-hidden="true" />默认模板</span>
-                <button v-else class="button default-button" type="button" :disabled="actionBusy" @click="handleSetDefault(template)">设为默认</button>
+                <button v-else-if="can('set_default')" class="button default-button" type="button" :disabled="actionBusy" @click="handleSetDefault(template)">设为默认</button>
               </td>
               <td class="status-column">
                 <label class="template-switch" :title="template.enabled ? '停用模板' : '启用模板'">
@@ -128,7 +128,7 @@
                     role="switch"
                     :aria-label="`${template.name}启用状态`"
                     :checked="template.enabled"
-                    :disabled="actionBusy"
+                    :disabled="actionBusy || !can('edit')"
                     @change="handleToggleEnabled(template, $event)"
                   />
                   <span aria-hidden="true"></span>
@@ -136,7 +136,7 @@
               </td>
               <td class="actions-column">
                 <div class="template-actions">
-                  <button type="button" class="button design-button" :disabled="actionBusy" @click="openDesigner(template, $event)">设计</button>
+                  <button v-if="can('edit')" type="button" class="button design-button" :disabled="actionBusy" @click="openDesigner(template, $event)">设计</button>
                   <button type="button" class="button" @click="openPreview(template, $event)">预览</button>
                   <button type="button" class="button icon-button more-button" :aria-label="`${template.name}更多操作`" :aria-expanded="menuTemplate?.id === template.id" :disabled="actionBusy" @click="toggleActions(template, $event)">
                     <Ellipsis :size="16" aria-hidden="true" />
@@ -180,7 +180,7 @@
                 @click="openPreview(template, $event)"
               >{{ template.name }}</button>
               <label class="template-switch" :title="template.enabled ? '停用模板' : '启用模板'">
-                <input type="checkbox" role="switch" :aria-label="`${template.name}启用状态`" :checked="template.enabled" :disabled="actionBusy" @change="handleToggleEnabled(template, $event)" />
+                <input type="checkbox" role="switch" :aria-label="`${template.name}启用状态`" :checked="template.enabled" :disabled="actionBusy || !can('edit')" @change="handleToggleEnabled(template, $event)" />
                 <span aria-hidden="true"></span>
               </label>
             </div>
@@ -191,9 +191,9 @@
             </div>
             <div class="card-footer">
               <span v-if="template.isDefault" class="default-label">当前默认</span>
-              <button v-else type="button" class="button default-button" :disabled="actionBusy" @click="handleSetDefault(template)">设为默认</button>
+              <button v-else-if="can('set_default')" type="button" class="button default-button" :disabled="actionBusy" @click="handleSetDefault(template)">设为默认</button>
               <div class="template-actions">
-                <button type="button" class="button design-button" :disabled="actionBusy" @click="openDesigner(template, $event)">设计</button>
+                <button v-if="can('edit')" type="button" class="button design-button" :disabled="actionBusy" @click="openDesigner(template, $event)">设计</button>
                 <button type="button" class="button" @click="openPreview(template, $event)">预览</button>
                 <button type="button" class="button icon-button more-button" :aria-label="`${template.name}更多操作`" :aria-expanded="menuTemplate?.id === template.id" :disabled="actionBusy" @click="toggleActions(template, $event)">
                   <Ellipsis :size="16" aria-hidden="true" />
@@ -223,10 +223,11 @@
         @keydown.esc.stop.prevent="closeActions()"
         @focusout="handleMenuFocusout"
       >
-        <button type="button" @click="handleCopy(menuTemplate)"><Copy :size="15" aria-hidden="true" />复制模板</button>
+        <button v-if="can('create')" type="button" @click="handleCopy(menuTemplate)"><Copy :size="15" aria-hidden="true" />复制模板</button>
         <button
           type="button"
           class="delete-action"
+          v-if="can('delete')"
           :disabled="menuTemplate.isDefault"
           :title="menuTemplate.isDefault ? '请先设置同类型的其他模板为默认' : undefined"
           @click="openDeleteDialog(menuTemplate)"
@@ -268,7 +269,7 @@
             </label>
             <div class="form-options full-field">
               <label><input v-model="newTemplate.enabled" type="checkbox" />启用模板</label>
-              <label><input v-model="newTemplate.isDefault" type="checkbox" />设为该业务类型的默认模板</label>
+              <label v-if="can('set_default')"><input v-model="newTemplate.isDefault" type="checkbox" />设为该业务类型的默认模板</label>
             </div>
           </div>
           <footer class="dialog-footer">
@@ -316,7 +317,7 @@
       :template="previewTemplate"
       :variables="previewVariables"
       preview-label="模板测试数据预览"
-      template-workbench
+      :template-workbench="can('edit')"
       @design="openDesigner(previewTemplate)"
       @close="closePreview"
     />
@@ -357,6 +358,10 @@ import {
 } from '@/utils/printTemplatePreview'
 import OrderPrintPreview from '@/components/print/OrderPrintPreview.vue'
 import PrintDesignerEditor from '@/components/print/PrintDesignerEditor.vue'
+import { useUserStore } from '@/stores/user'
+
+const user = useUserStore()
+const can = action => user.hasPerm(`admin.system.print_template.${action}`)
 
 const categories = [{ value: '', label: '全部' }, ...printBusinessTypes]
 const templateStorageKey = 'order-system-print-templates'
@@ -569,7 +574,7 @@ const loadTemplates = async () => {
   try {
     let response = await getTemplates()
     if (!response?.success) throw new Error(response?.message || '加载打印模板失败')
-    if (!response.data?.length) {
+    if (!response.data?.length && can('create')) {
       const stored = readLegacyTemplates()
       if (stored.length) {
         const migration = await migrateTemplates(stored)
@@ -597,6 +602,7 @@ const readLegacyTemplates = () => {
 }
 
 const openCreateDialog = event => {
+  if (!can('create')) return
   workspaceTrigger = event.currentTarget
   newTemplate.value = {
     name: '', businessType: businessType.value || 'sale', paperType: '三联单',
@@ -611,6 +617,7 @@ const applyPaperPreset = () => {
   newTemplate.value.pageHeight = preset.height
 }
 const startNewTemplate = () => {
+  if (!can('create')) return
   if (!newTemplate.value.name.trim()) {
     const input = createDialog.value.querySelector('input')
     input.setCustomValidity('请输入模板名称')
@@ -622,6 +629,7 @@ const startNewTemplate = () => {
   openDesigner({ ...newTemplate.value, id: null, content: null })
 }
 const openDesigner = (template, event) => {
+  if (!can(template?.id == null ? 'create' : 'edit')) return
   if (!template || actionBusy.value) return
   if (event) workspaceTrigger = event.currentTarget
   previewTemplate.value = null
@@ -646,10 +654,12 @@ const closePreview = () => {
   restoreWorkspaceFocus()
 }
 const handleDesignerSave = async template => {
+  if (!can(template.id == null ? 'create' : 'edit')) return
   if (actionBusy.value) return
   pendingAction.value = 'save'
   try {
     const { id, ...payload } = template
+    if (!can('set_default')) delete payload.isDefault
     const response = id == null ? await createTemplate(payload) : await updateTemplate(id, payload)
     if (!response?.success) throw new Error(response?.message || '保存模板失败')
     designerTemplate.value = null
@@ -666,6 +676,7 @@ const handleDesignerSave = async template => {
   }
 }
 const handleCopy = async template => {
+  if (!can('create')) return
   closeActions()
   if (actionBusy.value) return
   pendingAction.value = 'copy'
@@ -693,6 +704,7 @@ const handleCopy = async template => {
   }
 }
 const handleSetDefault = async template => {
+  if (!can('set_default')) return
   if (actionBusy.value) return
   pendingAction.value = 'default'
   try {
@@ -712,6 +724,7 @@ const handleSetDefault = async template => {
 const handleToggleEnabled = async (template, event) => {
   const enabled = event.target.checked
   event.target.checked = template.enabled
+  if (!can('edit')) return
   if (actionBusy.value) return
   pendingAction.value = 'toggle'
   try {
@@ -727,6 +740,7 @@ const handleToggleEnabled = async (template, event) => {
   }
 }
 const openDeleteDialog = template => {
+  if (!can('delete')) return
   if (template.isDefault || actionBusy.value) return
   closeActions()
   deleteTarget.value = template
@@ -737,6 +751,7 @@ const guardDeleteCancel = event => {
   if (pendingAction.value === 'delete') event.preventDefault()
 }
 const handleDelete = async () => {
+  if (!can('delete')) return
   const template = deleteTarget.value
   if (!template || actionBusy.value) return
   pendingAction.value = 'delete'

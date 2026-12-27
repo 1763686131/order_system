@@ -83,7 +83,6 @@ export const ADMIN_ROUTE_ENTRIES = [
   { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.FINANCE.BANK_ACCOUNTS, path: '/admin/finance/bank-accounts' },
   { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.HR.EMPLOYEES, path: '/admin/hr/employees' },
   { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.HR.DEPARTMENTS, path: '/admin/hr/departments' },
-  { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.HR.COMPANY, path: '/admin/hr/company' },
   { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.HR.QUALIFICATIONS, path: '/admin/hr/qualifications' },
   { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.HR.REPORTS, path: '/admin/hr/reports' },
   { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.SYSTEM.STORES, path: '/admin/stores' },

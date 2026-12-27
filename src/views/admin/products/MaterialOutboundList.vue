@@ -57,10 +57,10 @@
             <button type="button" class="button secondary" :class="{ 'is-filtered': hasActiveFilters }" @click="resetFilters">
               <RotateCcw :size="16" aria-hidden="true" />重置筛选
             </button>
-            <button type="button" class="button secondary" @click="openSettings">
+            <button v-if="canSettings" type="button" class="button secondary" @click="openSettings">
               <Settings2 :size="16" aria-hidden="true" />触屏录入设置
             </button>
-            <button type="button" class="button primary" @click="openCreateOutbound">
+            <button v-if="canCreate" type="button" class="button primary" @click="openCreateOutbound">
               <Plus :size="16" aria-hidden="true" />录入出库单
             </button>
           </div>
@@ -238,16 +238,16 @@
                     <span v-if="!record.canApproveDeletion && !record.canWithdrawDeletion" class="muted">—</span>
                   </template>
                   <template v-else>
-                    <button v-if="record.status === 'draft'" type="button" @click="requestAction('edit', record)">
+                    <button v-if="record.status === 'draft' && canEdit" type="button" @click="requestAction('edit', record)">
                       修改
                     </button>
                     <button
-                      v-else-if="record.status === 'reviewed' && record.canRequestDeletion && canAuditOutbound"
+                      v-else-if="record.status === 'reviewed' && canReverse"
                       type="button"
                       @click="requestAction('reverse', record)"
                     >反审核</button>
                     <button
-                      v-else-if="record.status === 'cancelled'"
+                      v-else-if="record.status === 'cancelled' && canRestart"
                       type="button"
                       @click="requestAction('restart', record)"
                     >重新启用</button>
@@ -474,7 +474,7 @@
           </div>
           <footer class="modal-footer detail-footer">
             <button
-              v-if="detailRecord.status === 'draft' && detailRecord.canRequestDeletion"
+              v-if="detailRecord.status === 'draft' && canCancel"
               type="button"
               class="button danger"
               @click="requestAction('cancel', detailRecord)"
@@ -484,14 +484,14 @@
             <div class="modal-footer-actions">
               <button type="button" class="button secondary" @click="closeDetail">关闭</button>
               <button
-                v-if="detailRecord.status === 'draft'"
+                v-if="detailRecord.status === 'draft' && canEdit"
                 type="button"
                 class="button secondary"
                 @click="requestAction('edit', detailRecord)"
               >
                 修改
               </button>
-              <template v-if="detailRecord.status === 'draft'">
+              <template v-if="detailRecord.status === 'draft' && canAuditOutbound">
                 <button
                   v-if="!auditSlideVisible"
                   type="button"
@@ -555,7 +555,7 @@
                 >同意删除</button>
               </template>
               <button
-                v-else-if="detailRecord.status === 'reviewed' && detailRecord.canRequestDeletion && canAuditOutbound"
+                v-else-if="detailRecord.status === 'reviewed' && canReverse"
                 type="button"
                 class="button secondary"
                 @click="requestAction('reverse', detailRecord)"
@@ -661,6 +661,13 @@ const detailActionError = ref('')
 const canAuditOutbound = computed(() => (
   userStore.canAccessAdmin && userStore.hasPerm('admin.inventory.material_outbound.audit')
 ))
+const canCreate = computed(() => userStore.hasPerm('admin.inventory.material_outbound.create'))
+const canEdit = computed(() => userStore.hasPerm('admin.inventory.material_outbound.edit'))
+const canCancel = computed(() => userStore.hasPerm('admin.inventory.material_outbound.cancel'))
+const canRestart = computed(() => userStore.hasPerm('admin.inventory.material_outbound.restart'))
+const canReverse = computed(() => userStore.hasPerm('admin.inventory.material_outbound.reverse_audit'))
+const canSettings = computed(() => userStore.hasPerm('admin.inventory.material_outbound.settings'))
+const actionAllowed = type => userStore.hasPerm(`admin.inventory.material_outbound.${({ reverse: 'reverse_audit', 'withdraw-deletion': 'delete', 'approve-deletion': 'delete_approve' })[type] || type}`)
 const displayStatus = record => record.deleteRequestedAt ? 'delete-pending' : record.status
 const isSelectable = record => record.deleteRequestedAt
   ? record.canApproveDeletion
@@ -906,6 +913,7 @@ const loadData = async () => {
 }
 
 const openSettings = () => {
+  if (!canSettings.value) return
   const store = settings.value.stores.find(store => String(store.id) === String(settings.value.defaultStoreId))
   settingsForm.defaultStoreId = store?.id ?? null
   settingsForm.defaultWarehouseId = store ? settings.value.defaultWarehouseId ?? null : null
@@ -918,6 +926,7 @@ const openSettings = () => {
 }
 
 const saveSettings = async () => {
+  if (!canSettings.value) return
   settingsError.value = ''
   if (!settingsForm.defaultStoreId || !settingsForm.defaultWarehouseId) {
     settingsError.value = '请选择默认门店和默认仓库。'
@@ -959,6 +968,7 @@ const openDetail = record => {
 }
 
 const openCreateOutbound = () => {
+  if (!canCreate.value) return
   closeAuditSlider()
   detailActionError.value = ''
   pendingAction.value = null
@@ -968,7 +978,7 @@ const openCreateOutbound = () => {
 }
 
 const requestAction = (type, record) => {
-  if (actionLoading.value) return
+  if (!actionAllowed(type) || actionLoading.value) return
   if (type === 'audit') {
     pendingAction.value = null
     detailRecord.value = record
@@ -1125,7 +1135,7 @@ const handleAuditSlideRelease = async () => {
 
 const executeAction = async () => {
   const action = pendingAction.value
-  if (!action || actionLoading.value) return
+  if (!action || !actionAllowed(action.type) || actionLoading.value) return
   actionLoading.value = true
   actionError.value = ''
   actionNotice.value = ''

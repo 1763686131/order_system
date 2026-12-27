@@ -24,7 +24,7 @@
         </div>
         <select
           v-if="savedRetention !== undefined" id="settings-log-retention" v-model="retentionDays"
-          class="sc-field sc-retention-select" aria-describedby="settings-log-retention-hint" :disabled="savingRetention"
+          class="sc-field sc-retention-select" aria-describedby="settings-log-retention-hint" :disabled="savingRetention || !canEditRetention"
         >
           <option v-for="days in retentionOptions" :key="days" :value="days">保留 {{ days }} 天</option>
           <option :value="null">无（不自动清除）</option>
@@ -39,7 +39,7 @@
         </div>
         <select
           v-if="savedBackupInterval !== undefined" id="settings-backup-interval" v-model="backupIntervalDays"
-          class="sc-field sc-retention-select" aria-describedby="settings-backup-interval-hint" :disabled="savingRetention"
+          class="sc-field sc-retention-select" aria-describedby="settings-backup-interval-hint" :disabled="savingRetention || !canEditRetention"
         >
           <option v-for="days in backupIntervalOptions" :key="days" :value="days">每 {{ days }} 天一次</option>
           <option :value="null">无（关闭自动备份）</option>
@@ -50,7 +50,7 @@
     <p v-if="retentionError" class="sc-notice is-error" role="alert">{{ retentionError }}</p>
     <template #status>{{ footer }}</template>
     <template v-if="canManageRetention" #actions>
-      <button v-if="savedRetention !== undefined" class="sc-button is-primary" type="button" :disabled="!retentionChanged || savingRetention" @click="saveRetention">
+      <button v-if="savedRetention !== undefined && canEditRetention" class="sc-button is-primary" type="button" :disabled="!retentionChanged || savingRetention" @click="saveRetention">
         {{ savingRetention ? '保存中…' : '保存安全设置' }}
       </button>
       <button v-else-if="!loadingRetention" class="sc-button" type="button" @click="loadRetention">重新读取</button>
@@ -79,6 +79,7 @@ const emit = defineEmits(['update-badge'])
 const user = useUserStore()
 const shortcuts = inject('adminSettingsShortcuts', {})
 const canManageRetention = computed(() => props.section.id === 'security' && user.hasPerm(ACCESS.SYSTEM.SETTINGS))
+const canEditRetention = computed(() => canManageRetention.value && user.hasPerm('admin.system.settings.security.edit'))
 const retentionDays = ref(null)
 const savedRetention = ref(undefined)
 const backupIntervalDays = ref(7)
@@ -133,6 +134,7 @@ function clearNotice() {
 }
 
 async function saveRetention() {
+  if (!canEditRetention.value) return
   if (!canManageRetention.value || !retentionChanged.value || savingRetention.value) return
   savingRetention.value = true
   retentionError.value = ''

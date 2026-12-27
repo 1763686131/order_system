@@ -10,7 +10,8 @@ from flask import Blueprint, jsonify, request, send_from_directory
 from utils.db import get_db
 from utils.document_numbers import configured_document_number
 from utils.store_visibility import store_is_visible, store_visibility_sql
-from utils.auth import current_identity, require_admin_permission
+from utils.auth import admin_permission_granted, current_identity, get_current_user, require_admin_permission, require_any_admin_permission
+from utils.access_scope import accessible_scope_ids, can_access_scope
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.permission_catalog import ADMIN_AUDIT_NOTIFICATION_PERMISSIONS
 from utils.customer_receivables import validate_allocations
@@ -33,6 +34,15 @@ _write_lock = threading.Lock()
 ALLOWED_IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif'}
 
 BASE_UPLOAD_DIR = upload_directory()
+READ_PERMISSION = 'admin.route.finance.payment_history'
+
+
+def _store_allowed(store_id):
+    return can_access_scope(get_current_user(), 'store', store_id)
+
+
+def _scope_forbidden():
+    return jsonify({'success': False, 'message': '无权操作该门店的收款单'}), 403
 
 
 def _money(value, field_name='金额'):
@@ -301,7 +311,10 @@ def _remove_attachment(attachment_url):
 
 
 @payment_receipts_bp.route('', methods=['GET'])
+@require_admin_permission(READ_PERMISSION)
 def list_payment_receipts():
+    if request.args.get('export') == '1' and not admin_permission_granted('admin.finance.payment_receipt.export'):
+        return jsonify({'success': False, 'message': '没有导出收款单的权限'}), 403
     store_id = request.args.get('storeId', type=int)
     status = str(request.args.get('status') or '').strip()
     keyword = str(request.args.get('keyword') or '').strip().lower()
@@ -321,6 +334,10 @@ def list_payment_receipts():
             WHERE 1 = 1
         '''
         params = []
+        allowed_stores = accessible_scope_ids(get_current_user(), 'store')
+        if allowed_stores is not None:
+            sql += f" AND p.store_id IN ({','.join('?' for _ in allowed_stores)})" if allowed_stores else ' AND 0 = 1'
+            params.extend(sorted(allowed_stores))
         sql += store_visibility_sql('p.store_id')
         if store_id is not None:
             sql += ' AND p.store_id = ?'
@@ -347,6 +364,7 @@ def list_payment_receipts():
 
 
 @payment_receipts_bp.route('/next-number', methods=['GET'])
+@require_any_admin_permission('admin.finance.payment_receipt.create', 'admin.finance.payment_receipt.edit')
 def next_payment_number():
     try:
         document_date = _date(
@@ -360,7 +378,10 @@ def next_payment_number():
 
 
 @payment_receipts_bp.route('/attachments', methods=['POST'])
+@require_any_admin_permission('admin.finance.payment_receipt.create', 'admin.finance.payment_receipt.edit')
 def upload_attachment():
+    if not _store_allowed(request.form.get('storeId')):
+        return _scope_forbidden()
     file = request.files.get('attachment')
     if not file or not file.filename:
         return jsonify({'error': '请选择附件图片'}), 400
@@ -391,6 +412,7 @@ def upload_attachment():
 
 
 @payment_receipts_bp.route('/attachments/<token>', methods=['GET'])
+@require_any_admin_permission(READ_PERMISSION, 'admin.finance.payment_receipt.create', 'admin.finance.payment_receipt.edit')
 def get_payment_receipt_attachment(token):
     if len(token) != 32 or any(char not in '0123456789abcdef' for char in token):
         return jsonify({'error': '附件不存在'}), 404
@@ -399,6 +421,15 @@ def get_payment_receipt_attachment(token):
             'SELECT storage_path, filename, mimetype FROM payment_receipt_attachments WHERE token = ?',
             (token,)
         ).fetchone()
+        receipt = conn.execute(
+            'SELECT store_id FROM payment_receipts WHERE attachment_url = ? LIMIT 1',
+            (f'/api/payment-receipts/attachments/{token}',),
+        ).fetchone()
+        if receipt:
+            if not admin_permission_granted(READ_PERMISSION) or not _store_allowed(receipt['store_id']):
+                return _scope_forbidden()
+        elif not any(admin_permission_granted(f'admin.finance.payment_receipt.{action}') for action in ('create', 'edit')):
+            return jsonify({'success': False, 'message': '没有预览草稿附件的权限'}), 403
     if not attachment:
         return jsonify({'error': '附件不存在'}), 404
     try:
@@ -415,6 +446,7 @@ def get_payment_receipt_attachment(token):
 
 
 @payment_receipts_bp.route('', methods=['POST'])
+@require_admin_permission('admin.finance.payment_receipt.create')
 def create_payment_receipt():
     data = request.get_json(silent=True) or {}
     try:
@@ -422,6 +454,8 @@ def create_payment_receipt():
             with get_db() as conn:
                 conn.execute('BEGIN IMMEDIATE')
                 values = _validate_values(conn, data)
+                if not _store_allowed(values['store_id']):
+                    return _scope_forbidden()
                 document_no = _next_document_no(conn, values['document_date'], reserve=True)
                 now = datetime.now().isoformat(timespec='seconds')
                 cursor = conn.execute(
@@ -485,9 +519,14 @@ def create_payment_receipt():
 
 
 @payment_receipts_bp.route('/<int:receipt_id>', methods=['GET'])
+@require_admin_permission(READ_PERMISSION)
 def get_payment_receipt(receipt_id):
+    if request.args.get('print') == '1' and not admin_permission_granted('admin.finance.payment_receipt.print'):
+        return jsonify({'success': False, 'message': '没有打印收款单的权限'}), 403
     with get_db() as conn:
         receipt = _receipt_response(conn, receipt_id)
+        if receipt and not _store_allowed(receipt['storeId']):
+            return _scope_forbidden()
         if receipt and not store_is_visible(conn, receipt['storeId']):
             return jsonify({'error': '所属门店已停用'}), 404
     if not receipt:
@@ -496,6 +535,7 @@ def get_payment_receipt(receipt_id):
 
 
 @payment_receipts_bp.route('/<int:receipt_id>', methods=['PUT'])
+@require_admin_permission('admin.finance.payment_receipt.edit')
 def update_payment_receipt(receipt_id):
     data = request.get_json(silent=True) or {}
     old_attachment_url = ''
@@ -510,6 +550,8 @@ def update_payment_receipt(receipt_id):
                 ).fetchone()
                 if not existing:
                     return jsonify({'error': '收款单不存在'}), 404
+                if not _store_allowed(existing['store_id']):
+                    return _scope_forbidden()
                 if existing['status'] != 'draft':
                     return jsonify({'error': '已审核收款单不能修改，请先反审核'}), 409
                 old_attachment_url = existing['attachment_url'] or ''
@@ -548,6 +590,8 @@ def update_payment_receipt(receipt_id):
                     ),
                 }
                 values = _validate_values(conn, merged)
+                if not _store_allowed(values['store_id']):
+                    return _scope_forbidden()
                 new_attachment_url = values['attachment_url']
                 now = datetime.now().isoformat(timespec='seconds')
                 conn.execute(
@@ -610,17 +654,20 @@ def update_payment_receipt(receipt_id):
 
 
 @payment_receipts_bp.route('/<int:receipt_id>', methods=['DELETE'])
+@require_admin_permission('admin.finance.payment_receipt.delete')
 def delete_payment_receipt(receipt_id):
     attachment_url = ''
     with _write_lock:
         with get_db() as conn:
             conn.execute('BEGIN IMMEDIATE')
             receipt = conn.execute(
-                'SELECT status, attachment_url FROM payment_receipts WHERE id = ?',
+                'SELECT status, attachment_url, store_id FROM payment_receipts WHERE id = ?',
                 (receipt_id,)
             ).fetchone()
             if not receipt:
                 return jsonify({'error': '收款单不存在'}), 404
+            if not _store_allowed(receipt['store_id']):
+                return _scope_forbidden()
             if receipt['status'] != 'draft':
                 return jsonify({'error': '已审核收款单不能删除，请先反审核'}), 409
             attachment_url = receipt['attachment_url'] or ''
@@ -650,6 +697,8 @@ def audit_payment_receipt(receipt_id):
                     return jsonify({'error': '收款单不存在'}), 404
                 if receipt['status'] == 'audited':
                     return jsonify({'error': '收款单已经审核，请勿重复操作'}), 409
+                if not _store_allowed(receipt['store_id']):
+                    return _scope_forbidden()
 
                 customer = conn.execute(
                     '''
@@ -796,7 +845,7 @@ def audit_payment_receipt(receipt_id):
 
 
 @payment_receipts_bp.route('/<int:receipt_id>/audit', methods=['DELETE'])
-@require_admin_permission(ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["payment_receipt"])
+@require_admin_permission('admin.finance.payment_receipt.reverse_audit')
 def reverse_payment_receipt(receipt_id):
     now = datetime.now().isoformat(timespec='seconds')
     try:
@@ -812,6 +861,8 @@ def reverse_payment_receipt(receipt_id):
                     return jsonify({'error': '收款单不存在'}), 404
                 if receipt['status'] != 'audited':
                     return jsonify({'error': '收款单尚未审核'}), 409
+                if not _store_allowed(receipt['store_id']):
+                    return _scope_forbidden()
 
                 transaction = conn.execute(
                     '''

@@ -248,8 +248,8 @@
           </div>
           <div class="footer-actions">
             <button type="button" class="btn btn-ghost" :disabled="saving" @click="requestClose">取消 / 关闭</button>
-            <button type="button" class="btn btn-secondary" :disabled="saving" @click="saveDraftLocal">保存草稿</button>
-            <button type="button" class="btn btn-primary" :disabled="saving" :data-tutorial-target="!isEdit ? 'stock-in-submit' : undefined" @click="submitReview">
+            <button v-if="canSave" type="button" class="btn btn-secondary" :disabled="saving" @click="saveDraftLocal">保存草稿</button>
+            <button v-if="canSave" type="button" class="btn btn-primary" :disabled="saving" :data-tutorial-target="!isEdit ? 'stock-in-submit' : undefined" @click="submitReview">
               <span v-if="saving" class="spinner"></span>
               {{ saving ? '处理中…' : '提交审核' }}
             </button>
@@ -282,6 +282,7 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import request from '@/api/request'
 import { filterActiveStores } from '@/utils/storeHelper'
 import { useStockDraftStore } from '@/stores/stockDraft'
+import { useUserStore } from '@/stores/user'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -293,6 +294,8 @@ const props = defineProps({
 })
 
 const stockDraftStore = useStockDraftStore()
+const userStore = useUserStore()
+const canSave = computed(() => userStore.hasPerm(`admin.inventory.stock_inbound.${isEdit.value ? 'edit' : 'create'}`))
 
 const emit = defineEmits([
   'update:modelValue',
@@ -702,7 +705,7 @@ const showNotice = (message, type = 'success') => {
 }
 
 const saveDraftLocal = () => {
-  if (saving.value) return
+  if (!canSave.value || saving.value) return
   clearErrors()
   form.status = 'draft'
   stockDraftStore.saveInboundDraft({
@@ -717,7 +720,7 @@ const saveDraftLocal = () => {
 }
 
 const submitReview = async () => {
-  if (saving.value) return
+  if (!canSave.value || saving.value) return
   if (!validate(true)) { showNotice('请先完善必填信息', 'error'); return }
   saving.value = true
   try {
@@ -762,6 +765,7 @@ const open = async (options = {}) => {
   activeMode.value = options.mode || (options.data?.id || options.initialData?.id ? 'edit' : props.mode)
   activeInitialItem.value = options.item || options.initialItem || props.initialItem
   activeInitialData.value = options.data || options.initialData || props.initialData
+  if (!canSave.value) return
   const canRestoreDraft = !activeInitialData.value?.id && !activeInitialItem.value && activeMode.value !== 'edit'
   const storedDraft = canRestoreDraft && stockDraftStore.inbound
     && normalizedType(stockDraftStore.inbound.type) === activeType.value

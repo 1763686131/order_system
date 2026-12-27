@@ -606,6 +606,7 @@ const openGuGuOrderDraft = async draft => {
 }
 
 const openChat = contact => {
+  if (!['admin.message.read', 'admin.message.send', 'admin.message.attachment'].some(code => userStore.hasPerm(code))) return
   activeChatContact.value = {
     id: contact?.id || `contact-${Date.now()}`,
     displayName: contact?.displayName || contact?.name || '通讯录好友',
@@ -974,11 +975,6 @@ const allMenuItems = [
         label: '部门管理',
         path: '/admin/hr/departments',
         permission: ADMIN_DEPARTMENT_PERMISSIONS.READ
-      },
-      {
-        label: '公司资料',
-        path: '/admin/hr/company',
-        permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.HR.COMPANY
       },
       {
         label: '公司资质',

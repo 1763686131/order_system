@@ -192,7 +192,10 @@ class WarehouseTransferTests(unittest.TestCase):
 
     def test_entry_permission_cannot_audit_reverse_or_archive_a_posted_transfer(self):
         operator = self._client({
-            **self.user, "canAccessAdmin": True, "permissions": ["admin.route.inventory.transfers"],
+            **self.user, "canAccessAdmin": True, "permissions": [
+                "admin.route.inventory.transfers", "admin.inventory.transfer.create",
+                "admin.inventory.transfer.delete",
+            ],
         })
         created = operator.post("/api/warehouse-transfers", json=self._payload())
         self.assertEqual(created.status_code, 201, created.get_json())

@@ -12,6 +12,7 @@ from flask import Flask, g, request
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 
 from routes.dashboard import dashboard_bp
+from routes.customers import customers_bp
 from routes.orders import orders_bp
 from routes.products import products_bp
 from routes.returns import returns_bp
@@ -57,12 +58,44 @@ class SalesStockTests(unittest.TestCase):
                         ADMIN_ROUTE_BRANCH_PERMISSIONS['inventory']['products'], 'touch.shipment.audit',
                     ],
                 }
+            elif scope in ('sales-read', 'return-auditor', 'return-reverser', 'customer-read'):
+                permission = {
+                    'sales-read': 'admin.route.sales.orders',
+                    'return-auditor': 'admin.sales.return.audit',
+                    'return-reverser': 'admin.sales.return.reverse_audit',
+                    'customer-read': 'admin.route.sales.customers',
+                }[scope]
+                g.current_user = {
+                    'id': 3, 'canAccessAdmin': True, 'isSuperAdmin': False,
+                    'storeIds': [1], 'warehouseIds': [1], 'permissions': [permission],
+                }
             else:
                 g.current_user = {'id': 1, 'displayName': '测试账号', 'isSuperAdmin': True, 'canAccessAdmin': True}
 
-        for blueprint in (orders_bp, products_bp, dashboard_bp, stock_inbounds_bp, returns_bp, settings_bp):
+        for blueprint in (orders_bp, products_bp, dashboard_bp, stock_inbounds_bp, returns_bp, settings_bp, customers_bp):
             self.app.register_blueprint(blueprint)
         self.client = self.app.test_client()
+
+    def test_page_reader_cannot_write_customer_or_return(self):
+        headers = {'Test-Scope': 'customer-read'}
+        self.assertEqual(self.client.get('/api/customers', headers=headers).status_code, 200)
+        self.assertEqual(self.client.post('/api/customers', headers=headers, json={}).status_code, 403)
+        self.assertEqual(self.client.put('/api/customers/1', headers=headers, json={}).status_code, 403)
+        self.assertEqual(self.client.delete('/api/customers/1', headers=headers).status_code, 403)
+        self.assertEqual(self.client.post('/api/returns', headers=headers, json={}).status_code, 403)
+        self.assertEqual(self.client.get('/api/customers/receivables', headers=headers).status_code, 403)
+
+    def test_admin_sales_reader_can_read_orders_without_touch_permission(self):
+        response = self.client.get('/api/orders', headers={'Test-Scope': 'sales-read'})
+        self.assertEqual(response.status_code, 200, response.get_json())
+
+    def test_return_audit_and_reverse_require_separate_permissions(self):
+        audit = {'Test-Scope': 'return-auditor'}
+        reverse = {'Test-Scope': 'return-reverser'}
+        self.assertEqual(self.client.post('/api/returns/999/reverse-audit', headers=audit).status_code, 403)
+        self.assertEqual(self.client.post('/api/returns/999/audit', headers=reverse).status_code, 403)
+        self.assertEqual(self.client.post('/api/returns/999/audit', headers=audit).status_code, 404)
+        self.assertEqual(self.client.post('/api/returns/999/reverse-audit', headers=reverse).status_code, 404)
 
     def _receipt(self, *lines, store=1, warehouse=1):
         created = self.client.post('/api/stock-inbounds', json={

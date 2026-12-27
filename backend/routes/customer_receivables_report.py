@@ -6,7 +6,7 @@ from decimal import Decimal
 from flask import Blueprint, jsonify, request
 
 from utils.access_scope import accessible_scope_ids, can_access_scope
-from utils.auth import get_current_user, require_admin_permission
+from utils.auth import admin_permission_granted, get_current_user, require_admin_permission
 from utils.customer_receivables import HIDDEN_CUSTOMER_TRANSACTIONS_SQL, get_open_receivable_documents_as_of
 from utils.db import get_db
 from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
@@ -113,6 +113,8 @@ def _period_activity(conn, customer_id, period_start, as_of, opening_date, initi
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["finance"]["receivables"])
 def customer_receivable_snapshot():
     """Return a read-only as-of aging report and opening/period/closing totals."""
+    if request.args.get('export') == '1' and not admin_permission_granted('admin.finance.receivable.export'):
+        return jsonify({'success': False, 'message': '没有导出应收账龄快照的权限'}), 403
     raw_as_of = (request.args.get("asOf") or date.today().isoformat()).strip()
     try:
         as_of = _parse_date(raw_as_of, "截止日期")

@@ -53,7 +53,10 @@ class DocumentPersonnelTests(unittest.TestCase):
             scope = request.headers.get('Test-Scope', 'settings')
             g.current_user = None if scope == 'anonymous' else {
                 'id': 1, 'canAccessAdmin': scope != 'touch', 'isSuperAdmin': False,
-                'permissions': [SETTINGS_PERMISSION] if scope == 'settings' else [],
+                'permissions': {
+                    'settings': [SETTINGS_PERMISSION, 'admin.system.settings.personnel.edit'],
+                    'settings-reader': [SETTINGS_PERMISSION],
+                }.get(scope, []),
             }
 
         app.register_blueprint(settings_bp)
@@ -105,6 +108,9 @@ class DocumentPersonnelTests(unittest.TestCase):
 
     def test_permissions_and_invalid_update_leave_settings_unchanged(self):
         self.save(salesDepartmentId=self.sales)
+        headers = {'Test-Scope': 'settings-reader'}
+        self.assertEqual(self.client.get(SETTINGS_URL, headers=headers).status_code, 200)
+        self.assertEqual(self.client.put(SETTINGS_URL, headers=headers, json={'salesDepartmentId': self.finance}).status_code, 403)
         for scope, code in [('anonymous', 401), ('touch', 403), ('order', 403)]:
             headers = {'Test-Scope': scope}
             self.assertEqual(self.client.get(SETTINGS_URL, headers=headers).status_code, code)

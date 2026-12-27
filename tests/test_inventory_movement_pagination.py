@@ -42,6 +42,7 @@ class InventoryMovementPaginationTests(unittest.TestCase):
                 'id': 1, 'canAccessAdmin': True, 'isSuperAdmin': not scope,
                 'storeIds': [1] if scope == 'store-1' else [],
                 'warehouseIds': [1] if scope == 'store-1' else [],
+                'permissions': ['admin.route.inventory.materials'],
             }
 
         app.register_blueprint(stock_inbounds_bp)

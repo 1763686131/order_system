@@ -7,17 +7,34 @@ from datetime import datetime
 import sqlite3
 from utils.db_helper import read_stores, write_stores
 from utils.db import get_db
+from utils.auth import get_current_user, require_admin_permission, require_any_permission
+from utils.access_scope import can_access_scope, filter_records_by_scope
+from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
 
 stores_bp = Blueprint('stores', __name__, url_prefix='/api/stores')
 
 @stores_bp.route('', methods=['GET'])
+@require_any_permission(
+    'admin.route.system.stores', 'admin.route.system.roles', 'admin.employee.read', 'admin.department.read',
+    'touch.order.read', 'touch.material.read',
+    *[code for group in ('sales', 'purchase', 'inventory', 'finance')
+      for code in ADMIN_ROUTE_BRANCH_PERMISSIONS[group].values()],
+)
 def get_stores():
     """获取所有门店"""
-    stores = read_stores()
+    stores = filter_records_by_scope(read_stores(), get_current_user(), 'store', lambda store: store['id'])
     return jsonify(stores)
 
 @stores_bp.route('/<int:store_id>', methods=['GET'])
+@require_any_permission(
+    'admin.route.system.stores', 'admin.route.system.roles', 'admin.employee.read',
+    'touch.order.read', 'touch.material.read',
+    *[code for group in ('sales', 'purchase', 'inventory', 'finance')
+      for code in ADMIN_ROUTE_BRANCH_PERMISSIONS[group].values()],
+)
 def get_store(store_id):
+    if not can_access_scope(get_current_user(), 'store', store_id):
+        return jsonify({'success': False, 'message': '无权访问该门店'}), 403
     """获取单个门店"""
     stores = read_stores()
     store = next((s for s in stores if s['id'] == store_id), None)
@@ -26,6 +43,8 @@ def get_store(store_id):
     return jsonify(store)
 
 @stores_bp.route('', methods=['POST'])
+@require_admin_permission('admin.route.system.stores')
+@require_admin_permission('admin.system.store.create')
 def create_store():
     """创建门店"""
     req_data = request.json
@@ -61,7 +80,11 @@ def create_store():
     return jsonify({'success': True, 'store': new_store})
 
 @stores_bp.route('/<int:store_id>', methods=['PUT'])
+@require_admin_permission('admin.route.system.stores')
+@require_admin_permission('admin.system.store.edit')
 def update_store(store_id):
+    if not can_access_scope(get_current_user(), 'store', store_id):
+        return jsonify({'success': False, 'message': '无权操作该门店'}), 403
     """更新门店"""
     req_data = request.json
     stores = read_stores()
@@ -87,7 +110,11 @@ def update_store(store_id):
     return jsonify({'success': True, 'store': stores[store_index]})
 
 @stores_bp.route('/<int:store_id>', methods=['DELETE'])
+@require_admin_permission('admin.route.system.stores')
+@require_admin_permission('admin.system.store.delete')
 def delete_store(store_id):
+    if not can_access_scope(get_current_user(), 'store', store_id):
+        return jsonify({'success': False, 'message': '无权操作该门店'}), 403
     """删除门店"""
     try:
         with get_db() as conn:

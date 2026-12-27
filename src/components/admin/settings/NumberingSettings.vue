@@ -15,7 +15,7 @@
               <td><code class="rule-example">{{ patternFor(rule) }}</code></td>
               <td>{{ rule.digits }} 位</td>
               <td><span class="sc-chip">{{ modeLabel(rule.mode) }}</span></td>
-              <td><button class="sc-button" type="button" :disabled="saving" @click="editRule(rule)">编辑</button></td>
+              <td><button v-if="canEdit" class="sc-button" type="button" :disabled="saving" @click="editRule(rule)">编辑</button></td>
             </tr>
           </tbody>
         </table>
@@ -103,9 +103,12 @@
 import { computed, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue'
 import { Check, CircleCheck, Hash, X } from '@lucide/vue'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
 import SettingsPanel from './SettingsPanel.vue'
 
 defineProps({ section: { type: Object, required: true } })
+const user = useUserStore()
+const canEdit = computed(() => user.hasPerm('admin.system.settings.numbering.edit'))
 
 const dateOptions = [
   { value: 'year', label: '年' },
@@ -173,6 +176,7 @@ function patternFor(rule) {
 }
 
 function editRule(rule) {
+  if (!canEdit.value) return
   editing.value = rule
   draft.prefix = rule.prefix
   draft.digits = rule.digits
@@ -199,6 +203,7 @@ function selectMode(mode) {
 }
 
 async function saveRule() {
+  if (!canEdit.value) return
   if (!editing.value || saving.value) return
   const prefix = String(draft.prefix || '').trim().toUpperCase()
   const digits = Number(draft.digits)

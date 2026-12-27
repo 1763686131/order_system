@@ -64,6 +64,7 @@ def get_shared_qualification(token):
 
 @hr_qualifications_bp.route("/<int:qualification_id>/share", methods=["GET"])
 @require_admin_permission(QUALIFICATION_PERMISSION)
+@require_admin_permission("admin.hr.qualification.share")
 def get_share_settings(qualification_id):
     with get_db() as conn:
         row = conn.execute(
@@ -77,6 +78,7 @@ def get_share_settings(qualification_id):
 
 @hr_qualifications_bp.route("/<int:qualification_id>/share", methods=["PUT"])
 @require_admin_permission(QUALIFICATION_PERMISSION)
+@require_admin_permission("admin.hr.qualification.share")
 def update_share_settings(qualification_id):
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
@@ -224,6 +226,7 @@ def list_folders():
 
 @hr_qualifications_bp.route("/folders", methods=["POST"])
 @require_admin_permission(QUALIFICATION_PERMISSION)
+@require_admin_permission("admin.hr.qualification_folder.create")
 def create_folder():
     try:
         name = _validate_folder_name(request.get_json(silent=True))
@@ -287,6 +290,7 @@ def get_qualification(qualification_id):
 
 @hr_qualifications_bp.route("", methods=["POST"])
 @require_admin_permission(QUALIFICATION_PERMISSION)
+@require_admin_permission("admin.hr.qualification.create")
 def create_qualification():
     try:
         values = _validate_payload(request.get_json(silent=True))
@@ -314,6 +318,7 @@ def create_qualification():
 
 @hr_qualifications_bp.route("/<int:qualification_id>", methods=["PUT"])
 @require_admin_permission(QUALIFICATION_PERMISSION)
+@require_admin_permission("admin.hr.qualification.edit")
 def update_qualification(qualification_id):
     try:
         values = _validate_payload(request.get_json(silent=True))

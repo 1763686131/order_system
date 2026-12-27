@@ -8,11 +8,11 @@
         <h2 class="page-title">{{ pageTitle }}</h2>
       </div>
       <div v-if="isViewing && loaded" class="toolbar-actions">
-        <button class="secondary-button" type="button" @click="showShareDialog = true">
+        <button v-if="canShare" class="secondary-button" type="button" @click="showShareDialog = true">
           <QrCode :size="16" aria-hidden="true" />
           分享二维码
         </button>
-        <button class="primary-button" type="button" @click="editQualification">
+        <button v-if="canEdit" class="primary-button" type="button" @click="editQualification">
           <Pencil :size="16" aria-hidden="true" />
           编辑文件
         </button>
@@ -113,6 +113,7 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { ArrowLeft, ChevronRight, Pencil, Plus, QrCode, Save, Trash2 } from '@lucide/vue'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
 import QualificationDetails from '@/components/qualifications/QualificationDetails.vue'
 import QualificationShareDialog from '@/components/qualifications/QualificationShareDialog.vue'
 
@@ -122,6 +123,9 @@ const props = defineProps({
   folderId: { type: String, default: '' }
 })
 const router = useRouter()
+const user = useUserStore()
+const canEdit = computed(() => user.hasPerm('admin.hr.qualification.edit'))
+const canShare = computed(() => user.hasPerm('admin.hr.qualification.share'))
 const loading = ref(false)
 const loaded = ref(false)
 const saving = ref(false)
@@ -146,7 +150,9 @@ const folderPath = () => form.folderId
   ? { name: 'admin-hr-qualifications', query: { folderId: form.folderId } }
   : { name: 'admin-hr-qualifications' }
 const backToList = () => router.push(folderPath())
-const editQualification = () => router.push({ name: 'admin-hr-qualification-edit', params: { id: props.qualificationId } })
+const editQualification = () => {
+  if (canEdit.value) router.push({ name: 'admin-hr-qualification-edit', params: { id: props.qualificationId } })
+}
 const cancel = () => props.mode === 'edit'
   ? router.push({ name: 'admin-hr-qualification-view', params: { id: props.qualificationId } })
   : backToList()
@@ -205,6 +211,7 @@ async function loadForm() {
 }
 
 async function saveQualification() {
+  if (!user.hasPerm(`admin.hr.qualification.${props.mode === 'create' ? 'create' : 'edit'}`)) return
   if (saving.value) return
   saveError.value = ''
   const payload = {

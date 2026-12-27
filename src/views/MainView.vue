@@ -3,15 +3,15 @@
     <!-- 顶部导航栏 -->
     <div class="nav-bar" :class="{ 'nav-bar-hidden': navBarHidden }">
       <div
-        v-for="(tab, index) in tabs"
-        :key="index"
+        v-for="tab in tabs"
+        :key="tab.index"
         class="nav-item"
-        :class="{ active: nomiStore.currentTab === index }"
-        @click="switchTab(index)"
+        :class="{ active: nomiStore.currentTab === tab.index }"
+        @click="switchTab(tab.index)"
       >
         {{ tab.label }}
         <span
-          v-if="nomiStore.currentTab === index && isIdleReturnTab"
+          v-if="nomiStore.currentTab === tab.index && isIdleReturnTab"
           class="nav-item-countdown"
           :class="{ 'is-urgent': idleReturnSeconds <= 10 }"
           role="timer"
@@ -23,6 +23,7 @@
     <!-- Tab 0: 未完成订单 -->
     <div
       id="tab-0"
+      v-if="canReadOrders"
       class="tab-pane"
       :class="{ active: nomiStore.currentTab === 0 }"
     >
@@ -37,6 +38,7 @@
     <!-- Tab 1: 已完成订单 -->
     <div
       id="tab-1"
+      v-if="canReadOrders"
       class="tab-pane"
       :class="{ active: nomiStore.currentTab === 1 }"
     >
@@ -52,6 +54,7 @@
     <!-- Tab 2: 物流订单 -->
     <div
       id="tab-2"
+      v-if="canReadOrders"
       class="tab-pane"
       :class="{ active: nomiStore.currentTab === 2 }"
     >
@@ -70,6 +73,7 @@
     <!-- Tab 3: 原材料出库 -->
     <div
       id="tab-3"
+      v-if="canReadMaterials"
       class="tab-pane"
       :class="{ active: nomiStore.currentTab === 3 }"
     >
@@ -91,6 +95,8 @@
         </div>
       </div>
     </div>
+
+    <p v-if="!tabs.length" role="status">当前账号没有可访问的触屏页面，请联系管理员配置读取权限。</p>
 
     <!-- 各种弹窗组件 -->
     <ConfirmModal ref="confirmModal" />
@@ -132,12 +138,17 @@ const confirmModal = ref(null)
 const shippedActionModal = ref(null)
 const uploadMaterialModal = ref(null)
 
-const tabs = [
-  { label: '未完成订单' },
-  { label: '已完成订单' },
-  { label: '物流订单' },
-  { label: '原材料出库' }
-]
+const canReadOrders = computed(() => userStore.hasPerm('touch.order.read'))
+const canReadMaterials = computed(() => userStore.hasPerm('touch.material.read'))
+const tabs = computed(() => [
+  { label: '未完成订单', index: 0, allowed: canReadOrders.value },
+  { label: '已完成订单', index: 1, allowed: canReadOrders.value },
+  { label: '物流订单', index: 2, allowed: canReadOrders.value },
+  { label: '原材料出库', index: 3, allowed: canReadMaterials.value }
+].filter(tab => tab.allowed))
+watch(tabs, available => {
+  if (!available.some(tab => tab.index === nomiStore.currentTab)) nomiStore.currentTab = available[0]?.index ?? -1
+}, { immediate: true })
 
 const IDLE_RETURN_DELAY_MS = 60 * 1000
 const idleReturnSeconds = ref(IDLE_RETURN_DELAY_MS / 1000)
@@ -191,6 +202,7 @@ const formatMaterialStock = value => Number(value || 0).toLocaleString('zh-CN', 
 })
 
 const fetchMaterialStocks = async () => {
+  if (!canReadMaterials.value) return
   try {
     const response = await request({
       url: '/material-outbound-settings',
@@ -250,6 +262,7 @@ const shippedOrders = computed(() => {
 
 // 切换 Tab
 const switchTab = (index) => {
+  if (!tabs.value.some(tab => tab.index === index)) return
   nomiStore.currentTab = index
   orderStore.setCurrentTab(index)
 
@@ -268,6 +281,7 @@ const switchTab = (index) => {
 
 // 获取订单数据
 const fetchOrders = async () => {
+  if (!canReadOrders.value) return
   if (nomiStore.currentTab !== 0 && nomiStore.currentTab !== 1 && nomiStore.currentTab !== 2) return
 
   try {
@@ -337,6 +351,7 @@ const getCurrentTabName = () => {
 
 // 固固助手：创建原材料
 const handleCreateMaterial = () => {
+  if (!canReadMaterials.value || !userStore.hasPerm('touch.material.create')) return
   uploadMaterialModal.value?.open()
 }
 
@@ -396,6 +411,7 @@ const handleScroll = () => {
 
 // 监听后端订单变更事件，订单保存后由服务器主动推送到所有前台页面
 const connectOrderEvents = () => {
+  if (!canReadOrders.value) return
   if (typeof EventSource === 'undefined') {
     console.warn('当前浏览器不支持 SSE，启用轮询降级方案')
     fallbackPollingInterval = setInterval(fetchOrders, 3000)

@@ -10,8 +10,8 @@ from flask import Blueprint, jsonify, request
 from werkzeug.utils import secure_filename
 
 from utils.db import get_db
-from utils.auth import get_current_user, require_login
-from utils.access_scope import accessible_scope_ids
+from utils.auth import admin_permission_granted, get_current_user, require_admin_permission, require_any_admin_permission
+from utils.access_scope import accessible_scope_ids, can_access_scope
 from utils.store_visibility import store_is_visible, store_visibility_sql
 from utils.system_settings import (
     DEFAULT_BANK_CARD_BG_PATH,
@@ -327,6 +327,7 @@ def _save_image(kind):
 
 
 @bank_accounts_bp.route("", methods=["GET"])
+@require_admin_permission('admin.route.finance.bank_accounts')
 def list_bank_accounts():
     store_id = request.args.get("storeId", type=int)
     with get_db() as conn:
@@ -337,6 +338,10 @@ def list_bank_accounts():
             WHERE 1 = 1
         """
         params = []
+        allowed_stores = accessible_scope_ids(get_current_user(), 'store')
+        if allowed_stores is not None:
+            sql += f" AND a.store_id IN ({','.join('?' for _ in allowed_stores)})" if allowed_stores else ' AND 0 = 1'
+            params.extend(sorted(allowed_stores))
         sql += store_visibility_sql('a.store_id')
         if store_id is not None:
             sql += " AND a.store_id = ?"
@@ -348,11 +353,24 @@ def list_bank_accounts():
 
 
 @bank_accounts_bp.route("/options", methods=["GET"])
-@require_login
+@require_any_admin_permission(
+    'admin.route.finance.bank_accounts', 'admin.route.finance.payment_history',
+    'admin.route.finance.supplier_payments', 'admin.route.finance.supplier_refunds',
+    'admin.route.sales.orders', 'admin.route.sales.returns',
+    'admin.route.purchase.orders', 'admin.route.purchase.inbound',
+    'admin.sales.order.create', 'admin.sales.order.edit',
+    'admin.sales.return.create', 'admin.sales.return.edit',
+    'admin.purchase.order.create', 'admin.purchase.order.edit',
+    'admin.finance.payment_receipt.create', 'admin.finance.payment_receipt.edit',
+    'admin.finance.supplier_payment.create', 'admin.finance.supplier_payment.edit',
+    'admin.finance.supplier_refund.create', 'admin.finance.supplier_refund.edit',
+)
 def list_bank_account_options():
     """Return the small payload used by settlement-account selectors."""
     store_id = request.args.get("storeId", type=int)
-    include_balance = str(request.args.get("includeBalance") or "").lower() in {"1", "true", "yes"}
+    include_balance = admin_permission_granted('admin.route.finance.bank_accounts') and str(
+        request.args.get("includeBalance") or ""
+    ).lower() in {"1", "true", "yes"}
     with get_db() as conn:
         sql = """
             SELECT a.id, a.store_id, a.account_name, a.account_number,
@@ -394,9 +412,12 @@ def list_bank_account_options():
 
 
 @bank_accounts_bp.route("/<int:account_id>", methods=["GET"])
+@require_admin_permission('admin.route.finance.bank_accounts')
 def get_bank_account(account_id):
     with get_db() as conn:
         account = _serialize(_account_row(conn, account_id))
+        if account and not can_access_scope(get_current_user(), 'store', account['storeId']):
+            return jsonify({'success': False, 'message': '无权访问该门店的银行账户'}), 403
         if account and not store_is_visible(conn, account['storeId']):
             return jsonify({'success': False, 'message': '所属门店已停用'}), 404
     if not account:
@@ -405,6 +426,7 @@ def get_bank_account(account_id):
 
 
 @bank_accounts_bp.route("", methods=["POST"])
+@require_admin_permission('admin.finance.bank_account.create')
 def create_bank_account():
     data = request.get_json(silent=True) or {}
     try:
@@ -412,6 +434,8 @@ def create_bank_account():
             with get_db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 values = _validate_payload(conn, data)
+                if not can_access_scope(get_current_user(), 'store', values['store_id']):
+                    return jsonify({'success': False, 'message': '无权操作该门店的银行账户'}), 403
                 account_count = conn.execute(
                     "SELECT COUNT(*) AS count FROM bank_accounts WHERE store_id = ?",
                     (values["store_id"],),
@@ -459,6 +483,7 @@ def create_bank_account():
 
 
 @bank_accounts_bp.route("/<int:account_id>", methods=["PUT"])
+@require_admin_permission('admin.finance.bank_account.edit')
 def update_bank_account(account_id):
     old_images = []
     new_images = []
@@ -473,6 +498,8 @@ def update_bank_account(account_id):
                 if not existing:
                     return jsonify({"success": False, "message": "银行账户不存在"}), 404
                 values = _validate_payload(conn, request.get_json(silent=True) or {}, existing)
+                if not all(can_access_scope(get_current_user(), 'store', value) for value in (existing['store_id'], values['store_id'])):
+                    return jsonify({'success': False, 'message': '无权操作该门店的银行账户'}), 403
                 if _supplier_finance_referenced(conn, account_id):
                     if values["store_id"] != existing["store_id"] or values["account_number"] != existing["account_number"]:
                         return jsonify({"success": False, "message": "该账户已被供应商付款引用，不能修改所属门店或银行账号"}), 409
@@ -526,6 +553,7 @@ def update_bank_account(account_id):
 
 
 @bank_accounts_bp.route("/<int:account_id>", methods=["DELETE"])
+@require_admin_permission('admin.finance.bank_account.delete')
 def delete_bank_account(account_id):
     try:
         with _write_lock:
@@ -537,6 +565,8 @@ def delete_bank_account(account_id):
                 ).fetchone()
                 if not account:
                     return jsonify({"success": False, "message": "银行账户不存在"}), 404
+                if not can_access_scope(get_current_user(), 'store', account['store_id']):
+                    return jsonify({'success': False, 'message': '无权操作该门店的银行账户'}), 403
                 if _supplier_finance_referenced(conn, account_id):
                     return jsonify({"success": False, "message": "该账户已被供应商付款或银行流水引用，不能删除"}), 409
 
@@ -595,10 +625,12 @@ def delete_bank_account(account_id):
 
 
 @upload_bp.route("/bank-card-background", methods=["POST"])
+@require_any_admin_permission('admin.finance.bank_account.create', 'admin.finance.bank_account.edit')
 def upload_bank_card_background():
     return _save_image("background")
 
 
 @upload_bp.route("/bank-icon", methods=["POST"])
+@require_any_admin_permission('admin.finance.bank_account.create', 'admin.finance.bank_account.edit')
 def upload_bank_icon():
     return _save_image("icon")

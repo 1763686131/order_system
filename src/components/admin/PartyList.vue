@@ -90,7 +90,7 @@
               <path d="M15 14h6v6"></path>
             </svg>
           </button>
-          <button class="button button-export" type="button" title="导出Excel" @click="handleExport">
+          <button v-if="canExport" class="button button-export" type="button" title="导出Excel" @click="handleExport">
             <svg aria-hidden="true" viewBox="0 0 24 24">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
               <polyline points="7 10 12 15 17 10"></polyline>
@@ -103,6 +103,7 @@
             type="button"
             :data-tutorial-target="`${entityType}-add`"
             @click="handleAdd"
+            v-if="canCreate"
           >
             <svg aria-hidden="true" viewBox="0 0 24 24">
               <path d="M12 5v14"></path>
@@ -215,13 +216,13 @@
                       <circle cx="12" cy="12" r="2.5"></circle>
                     </svg>
                   </button>
-                  <button type="button" title="编辑" @click="handleEdit(record)">
+                  <button v-if="canEdit" type="button" title="编辑" @click="handleEdit(record)">
                     <svg aria-hidden="true" viewBox="0 0 24 24">
                       <path d="m4 16-.8 4.8L8 20l11.5-11.5a2.8 2.8 0 0 0-4-4Z"></path>
                       <path d="m13.5 6.5 4 4"></path>
                     </svg>
                   </button>
-                  <button type="button" title="删除" @click="handleDelete(record)">
+                  <button v-if="canDelete" type="button" title="删除" @click="handleDelete(record)">
                     <svg aria-hidden="true" viewBox="0 0 24 24">
                       <path d="M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13M10 11v5m4-5v5"></path>
                     </svg>
@@ -391,9 +392,9 @@
             </div>
 
             <footer class="detail-modal-footer">
-              <button class="button button-danger-light" type="button" @click="handleDelete(selectedRecord)">删除</button>
+              <button v-if="canDelete" class="button button-danger-light" type="button" @click="handleDelete(selectedRecord)">删除</button>
               <div class="detail-modal-actions">
-                <button class="button button-edit" type="button" @click="handleEdit(selectedRecord)">编辑</button>
+                <button v-if="canEdit" class="button button-edit" type="button" @click="handleEdit(selectedRecord)">编辑</button>
                 <button class="button button-secondary" type="button" @click="closeDetailModal">关闭</button>
               </div>
             </footer>
@@ -635,6 +636,7 @@ import ExportSettingsDialog from '@/components/common/ExportSettingsDialog.vue'
 import { DATA_STYLE, HEADER_STYLE, exportToExcel } from '@/utils/excelExport'
 import { filterActiveStores } from '@/utils/storeHelper'
 import CustomModal from '@/components/CustomModal.vue'
+import { useUserStore } from '@/stores/user'
 
 const props = defineProps({
   entityType: {
@@ -645,6 +647,12 @@ const props = defineProps({
 })
 
 const isSupplier = computed(() => props.entityType === 'supplier')
+const userStore = useUserStore()
+const can = action => userStore.hasPerm(`${isSupplier.value ? 'admin.purchase.supplier' : 'admin.sales.customer'}.${action}`)
+const canCreate = computed(() => can('create'))
+const canEdit = computed(() => can('edit'))
+const canDelete = computed(() => can('delete'))
+const canExport = computed(() => can('export'))
 const entityConfig = computed(() => isSupplier.value
   ? {
       name: '供应商',
@@ -926,6 +934,7 @@ const resetForm = () => {
 }
 
 const handleAdd = () => {
+  if (!canCreate.value) return
   resetForm()
   formData.storeId = isSupplier.value ? '' : (activeStores.value[0]?.id ?? '')
   isEditMode.value = false
@@ -938,6 +947,7 @@ const handleView = record => {
 }
 
 const handleEdit = record => {
+  if (!canEdit.value) return
   selectedRecord.value = record
   Object.assign(formData, {
     id: record.id,
@@ -979,6 +989,7 @@ const closeEditModal = () => {
 }
 
 const handleDelete = record => {
+  if (!canDelete.value) return
   showConfirm(`确定要删除${entityConfig.value.name}“${record.name}”吗？`, async () => {
     try {
       await request({
@@ -999,7 +1010,7 @@ const handleMoneyInput = field => {
 }
 
 const handleSubmit = async () => {
-  if (submitting.value) return
+  if (submitting.value || !can(isEditMode.value ? 'edit' : 'create')) return
 
   if (!formData.name || (!isSupplier.value && !formData.code) || (!isSupplier.value && !formData.storeId)) {
     showAlert('请填写必填项', 'warning', '提示')
@@ -1057,6 +1068,7 @@ const handleSubmit = async () => {
 }
 
 const handleExport = () => {
+  if (!canExport.value) return
   if (!filteredRecords.value.length) {
     showAlert(`当前没有可导出的${entityConfig.value.name}记录`, 'warning')
     return
@@ -1065,6 +1077,7 @@ const handleExport = () => {
 }
 
 const exportConfiguredRecords = settings => {
+  if (!canExport.value) return
   const headerMap = new Map(exportColumns.value.map(column => [column.key, column.label]))
   const valueFor = {
     code: record => record.code,
@@ -1096,7 +1109,7 @@ const exportConfiguredRecords = settings => {
 
 const closeFilterMenu = () => {}
 
-defineExpose({ loadList, handleAdd, handleEdit })
+defineExpose({ loadList, handleAdd, handleEdit, handleExport, canExport })
 
 onMounted(async () => {
   await loadStores()

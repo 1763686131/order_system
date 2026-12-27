@@ -218,7 +218,7 @@ function changeParty() {
   loadSources(true)
 }
 async function startEditing() {
-  if (busy.value || confirmation.value) return
+  if (busy.value || confirmation.value || !can('edit')) return
   savedSnapshot.value = JSON.stringify(form.value)
   editing.value = true
   await loadSources()

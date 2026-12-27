@@ -6,7 +6,7 @@
         <h2>银行账户</h2>
         <p class="sub-text">管理企业银行账户信息</p>
       </div>
-      <button type="button" class="btn-primary" data-tutorial-target="bank-account-add" @click="openAddDialog">
+      <button v-if="canAction('create')" type="button" class="btn-primary" data-tutorial-target="bank-account-add" @click="openAddDialog">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
           <path d="M12 5v14m-7-7h14"></path>
         </svg>
@@ -21,7 +21,7 @@
         <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" />
       </svg>
       <p>暂无银行账户</p>
-      <button type="button" class="btn-text" @click="openAddDialog">点击添加账户</button>
+      <button v-if="canAction('create')" type="button" class="btn-text" @click="openAddDialog">点击添加账户</button>
     </div>
 
     <!-- 账户卡片网格 -->
@@ -94,13 +94,13 @@
               </div>
             </div>
             <div class="card-actions card-actions-front" @click.stop>
-              <button type="button" title="修改账户" @click.stop="editAccount(account)">
+              <button v-if="canAction('edit')" type="button" title="修改账户" @click.stop="editAccount(account)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                   <path d="M12 20h9" />
                   <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
                 </svg>
               </button>
-              <button type="button" title="删除账户" @click.stop="deleteAccount(account)">
+              <button v-if="canAction('delete')" type="button" title="删除账户" @click.stop="deleteAccount(account)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                   <path d="M3 6h18" />
                   <path d="M8 6V4h8v2" />
@@ -114,13 +114,13 @@
           <!-- 背面 -->
           <div class="bank-card bank-card-back">
             <div class="card-actions card-actions-back" @click.stop>
-              <button type="button" title="修改账户" @click.stop="editAccount(account)">
+              <button v-if="canAction('edit')" type="button" title="修改账户" @click.stop="editAccount(account)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                   <path d="M12 20h9" />
                   <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
                 </svg>
               </button>
-              <button type="button" title="删除账户" @click.stop="deleteAccount(account)">
+              <button v-if="canAction('delete')" type="button" title="删除账户" @click.stop="deleteAccount(account)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                   <path d="M3 6h18" />
                   <path d="M8 6V4h8v2" />
@@ -325,6 +325,10 @@
 import { ref, onMounted } from 'vue'
 import request from '@/api/request'
 import { filterActiveStores } from '@/utils/storeHelper'
+import { useUserStore } from '@/stores/user'
+
+const user = useUserStore()
+const canAction = action => user.hasPerm(`admin.finance.bank_account.${action}`)
 
 const accounts = ref([])
 const stores = ref([])
@@ -383,6 +387,7 @@ const toggleFlip = (accountId) => {
 }
 
 const openAddDialog = () => {
+  if (!canAction('create')) return
   isEditMode.value = false
   formData.value = {
     id: null,
@@ -401,6 +406,7 @@ const openAddDialog = () => {
 }
 
 const editAccount = (account) => {
+  if (!canAction('edit')) return
   // 取消单击延迟的翻转
   if (clickTimer.value) {
     clearTimeout(clickTimer.value)
@@ -436,6 +442,7 @@ const handleBgImageUpload = (event) => {
 }
 
 const uploadImage = async (file, type, event) => {
+  if (!canAction(isEditMode.value ? 'edit' : 'create')) return
   if (!file) return
   const maxSize = type === 'icon' ? 2 : 5
   if (!file.type.startsWith('image/')) {
@@ -539,6 +546,7 @@ const loadStores = async () => {
 }
 
 const handleSubmit = async () => {
+  if (submitting.value || !canAction(isEditMode.value ? 'edit' : 'create')) return
   submitting.value = true
   try {
     const payload = {
@@ -580,6 +588,7 @@ const handleSubmit = async () => {
 }
 
 const deleteAccount = async (account) => {
+  if (!canAction('delete')) return
   if (!window.confirm(`确定删除账户“${account.accountName}”吗？`)) return
   try {
     const response = await request({

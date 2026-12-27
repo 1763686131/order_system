@@ -15,7 +15,7 @@ from utils.db_helper import read_products
 from utils.store_visibility import active_store_sql, active_stores_only, store_is_visible, store_visibility_sql
 from utils.purchase_pricing import purchase_line_amounts
 from utils.notifications import create_audit_notifications, complete_audit_notifications
-from utils.auth import admin_permission_granted, get_current_user, require_admin_permission, require_login, current_identity
+from utils.auth import admin_permission_granted, get_current_user, require_admin_permission, require_login, current_identity, require_any_admin_permission, require_any_permission
 from utils.sales_stock import REVERSAL_SOURCE, ensure_stock_removable
 from utils.system_settings import attribute_stock_merged, stock_variant_id
 from utils.supplier_ledger import (
@@ -35,6 +35,29 @@ stock_inbounds_bp = Blueprint(
 
 _write_lock = threading.Lock()
 _MONEY_QUANT = Decimal('0.01')
+
+_SUPPLIER_READ_PERMISSIONS = (
+    'admin.route.purchase.suppliers', 'admin.route.purchase.orders',
+    'admin.route.purchase.inbound', 'admin.route.purchase.returns',
+    'admin.route.purchase.invoices', 'admin.route.inventory.stock_in',
+    'admin.route.finance.payables', 'admin.route.finance.supplier_payments',
+    'admin.route.finance.supplier_refunds', 'admin.route.finance.supplier_reconciliations',
+)
+_INBOUND_READ_PERMISSIONS = (
+    'admin.route.inventory.stock_in', 'admin.route.purchase.inbound',
+    'admin.route.purchase.orders', 'admin.route.purchase.returns',
+    'admin.route.purchase.invoices', 'admin.route.finance.payables',
+    'admin.route.finance.supplier_payments', 'admin.route.finance.supplier_reconciliations',
+)
+_STOCK_READ_PERMISSIONS = (
+    'admin.route.inventory.products', 'admin.route.inventory.materials',
+    'admin.route.inventory.material_outbounds', 'admin.route.inventory.stock_in',
+    'admin.route.inventory.stock_out', 'admin.route.inventory.stocktakes',
+    'admin.route.inventory.transfers', 'admin.route.sales.orders',
+    'admin.route.sales.returns', 'admin.route.purchase.orders',
+    'admin.route.purchase.inbound', 'admin.route.purchase.returns',
+    'touch.material.read', 'touch.material.create', 'touch.order.read',
+)
 
 
 def _stored_variant_id(value):
@@ -118,6 +141,14 @@ def _clean_text(value, max_length=None):
     return text[:max_length] if max_length else text
 
 
+def _check_inbound_scope(conn, row):
+    warehouse_ids = {
+        item['warehouse_id'] or row['warehouse_id']
+        for item in conn.execute('SELECT warehouse_id FROM stock_inbound_items WHERE inbound_id = ?', (row['id'],))
+    }
+    check_scope(row['store_id'], list(warehouse_ids or {row['warehouse_id']}))
+
+
 def _supplier_response(row, conn):
     if not row:
         return None
@@ -159,12 +190,20 @@ def _supplier_payload(data, existing=None):
 
 
 @stock_inbounds_bp.route('/suppliers', methods=['GET'])
+@require_any_admin_permission(*_SUPPLIER_READ_PERMISSIONS)
 def list_suppliers():
     store_id = request.args.get('storeId', type=int)
     status = _clean_text(request.args.get('status'))
     with get_db() as conn:
         sql = 'SELECT * FROM suppliers WHERE 1 = 1' + store_visibility_sql('store_id')
         params = []
+        allowed_stores = accessible_scope_ids(get_current_user(), 'store')
+        if allowed_stores is not None:
+            if allowed_stores:
+                sql += ' AND (store_id IS NULL OR store_id IN (' + ','.join('?' for _ in allowed_stores) + '))'
+                params.extend(sorted(allowed_stores))
+            else:
+                sql += ' AND store_id IS NULL'
         if store_id is not None:
             sql += ' AND (store_id = ? OR store_id IS NULL)'
             params.append(store_id)
@@ -177,10 +216,13 @@ def list_suppliers():
 
 
 @stock_inbounds_bp.route('/suppliers', methods=['POST'])
+@require_admin_permission('admin.purchase.supplier.create')
 def create_supplier():
     data = request.get_json(silent=True) or {}
     try:
         values = _supplier_payload(data)
+        if values['store_id'] is not None:
+            check_scope(values['store_id'])
         now = _now()
         with get_db() as conn:
             if values['supplier_code']:
@@ -207,11 +249,14 @@ def create_supplier():
             )
             row = conn.execute('SELECT * FROM suppliers WHERE id = ?', (cursor.lastrowid,)).fetchone()
             return jsonify({'success': True, 'supplier': _supplier_response(row, conn)}), 201
+    except FinanceError as exc:
+        return jsonify({'success': False, 'message': str(exc)}), exc.status
     except ValueError as exc:
         return jsonify({'success': False, 'message': str(exc)}), 400
 
 
 @stock_inbounds_bp.route('/suppliers/<int:supplier_id>', methods=['PUT'])
+@require_admin_permission('admin.purchase.supplier.edit')
 def update_supplier(supplier_id):
     data = request.get_json(silent=True) or {}
     try:
@@ -219,7 +264,11 @@ def update_supplier(supplier_id):
             existing_row = conn.execute('SELECT * FROM suppliers WHERE id = ?', (supplier_id,)).fetchone()
             if not existing_row:
                 return jsonify({'success': False, 'message': '供应商不存在'}), 404
+            if existing_row['store_id'] is not None:
+                check_scope(existing_row['store_id'])
             values = _supplier_payload(data, dict(existing_row))
+            if values['store_id'] is not None:
+                check_scope(values['store_id'])
             if values['supplier_code']:
                 duplicate = conn.execute(
                     'SELECT 1 FROM suppliers WHERE supplier_code = ? AND id <> ?',
@@ -243,13 +292,21 @@ def update_supplier(supplier_id):
             )
             row = conn.execute('SELECT * FROM suppliers WHERE id = ?', (supplier_id,)).fetchone()
             return jsonify({'success': True, 'supplier': _supplier_response(row, conn)})
+    except FinanceError as exc:
+        return jsonify({'success': False, 'message': str(exc)}), exc.status
     except ValueError as exc:
         return jsonify({'success': False, 'message': str(exc)}), 400
 
 
 @stock_inbounds_bp.route('/suppliers/<int:supplier_id>', methods=['DELETE'])
+@require_admin_permission('admin.purchase.supplier.delete')
 def delete_supplier(supplier_id):
     with get_db() as conn:
+        supplier = conn.execute('SELECT store_id FROM suppliers WHERE id = ?', (supplier_id,)).fetchone()
+        if not supplier:
+            return jsonify({'success': False, 'message': '供应商不存在'}), 404
+        if supplier['store_id'] is not None and not can_access_scope(get_current_user(), 'store', supplier['store_id']):
+            return jsonify({'success': False, 'message': '无权访问该门店数据'}), 403
         used = conn.execute(
             """SELECT 1 FROM stock_inbounds WHERE supplier_id = ?
                UNION ALL SELECT 1 FROM stock_inbound_items WHERE supplier_id = ?
@@ -1117,6 +1174,7 @@ def _existing_values(conn, inbound_id):
 
 
 @stock_inbounds_bp.route('/stock-inbounds', methods=['GET'])
+@require_any_admin_permission(*_INBOUND_READ_PERMISSIONS)
 def list_stock_inbounds():
     receipt_type = request.args.get('type')
     status = request.args.get('status')
@@ -1154,6 +1212,7 @@ def list_stock_inbounds():
 
 
 @stock_inbounds_bp.route('/stock-inbounds/<int:inbound_id>', methods=['GET'])
+@require_any_admin_permission(*_INBOUND_READ_PERMISSIONS)
 def get_stock_inbound(inbound_id):
     with get_db() as conn:
         row = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
@@ -1162,13 +1221,14 @@ def get_stock_inbound(inbound_id):
         if not store_is_visible(conn, row['store_id']):
             return jsonify({'success': False, 'message': '所属门店已停用'}), 404
         try:
-            check_scope(row['store_id'])
+            _check_inbound_scope(conn, row)
         except FinanceError as exc:
             return jsonify({'success': False, 'message': str(exc)}), exc.status
         return jsonify(_serialize_document(conn, row))
 
 
 @stock_inbounds_bp.route('/stock-inbounds', methods=['POST'])
+@require_admin_permission('admin.inventory.stock_inbound.create')
 def create_stock_inbound():
     data = request.get_json(silent=True) or {}
     requested_status = str(data.get('status') or 'draft').lower()
@@ -1213,6 +1273,7 @@ def create_stock_inbound():
 
 
 @stock_inbounds_bp.route('/stock-inbounds/<int:inbound_id>', methods=['PUT'])
+@require_admin_permission('admin.inventory.stock_inbound.edit')
 def update_stock_inbound(inbound_id):
     data = request.get_json(silent=True) or {}
     requested_status = str(data.get('status') or '').lower()
@@ -1292,6 +1353,7 @@ def update_stock_inbound(inbound_id):
 
 
 @stock_inbounds_bp.route('/stock-inbounds/<int:inbound_id>', methods=['DELETE'])
+@require_any_admin_permission('admin.inventory.stock_inbound.cancel', 'admin.inventory.stock_inbound.delete')
 def cancel_stock_inbound(inbound_id):
     data = request.get_json(silent=True) or {}
     try:
@@ -1301,15 +1363,19 @@ def cancel_stock_inbound(inbound_id):
                 row = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
                 if not row:
                     return jsonify({'success': False, 'message': '入库单不存在'}), 404
-                check_scope(row['store_id'])
+                _check_inbound_scope(conn, row)
                 check_version(data, row)
                 if _is_audited(row['status']):
                     return jsonify({'success': False, 'message': '已审核单据不能直接删除，请先反审核'}), 409
                 if row['status'] == 'cancelled':
+                    if not admin_permission_granted('admin.inventory.stock_inbound.delete'):
+                        return jsonify({'success': False, 'message': '没有删除入库单的权限'}), 403
                     _complete_inbound_audit_notifications(conn, inbound_id)
                     conn.execute('DELETE FROM stock_inbound_items WHERE inbound_id = ?', (inbound_id,))
                     conn.execute('DELETE FROM stock_inbounds WHERE id = ?', (inbound_id,))
                     return jsonify({'success': True, 'message': '已红冲入库单已删除', 'deleted': True})
+                if not admin_permission_granted('admin.inventory.stock_inbound.cancel'):
+                    return jsonify({'success': False, 'message': '没有作废入库单的权限'}), 403
                 conn.execute(
                     "UPDATE stock_inbounds SET status = 'cancelled', version = version + 1, updated_at = ? WHERE id = ?",
                     (_now(), inbound_id),
@@ -1325,7 +1391,7 @@ def cancel_stock_inbound(inbound_id):
 
 
 @stock_inbounds_bp.route('/purchase-inbounds/bulk-delete', methods=['POST'])
-@require_admin_permission(ADMIN_PURCHASE_ORDER_PERMISSIONS['delete'])
+@require_any_admin_permission(ADMIN_PURCHASE_ORDER_PERMISSIONS['delete'], 'admin.inventory.stock_inbound.delete')
 def delete_purchase_inbounds():
     data = request.get_json(silent=True) or {}
     try:
@@ -1341,6 +1407,10 @@ def delete_purchase_inbounds():
         application_ids = selections['purchaseApplicationIds']
         order_ids = selections['purchaseOrderIds']
         inbound_ids = selections['inboundIds']
+        if (application_ids or order_ids) and not admin_permission_granted(ADMIN_PURCHASE_ORDER_PERMISSIONS['delete']):
+            return jsonify({'success': False, 'message': '没有删除采购申请的权限'}), 403
+        if inbound_ids and not admin_permission_granted('admin.inventory.stock_inbound.delete'):
+            return jsonify({'success': False, 'message': '没有删除入库单的权限'}), 403
         if not application_ids and not order_ids and not inbound_ids:
             raise ValueError('请先勾选需要删除的入库记录')
         if application_ids.intersection(order_ids):
@@ -1393,6 +1463,8 @@ def delete_purchase_inbounds():
                     ).fetchall())
                 rows = []
                 if inbound_ids:
+                    if not admin_permission_granted('admin.inventory.stock_inbound.delete'):
+                        return jsonify({'success': False, 'message': '没有删除入库单的权限'}), 403
                     placeholders = ','.join('?' for _ in inbound_ids)
                     rows = conn.execute(
                         f'SELECT * FROM stock_inbounds WHERE id IN ({placeholders}) ORDER BY id DESC',
@@ -1406,10 +1478,10 @@ def delete_purchase_inbounds():
                         raise FinanceError('采购审核通过的入库单不能删除', 409)
                     if any(row['purchase_order_id'] and row['purchase_order_id'] not in order_ids for row in rows):
                         raise ValueError('关联采购订单的入库记录必须按采购单整组删除')
-                    if any(_is_audited(row['status']) for row in rows) and not admin_permission_granted(ADMIN_AUDIT_NOTIFICATION_PERMISSIONS['stock_inbound']):
-                        return jsonify({'success': False, 'message': '删除已审核入库需要入库审核权限'}), 403
+                    if any(_is_audited(row['status']) for row in rows) and not admin_permission_granted('admin.inventory.stock_inbound.reverse_audit'):
+                        return jsonify({'success': False, 'message': '删除已审核入库需要入库反审核权限'}), 403
                 for row in rows:
-                    check_scope(row['store_id'])
+                    _check_inbound_scope(conn, row)
                     if _is_audited(row['status']):
                         items = [dict(item) for item in conn.execute(
                             'SELECT * FROM stock_inbound_items WHERE inbound_id = ?', (row['id'],)
@@ -1442,6 +1514,7 @@ def delete_purchase_inbounds():
 
 
 @stock_inbounds_bp.route('/stock-inbounds/<int:inbound_id>/restart', methods=['POST'])
+@require_admin_permission('admin.inventory.stock_inbound.restart')
 def restart_stock_inbound(inbound_id):
     """将已红冲且未写库存的单据重新置为待审核。"""
     data = request.get_json(silent=True) or {}
@@ -1452,7 +1525,7 @@ def restart_stock_inbound(inbound_id):
                 row = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
                 if not row:
                     return jsonify({'success': False, 'message': '入库单不存在'}), 404
-                check_scope(row['store_id'])
+                _check_inbound_scope(conn, row)
                 check_version(data, row)
                 if row['status'] != 'cancelled':
                     return jsonify({'success': False, 'message': '只有已红冲单据可以重新启用'}), 409
@@ -1493,7 +1566,7 @@ def audit_stock_inbound(inbound_id):
                 row, values = _existing_values(conn, inbound_id)
                 if not row:
                     return jsonify({'success': False, 'message': '入库单不存在'}), 404
-                check_scope(row['store_id'])
+                _check_inbound_scope(conn, row)
                 data = request.get_json(silent=True) or {}
                 if row['purchase_order_id']:
                     raise FinanceError('关联采购订单的入库已在保存时自动入账，无需重复审核', 409)
@@ -1520,7 +1593,7 @@ def audit_stock_inbound(inbound_id):
 
 
 @stock_inbounds_bp.route('/stock-inbounds/<int:inbound_id>/audit', methods=['DELETE'])
-@require_admin_permission(ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["stock_inbound"])
+@require_admin_permission('admin.inventory.stock_inbound.reverse_audit')
 def reverse_audit_stock_inbound(inbound_id):
     """反审核入库单，并回退该单据此前写入的库存流水。"""
     try:
@@ -1530,7 +1603,7 @@ def reverse_audit_stock_inbound(inbound_id):
                 row = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
                 if not row:
                     return jsonify({'success': False, 'message': '入库单不存在'}), 404
-                check_scope(row['store_id'])
+                _check_inbound_scope(conn, row)
                 data = request.get_json(silent=True) or {}
                 if row['purchase_order_id']:
                     raise FinanceError('关联采购订单的入库不使用库存记录反审核', 409)
@@ -1583,7 +1656,7 @@ def reverse_audit_stock_inbound(inbound_id):
 
 
 @stock_inbounds_bp.route('/stock-balances', methods=['GET'])
-@require_login
+@require_any_permission(*_STOCK_READ_PERMISSIONS)
 def list_stock_balances():
     try:
         return jsonify(read_stock_balances(request.args.get('type'), **stock_read_filters()))
@@ -1810,7 +1883,7 @@ def read_finished_inventory(*, user, active_only=False, store_id=None, warehouse
 
 
 @stock_inbounds_bp.route('/stock-movements', methods=['GET'])
-@require_login
+@require_any_permission(*_STOCK_READ_PERMISSIONS)
 def list_stock_movements():
     """Page documents and reconstruct balances in business-date order."""
     try:

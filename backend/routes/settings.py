@@ -74,6 +74,7 @@ def get_parameters():
 
 @settings_bp.route("/parameters", methods=["PUT"])
 @require_admin_permission(SETTINGS_PERMISSION)
+@require_admin_permission("admin.system.settings.parameters.edit")
 def save_parameters():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
@@ -133,6 +134,7 @@ def get_security_settings():
 
 @settings_bp.route("/security", methods=["PUT"])
 @require_admin_permission(SETTINGS_PERMISSION)
+@require_admin_permission("admin.system.settings.security.edit")
 def save_security_settings():
     data = request.get_json(silent=True)
     allowed_fields = {"operationLogRetentionDays", "databaseBackupIntervalDays"}
@@ -212,6 +214,7 @@ def get_document_personnel_settings():
 
 @settings_bp.route("/document-personnel", methods=["PUT"])
 @require_admin_permission(SETTINGS_PERMISSION)
+@require_admin_permission("admin.system.settings.personnel.edit")
 def save_document_personnel_settings():
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or not data or set(data) - PERSONNEL_FIELDS.keys():
@@ -245,6 +248,7 @@ def get_document_number_settings():
 
 @settings_bp.route("/document-numbers", methods=["PUT"])
 @require_admin_permission(SETTINGS_PERMISSION)
+@require_admin_permission("admin.system.settings.numbering.edit")
 def save_document_number_settings():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
@@ -280,6 +284,7 @@ def get_ai_settings():
 
 @settings_bp.route("/ai", methods=["PUT"])
 @require_admin_permission(ai_config.SETTINGS_PERMISSION)
+@require_admin_permission("admin.system.settings.ai.edit")
 def save_ai_settings():
     if request.content_length and request.content_length > 8192:
         return jsonify({"success": False, "message": "API 配置请求过大"}), 413
@@ -352,6 +357,7 @@ def _save_directory_setting(key, value, default_path, label):
 
 
 @settings_bp.route("/paths", methods=["GET"])
+@require_admin_permission(SETTINGS_PERMISSION)
 def get_path_settings():
     configured_report_path = get_setting(REPORT_PATH_KEY, "").strip()
     report_path = get_report_path()
@@ -383,6 +389,8 @@ def get_path_settings():
 
 
 @settings_bp.route("/paths", methods=["PUT"])
+@require_admin_permission(SETTINGS_PERMISSION)
+@require_admin_permission("admin.system.settings.paths.edit")
 def save_path_settings():
     data = request.get_json(silent=True) or {}
     report_path = normalize_server_path(data.get("reportPath", ""))
@@ -483,6 +491,7 @@ def save_path_settings():
 
 
 @settings_bp.route("/paths/test", methods=["POST"])
+@require_admin_permission(SETTINGS_PERMISSION)
 def test_path():
     data = request.get_json(silent=True) or {}
     status = inspect_directory(data.get("path", ""))
@@ -496,6 +505,7 @@ def test_path():
 
 
 @settings_bp.route("/directories", methods=["GET"])
+@require_admin_permission(SETTINGS_PERMISSION)
 def browse_directories():
     path = request.args.get("path")
     data = list_directories(path)

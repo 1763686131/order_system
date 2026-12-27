@@ -22,7 +22,7 @@
                 {{ ui.selectedStoreName || ui.selectedStore?.name || ui.form.storeName || `门店 ${ui.form.storeId}` }}（当前单据门店）
               </option>
               <option v-for="store in ui.stores" :key="store.id" :value="isSale ? store.id : String(store.id)">{{ store.name }}</option>
-              <option class="create-select-option" value="__create_store__">+新增门店</option>
+              <option v-if="user.hasPerm('admin.system.store.create')" class="create-select-option" value="__create_store__">+新增门店</option>
             </select>
           </label>
           <label v-if="!isPurchaseOrder && (!isPurchase || ui.purchaseOrderId)" class="info-group" :data-tutorial-target="isTutorialCreate && isSale ? 'document-customer' : undefined">
@@ -32,7 +32,7 @@
               <option value="">请选择供应商</option>
               <option v-if="ui.form.supplierId && !ui.suppliers.some(supplier => String(supplier.id) === String(ui.form.supplierId))" :value="ui.form.supplierId">{{ ui.form.supplierName || '历史供应商' }}</option>
               <option v-for="supplier in ui.suppliers" :key="supplier.id" :value="String(supplier.id)">{{ supplier.supplierName }}</option>
-              <option class="create-select-option" value="__create_supplier__">+新增供应商</option>
+              <option v-if="user.hasPerm('admin.purchase.supplier.create')" class="create-select-option" value="__create_supplier__">+新增供应商</option>
             </select>
             <input v-else type="text" autocomplete="off" :ref="setCustomerInputRef" :value="ui.customerDropdownOpen ? ui.customerSearch : ui.selectedCustomerName" placeholder="请选择客户" @focus="ui.openCustomerDropdown" @input="ui.handleCustomerSearchInput" @keydown.escape.prevent="ui.closeCustomerDropdown" />
           </label>
@@ -41,7 +41,7 @@
             <select :value="ui.form.warehouseId" :ref="element => setFieldRef('warehouseId', element)" @change="handleHeaderWarehouseChange">
               <option value="">请选择仓库</option>
               <option v-for="warehouse in ui.filteredWarehouses" :key="warehouse.id" :value="isSale ? warehouse.id : String(warehouse.id)">{{ warehouse.name }}</option>
-              <option v-if="!isPurchase || !ui.purchaseOrderId" class="create-select-option" value="__create_warehouse__">+新增仓库</option>
+              <option v-if="user.hasPerm('admin.inventory.warehouse.create') && (!isPurchase || !ui.purchaseOrderId)" class="create-select-option" value="__create_warehouse__">+新增仓库</option>
             </select>
           </label>
           <label class="info-group"><span>{{ ui.config.dateLabel || '单据日期' }}<b v-if="isPurchaseOrder || isPurchaseReturn"> *</b></span><input v-model="ui.form[ui.config.dateField]" :disabled="isWarehouseInboundAudit && ui.lockRequestedItems" :ref="element => setFieldRef('documentDate', element)" type="date" :required="isPurchaseReturn" @change="ui.onDateChange?.($event.target.value); dismissHint('documentDate')" /></label>
@@ -188,7 +188,7 @@
                     <option value="">{{ purchaseCellPlaceholder(item, 'warehouse', ui.form.storeId ? '请选择仓库' : '请先选择门店') }}</option>
                     <option v-if="item.warehouseId && !ui.filteredWarehouses.some(warehouse => String(warehouse.id) === String(item.warehouseId))" :value="item.warehouseId">{{ item.warehouseName || '历史仓库' }}</option>
                     <option v-for="warehouse in ui.filteredWarehouses" :key="warehouse.id" :value="String(warehouse.id)">{{ warehouse.name }}</option>
-                    <option class="create-select-option" value="__create_warehouse__">+新增仓库</option>
+                    <option v-if="user.hasPerm('admin.inventory.warehouse.create')" class="create-select-option" value="__create_warehouse__">+新增仓库</option>
                   </select>
                 </td>
                 <td v-if="isPurchaseOrder">
@@ -219,7 +219,7 @@
                     <option value="">{{ purchaseCellPlaceholder(item, 'product', ui.form.storeId ? `请选择${isMaterial ? '物料' : '商品'}` : '请先选择门店') }}</option>
                     <option v-if="item.productId && !ui.products.some(product => String(product.id) === String(item.productId))" :value="item.productId">{{ item.goodsName }}</option>
                     <option v-for="product in ui.productsForItem(item)" :key="product.id" :value="String(product.id)">{{ product.code ? `${product.code} · ` : '' }}{{ product.name }}</option>
-                    <option class="create-select-option" :value="CREATE_PRODUCT_OPTION">+新增商品</option>
+                    <option v-if="canCreateProduct(item)" class="create-select-option" :value="CREATE_PRODUCT_OPTION">+新增商品</option>
                   </select>
                   <input v-else v-model="item.goodsName" :ref="element => setProductInputRef(index, element)" type="text" aria-label="商品" autocomplete="off" @pointerdown="history.close()" @focus="openProductDropdown(index)" @blur="ui.hideProductDropdown(index)" @input="ui.onProductInput(index)" />
                 </td>
@@ -244,7 +244,7 @@
                 </td>
                 <td><input v-model="item.unit" type="text" readonly /></td>
                 <template v-if="!isPurchaseOrder">
-                  <td><select v-if="item.productId" :value="item.warehouseId" class="purchase-cell-select" :ref="element => setFieldRef(`item-warehouse-${index}`, element)" aria-label="所属仓库" @focus="activatePurchaseCell(item, 'warehouse')" @blur="activePurchaseCell = ''" @change="handleItemWarehouseChange(item, $event, `item-warehouse-${index}`)"><option value="">{{ purchaseCellPlaceholder(item, 'warehouse', ui.form.storeId ? '请选择仓库' : '请先选择门店') }}</option><option v-for="warehouse in ui.filteredWarehouses" :key="warehouse.id" :value="String(warehouse.id)">{{ warehouse.name }}</option><option class="create-select-option" value="__create_warehouse__">+新增仓库</option></select></td>
+                  <td><select v-if="item.productId" :value="item.warehouseId" class="purchase-cell-select" :ref="element => setFieldRef(`item-warehouse-${index}`, element)" aria-label="所属仓库" @focus="activatePurchaseCell(item, 'warehouse')" @blur="activePurchaseCell = ''" @change="handleItemWarehouseChange(item, $event, `item-warehouse-${index}`)"><option value="">{{ purchaseCellPlaceholder(item, 'warehouse', ui.form.storeId ? '请选择仓库' : '请先选择门店') }}</option><option v-for="warehouse in ui.filteredWarehouses" :key="warehouse.id" :value="String(warehouse.id)">{{ warehouse.name }}</option><option v-if="user.hasPerm('admin.inventory.warehouse.create')" class="create-select-option" value="__create_warehouse__">+新增仓库</option></select></td>
                   <td class="right">{{ item.productId ? money(item.currentStock) : '' }}</td>
                   <td v-if="showInboundExpectedQty">
                     <template v-if="isPurchase">
@@ -385,16 +385,16 @@
               <span v-if="ui.form.lockedAt" class="red">已锁期</span>
             </template>
             <template v-else><span>实收数量 <strong>{{ money(ui.totalQuantity) }}</strong></span><template v-if="showLineAmounts"><span>入库金额 <strong>{{ money(ui.totalAmount) }}</strong></span><span v-if="ui.taxEnabled">税额 <strong>{{ money(ui.totalTaxAmount) }}</strong></span><span>价税合计 <strong>{{ money(ui.totalIncludedAmount) }}</strong></span></template></template>
-            <div v-if="isPurchaseOrder && !ui.readOnly" class="document-actions" :data-tutorial-target="isTutorialCreate ? 'document-order-actions' : undefined">
+            <div v-if="isPurchaseOrder && !ui.readOnly && canSave" class="document-actions" :data-tutorial-target="isTutorialCreate ? 'document-order-actions' : undefined">
               <button class="btn" type="button" @click="requestClose">取消</button>
               <button v-if="!ui.auditMode" class="btn btn-secondary" type="button" @click="submitDocument($event, 'draft')"><Save :size="16" aria-hidden="true" />保存草稿</button>
               <button class="btn btn-primary" type="submit"><Check v-if="ui.auditMode" :size="16" aria-hidden="true" /><Send v-else :size="16" aria-hidden="true" />{{ ui.saving ? (ui.auditMode ? '审核中...' : '保存中...') : (ui.auditMode ? '补充并审核通过' : '提交审核') }}</button>
             </div>
-            <div v-else-if="isPurchaseReturn && !ui.readOnly" class="document-actions">
+            <div v-else-if="isPurchaseReturn && !ui.readOnly && canSave" class="document-actions">
               <button class="btn" type="button" @click="requestClose">取消</button>
               <button class="btn btn-primary" type="submit"><Save :size="16" aria-hidden="true" />{{ ui.saving ? '保存中...' : '保存草稿' }}</button>
             </div>
-            <button v-else-if="!isPurchaseOrder && !isPurchaseReturn && !ui.readOnly" class="btn btn-primary save-button" type="submit" :data-tutorial-target="isTutorialCreate ? 'document-save' : undefined">{{ ui.saving ? '保存中...' : isPurchase ? (ui.purchaseOrderId ? '保存并入库' : '提交采购审核') : '保存并打印' }}</button>
+            <button v-else-if="!isPurchaseOrder && !isPurchaseReturn && !ui.readOnly && canSave" class="btn btn-primary save-button" type="submit" :data-tutorial-target="isTutorialCreate ? 'document-save' : undefined">{{ ui.saving ? '保存中...' : isPurchase ? (ui.purchaseOrderId ? '保存并入库' : '提交采购审核') : canPrint ? '保存并打印' : '保存' }}</button>
           </div>
         </div>
       </fieldset>
@@ -406,7 +406,7 @@
           <button v-if="ui.canReverseAudit" class="btn btn-danger" type="button" :disabled="ui.saving" @click="confirmation = 'reverse-audit'"><RotateCcw :size="16" aria-hidden="true" />反审核</button>
         </template>
         <button v-if="isPurchaseOrder || isPurchaseReturn || (isPurchase && ui.readOnly)" class="btn" type="button" :disabled="ui.saving" @click="requestClose">返回列表</button>
-        <button v-if="ui.config.printType && ui.readOnly && !ui.loading && !ui.loadFailed && (!isPurchase || ui.form.status !== 'draft')" class="btn" type="button" @click="ui.openPrint?.()">打印</button>
+        <button v-if="canPrint && ui.config.printType && ui.readOnly && !ui.loading && !ui.loadFailed && (!isPurchase || ui.form.status !== 'draft')" class="btn" type="button" @click="ui.openPrint?.()">打印</button>
       </footer>
     </form>
 
@@ -498,19 +498,19 @@
           </table>
           <div v-else class="dropdown-empty">暂无匹配商品</div>
         </div>
-        <button type="button" class="dropdown-create-option" @click="openProductManagement(ui.activeProductRow)">+新增商品</button>
+        <button v-if="canCreateProduct(ui.activeProductRow)" type="button" class="dropdown-create-option" @click="openProductManagement(ui.activeProductRow)">+新增商品</button>
       </div>
       <div v-if="isSalesDocument && ui.customerDropdownOpen && !ui.readOnly" :ref="ui.setCustomerDropdownRef" class="document-dropdown customer-dropdown" :style="ui.customerDropdownStyle" @pointerdown.stop @mousedown.prevent>
         <button v-for="customer in ui.paginatedCustomers" :key="customer.id" type="button" class="customer-option" @click="handleCustomerSelection(customer)"><strong>{{ customer.customerName || customer.name }}</strong><span>{{ customer.contactPerson || '-' }}</span><span>{{ customer.phone || '-' }}</span></button>
         <div v-if="!ui.paginatedCustomers.length" class="dropdown-empty">暂无匹配客户</div>
         <div v-if="ui.customerTotalPages > 1" class="dropdown-pagination"><button type="button" aria-label="上一页客户" :disabled="ui.customerPage <= 1" @click="ui.changeCustomerPage(ui.customerPage - 1)">&lsaquo;</button><span>{{ ui.customerPage }} / {{ ui.customerTotalPages }}</span><button type="button" aria-label="下一页客户" :disabled="ui.customerPage >= ui.customerTotalPages" @click="ui.changeCustomerPage(ui.customerPage + 1)">&rsaquo;</button></div>
-        <button type="button" class="dropdown-create-option" @click="openPartyManagement('admin-customers', 'customers')">+新增客户</button>
+        <button v-if="user.hasPerm('admin.sales.customer.create')" type="button" class="dropdown-create-option" @click="openPartyManagement('admin-customers', 'customers')">+新增客户</button>
       </div>
       <div v-if="isPurchaseOrder && ui.supplierDropdownOpen && !ui.readOnly" :ref="ui.setSupplierDropdownRef" class="document-dropdown customer-dropdown" :style="ui.supplierDropdownStyle" @pointerdown.stop @mousedown.prevent>
         <button v-for="supplier in ui.paginatedSuppliers" :key="supplier.id" type="button" class="customer-option" @click="handleSupplierSelection(supplier)"><strong>{{ supplier.supplierName || supplier.name }}</strong><span>{{ supplier.contactPerson || '-' }}</span><span>{{ supplier.phone || '-' }}</span></button>
         <div v-if="!ui.paginatedSuppliers.length" class="dropdown-empty">暂无匹配供应商</div>
         <div v-if="ui.supplierTotalPages > 1" class="dropdown-pagination"><button type="button" aria-label="上一页供应商" :disabled="ui.supplierPage <= 1" @click="ui.changeSupplierPage(ui.supplierPage - 1)">&lsaquo;</button><span>{{ ui.supplierPage }} / {{ ui.supplierTotalPages }}</span><button type="button" aria-label="下一页供应商" :disabled="ui.supplierPage >= ui.supplierTotalPages" @click="ui.changeSupplierPage(ui.supplierPage + 1)">&rsaquo;</button></div>
-        <button type="button" class="dropdown-create-option" @click="openPartyManagement('admin-purchase-suppliers', 'suppliers')">+新增供应商</button>
+        <button v-if="user.hasPerm('admin.purchase.supplier.create')" type="button" class="dropdown-create-option" @click="openPartyManagement('admin-purchase-suppliers', 'suppliers')">+新增供应商</button>
       </div>
       <div v-if="ui.validationHint?.key" :ref="ui.setValidationHintRef" class="validation-hint" :class="ui.validationHintPlacement" :style="ui.validationHintStyle" role="alert"><TriangleAlert :size="18" aria-hidden="true" /><span><template v-for="(part, index) in validationMessageParts" :key="index"><strong v-if="part.important">{{ part.text }}</strong><template v-else>{{ part.text }}</template></template></span></div>
       <div v-if="ui.notice?.visible" class="page-notice" :class="{ error: ui.notice.type === 'error', 'purchase-order-notice': isPurchaseOrder || isPurchaseReturn }" :role="ui.notice.type === 'error' ? 'alert' : 'status'"><template v-if="isPurchaseOrder || isPurchaseReturn"><CircleAlert v-if="ui.notice.type === 'error'" :size="19" aria-hidden="true" /><CircleCheck v-else :size="19" aria-hidden="true" /></template>{{ ui.notice.message }}</div>
@@ -554,6 +554,7 @@ import { useSalesOrderHistory } from '@/composables/documents/useSalesOrderHisto
 import { recordPartySelection } from '@/utils/documentPartyUsage'
 import { productVariants, productVariantRequired, productAttributesLabel } from '@/utils/productAttributes'
 import { closeTableColumnSettings } from '@/directives/tableLayout'
+import { useUserStore } from '@/stores/user'
 
 const props = defineProps({
   documentType: { type: String, required: true, validator: value => Boolean(DOCUMENT_TYPES[value]) },
@@ -569,6 +570,19 @@ const props = defineProps({
 const emit = defineEmits(['close'])
 const router = useRouter()
 const ui = useBusinessDocument(props)
+const user = useUserStore()
+const canPrint = computed(() => user.hasPerm(isSale.value ? 'admin.sales.order.print' : isReturn.value ? 'admin.sales.return.print' : 'admin.inventory.stock_inbound.print'))
+const canSave = computed(() => {
+  const prefix = {
+    sale: 'admin.sales.order',
+    'sale-return': 'admin.sales.return',
+    purchase: 'admin.inventory.stock_inbound',
+    'purchase-return': 'admin.purchase.return',
+    'purchase-order': 'admin.purchase.order'
+  }[props.documentType]
+  const action = isPurchaseOrder.value && ui.auditMode ? 'audit' : props.documentId || ui.savedDocumentId || ui.savedReturnId ? 'edit' : 'create'
+  return user.hasPerm(`${prefix}.${action}`)
+})
 const canRetainStore = computed(() => Boolean(props.documentId || ui.savedDocumentId || ui.savedReturnId))
 const selectedStoreUnavailable = computed(() => Boolean(ui.form.storeId) &&
   !ui.stores.some(store => String(store.id) === String(ui.form.storeId)))
@@ -630,7 +644,7 @@ const isMaterial = computed(() => isPurchase.value && ui.form.type !== 'finished
 const isSalesDocument = computed(() => isSale.value || isReturn.value)
 const supportsVariantSelection = computed(() => isSale.value || isPurchase.value || isReturn.value || isPurchaseOrder.value)
 const formatMoney = value => Number(value || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const fieldsDisabled = computed(() => ui.loading || ui.loadFailed || ui.readOnly || ui.saving || (isPurchaseReturn.value && ui.sourceLoading))
+const fieldsDisabled = computed(() => ui.loading || ui.loadFailed || ui.readOnly || ui.saving || !canSave.value || (isPurchaseReturn.value && ui.sourceLoading))
 const history = reactive(useSalesOrderHistory(ui, computed(() => isSale.value && !fieldsDisabled.value)))
 const productDropdownOptions = computed(() => {
   if (isPurchaseOrder.value) return ui.filteredProducts
@@ -741,6 +755,7 @@ const handleNumberWheel = event => {
 const handleStoreChange = event => {
   if (event.target.value === '__create_store__') {
     event.target.value = String(ui.form.storeId ?? '')
+    if (!user.hasPerm('admin.system.store.create')) return
     void router.push({ name: 'admin-stores' })
     return
   }
@@ -752,6 +767,7 @@ const handleSupplierSelectChange = event => {
   const selectedId = event.target.value
   if (selectedId === '__create_supplier__') {
     event.target.value = String(ui.form.supplierId ?? '')
+    if (!user.hasPerm('admin.purchase.supplier.create')) return
     void router.push({ name: 'admin-purchase-suppliers' })
     return
   }
@@ -764,6 +780,7 @@ const handleSupplierSelectChange = event => {
 const handleHeaderWarehouseChange = event => {
   if (event.target.value === '__create_warehouse__') {
     event.target.value = String(ui.form.warehouseId ?? '')
+    if (!user.hasPerm('admin.inventory.warehouse.create')) return
     void router.push({ name: 'admin-inventory-warehouse' })
     return
   }
@@ -774,6 +791,7 @@ const handleHeaderWarehouseChange = event => {
 const handleItemWarehouseChange = (item, event, hintKey) => {
   if (event.target.value === '__create_warehouse__') {
     event.target.value = String(item.warehouseId ?? '')
+    if (!user.hasPerm('admin.inventory.warehouse.create')) return
     void router.push({ name: 'admin-inventory-warehouse' })
     return
   }
@@ -781,7 +799,15 @@ const handleItemWarehouseChange = (item, event, hintKey) => {
   ui.onItemWarehouseChange?.(item)
   dismissHint(hintKey)
 }
+const canCreateProduct = item => {
+  const productType = isReturn.value ? ui.productType
+    : isPurchase.value ? item?.productType || ui.inboundType
+    : isPurchaseOrder.value ? item?.productType || 'raw-material'
+    : 'finished-product'
+  return user.hasPerm(`admin.inventory.${productType === 'raw-material' ? 'material' : 'product'}.create`)
+}
 const openProductManagement = item => {
+  if (!canCreateProduct(item)) return
   let productType = 'finished-product'
   if (isReturn.value) productType = ui.productType
   else if (isPurchase.value) productType = item.productType || ui.inboundType
@@ -814,6 +840,7 @@ const handleSupplierSelection = supplier => {
   ui.selectSupplier(ui.focusedSupplierRow, supplier)
 }
 const openPartyManagement = (routeName, type) => {
+  if (!user.hasPerm(type === 'suppliers' ? 'admin.purchase.supplier.create' : 'admin.sales.customer.create')) return
   if (type === 'customers') ui.closeCustomerDropdown?.()
   else ui.closeSupplierDropdown?.()
   void router.push({ name: routeName })
@@ -855,7 +882,7 @@ const submitDocument = (event, status) => {
   ui.save(status)
 }
 watch(() => ui.loading, loading => {
-  if (!loading && props.printOnOpen && !ui.loadFailed) ui.openPrint?.()
+  if (!loading && props.printOnOpen && canPrint.value && !ui.loadFailed) ui.openPrint?.()
 })
 watch(() => Boolean(ui.activeProductRow), isOpen => {
   if (!isOpen) closeTableColumnSettings(productPickerTable.value)

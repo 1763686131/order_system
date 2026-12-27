@@ -26,7 +26,8 @@ export const ADMIN_PURCHASE_ORDER_PERMISSIONS = {
   EDIT: 'admin.purchase.order.edit',
   DELETE: 'admin.purchase.order.delete',
   AUDIT: 'admin.purchase.order.audit',
-  REVERSE_AUDIT: 'admin.purchase.order.reverse_audit'
+  REVERSE_AUDIT: 'admin.purchase.order.reverse_audit',
+  EXPORT: 'admin.purchase.order.export'
 }
 
 export const ADMIN_EMPLOYEE_PERMISSIONS = {

@@ -155,7 +155,7 @@ def list_logistics_shipments():
 
 @logistics_shipments_bp.route("/export-settings", methods=["GET"])
 @require_admin_permission(_PAGE_PERMISSION)
-@require_permission("touch.order.read")
+@require_admin_permission('admin.sales.logistics.export')
 def get_logistics_export_settings():
     user = get_current_user()
     with get_db() as conn:
@@ -170,7 +170,7 @@ def get_logistics_export_settings():
 
 @logistics_shipments_bp.route("/export-settings", methods=["PUT"])
 @require_admin_permission(_PAGE_PERMISSION)
-@require_permission("touch.order.read")
+@require_admin_permission('admin.sales.logistics.export')
 def save_logistics_export_settings():
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or not isinstance(data.get("settings"), dict):
@@ -204,7 +204,7 @@ def save_logistics_export_settings():
 
 @logistics_shipments_bp.route("/export", methods=["POST"])
 @require_admin_permission(_PAGE_PERMISSION)
-@require_permission("touch.order.read")
+@require_admin_permission('admin.sales.logistics.export')
 def export_logistics_records():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):

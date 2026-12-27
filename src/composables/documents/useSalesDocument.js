@@ -674,6 +674,7 @@ export function useSalesDocument(props) {
   }
   
   const openSelectedPrintTemplate = (template, printer, autoPrint) => {
+    if (!userStore.hasPerm('admin.sales.order.print')) return
     selectedPrintTemplate.value = template
     selectedPrintPrinter.value = printer
     printPreviewAutoPrint.value = autoPrint
@@ -1726,6 +1727,7 @@ export function useSalesDocument(props) {
   const saving = ref(false)
   
   const handleSave = async () => {
+    if (!userStore.hasPerm(`admin.sales.order.${isEditMode.value ? 'edit' : 'create'}`)) return
     if (readOnly.value || loading.value || loadFailed.value) return
     // 1. 校验表单
     if (!validateForm()) return
@@ -1844,7 +1846,7 @@ export function useSalesDocument(props) {
           formData.value.orderNumber = ''
         }
   
-        printTemplateDialogOpen.value = true
+        printTemplateDialogOpen.value = userStore.hasPerm('admin.sales.order.print')
   
         if (!isEditMode.value) {
           await Promise.all([generateNewOrderNumber(), loadProducts()])
@@ -2152,7 +2154,7 @@ export function useSalesDocument(props) {
     needsStockReview,
     confirmLegacyStock,
     getProductStock: (product, item) => getSalesStock(product, formData.value.storeId, item?.warehouseId || formData.value.warehouseId),
-    openPrint: () => { printTemplateDialogOpen.value = true },
+    openPrint: () => { if (userStore.hasPerm('admin.sales.order.print')) printTemplateDialogOpen.value = true },
     router,
     route,
     orderDraftStore,

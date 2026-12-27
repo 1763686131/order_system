@@ -110,7 +110,7 @@
             </template>
           </div>
 
-          <footer class="chat-composer">
+          <footer v-if="canSendText || canUseAttachments" class="chat-composer">
             <div v-if="actionError" class="chat-action-error" role="alert">
               {{ actionError }}
             </div>
@@ -176,6 +176,7 @@
 
             <div class="chat-composer-row">
               <textarea
+                :disabled="!canSendText"
                 ref="composerRef"
                 v-model.trim="draftMessage"
                 rows="1"
@@ -193,6 +194,7 @@
               >
 
               <button
+                v-if="canUseAttachments"
                 class="chat-icon-button chat-attach-button"
                 type="button"
                 :disabled="peerTransferCancelable"
@@ -261,6 +263,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
 import { subscribeAdminRealtime } from '@/utils/adminRealtime'
 import {
   canStreamPeerFileToDisk,
@@ -292,6 +295,10 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['update:modelValue', 'message-sent', 'open-contact'])
+const user = useUserStore()
+const canRead = computed(() => user.hasPerm('admin.message.read'))
+const canSendText = computed(() => user.hasPerm('admin.message.send'))
+const canUseAttachments = computed(() => user.hasPerm('admin.message.attachment'))
 
 const windowRef = ref(null)
 const messageListRef = ref(null)
@@ -340,7 +347,10 @@ const contactInitials = computed(() => {
 })
 
 const canSend = computed(() => {
-  return Boolean(draftMessage.value || selectedFile.value) && !peerTransferCancelable.value
+  return Boolean(draftMessage.value || selectedFile.value)
+    && (!draftMessage.value || canSendText.value)
+    && (!selectedFile.value || canUseAttachments.value)
+    && !peerTransferCancelable.value
 })
 
 const peerTransferAvailable = computed(() => (
@@ -418,6 +428,7 @@ const normalizeMessage = message => ({
 })
 
 const loadMessages = async ({ silent = false } = {}) => {
+  if (!canRead.value) return
   if (!props.modelValue || !props.contact?.id) return
   if (!silent) loading.value = true
   loadError.value = ''
@@ -451,6 +462,7 @@ const appendSentMessage = message => {
 }
 
 const sendTextContent = async content => {
+  if (!canSendText.value) return null
   if (!content) return null
   const response = await request.post('/admin/messages', {
     recipientEmployeeId: props.contact.id,
@@ -510,6 +522,7 @@ const failPeerTransfer = async error => {
 }
 
 const startPeerTransfer = async file => {
+  if (!canUseAttachments.value) return
   if (!supportsPeerFileTransfer()) {
     throw new Error('当前浏览器不支持局域网在线直传')
   }
@@ -607,10 +620,12 @@ const sendMessage = async () => {
 }
 
 const openFilePicker = () => {
+  if (!canUseAttachments.value) return
   fileInputRef.value?.click()
 }
 
 const handleFileChange = event => {
+  if (!canUseAttachments.value) return
   const file = event.target.files?.[0] || null
   actionError.value = ''
   selectedFile.value = file
@@ -646,6 +661,7 @@ const formatFileSize = size => {
 }
 
 const syncPeerTransfers = async () => {
+  if (!canUseAttachments.value) return
   if (syncingTransfers || !supportsPeerFileTransfer()) return
   syncingTransfers = true
   try {
@@ -711,6 +727,7 @@ const rejectIncomingTransfer = async () => {
 }
 
 const acceptIncomingTransfer = async () => {
+  if (!canUseAttachments.value) return
   const incoming = incomingTransfer.value
   if (!incoming || processingIncoming.value || peerTransferCancelable.value) return
   processingIncoming.value = true
@@ -799,6 +816,7 @@ const hideBrokenAvatar = event => {
 }
 
 const downloadAttachment = message => {
+  if (!canUseAttachments.value) return
   if (message.downloadUrl) window.open(message.downloadUrl, '_blank', 'noopener')
 }
 

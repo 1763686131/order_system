@@ -4,7 +4,7 @@ from functools import wraps
 
 from flask import Blueprint, jsonify, request
 
-from utils.auth import current_identity, require_admin_permission
+from utils.auth import admin_permission_granted, current_identity, require_admin_permission
 from utils.db import get_db
 from utils.store_visibility import store_is_visible
 from utils.supplier_ledger import (
@@ -231,6 +231,8 @@ def supplier_balance(supplier_id):
 @require_admin_permission("admin.route.finance.payables")
 @finance_errors
 def list_payables():
+    if request.args.get('export') == '1' and not admin_permission_granted('admin.finance.payable.export'):
+        raise FinanceError('没有导出应付汇总的权限', 403)
     store_id = request.args.get("storeId", type=int)
     as_of = business_date(request.args["asOf"]) if request.args.get("asOf") else None
     keyword = request.args.get("keyword", "").strip().lower()

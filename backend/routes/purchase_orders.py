@@ -11,7 +11,7 @@ from flask import Blueprint, jsonify, request
 
 from utils.system_settings import attribute_stock_merged
 
-from utils.auth import admin_permission_granted, current_identity, require_admin_permission
+from utils.auth import admin_permission_granted, current_identity, require_admin_permission, require_any_admin_permission
 from utils.db import get_db
 from utils.document_numbers import configured_document_number
 from utils.store_visibility import store_is_visible
@@ -931,6 +931,7 @@ def _convert_independent_receipt(conn, receipt, items, finance):
 
 
 @purchase_orders_bp.route("/purchase-orders", methods=["GET"])
+@require_any_admin_permission('admin.route.purchase.orders', 'admin.route.purchase.inbound', 'admin.route.purchase.returns', 'admin.route.purchase.invoices')
 def list_purchase_orders():
     requested_status = _text(request.args.get("status"))
     try:
@@ -1090,6 +1091,7 @@ def audit_received_purchase_order(inbound_id):
 
 
 @purchase_orders_bp.route("/purchase-orders/<int:order_id>", methods=["GET"])
+@require_any_admin_permission('admin.route.purchase.orders', 'admin.route.purchase.inbound', 'admin.purchase.order.edit')
 def get_purchase_order(order_id):
     with get_db() as conn:
         row = conn.execute("SELECT * FROM purchase_orders WHERE id = ?", (order_id,)).fetchone()
@@ -1159,6 +1161,7 @@ def _warehouse_application(data, *, default_status):
 
 @purchase_orders_bp.route("/purchase-inbound-applications", methods=["POST"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"])
+@require_admin_permission(ADMIN_PURCHASE_ORDER_PERMISSIONS['create'])
 def create_purchase_application():
     try:
         application = _warehouse_application(request.get_json(silent=True), default_status="pending")
@@ -1169,6 +1172,7 @@ def create_purchase_application():
 
 @purchase_orders_bp.route("/purchase-inbound-applications/<int:order_id>", methods=["PUT"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"])
+@require_admin_permission(ADMIN_PURCHASE_ORDER_PERMISSIONS['edit'])
 def update_purchase_application(order_id):
     data = request.get_json(silent=True) or {}
     try:
@@ -1377,6 +1381,7 @@ def delete_purchase_order(order_id):
 
 @purchase_orders_bp.route("/purchase-inbound-applications/<int:order_id>", methods=["DELETE"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"]["inbound"])
+@require_admin_permission(ADMIN_PURCHASE_ORDER_PERMISSIONS['delete'])
 def delete_purchase_inbound_application(order_id):
     try:
         with _write_lock:
@@ -1498,7 +1503,7 @@ def resolve_short_receipt(order_id):
     is_request = action == "request"
     branch = "inbound" if is_request else "orders"
     if not admin_permission_granted(ADMIN_ROUTE_BRANCH_PERMISSIONS["purchase"][branch]) or (
-            not is_request and not admin_permission_granted(ADMIN_PURCHASE_ORDER_PERMISSIONS["audit"])):
+            not admin_permission_granted(ADMIN_PURCHASE_ORDER_PERMISSIONS['edit' if is_request else 'audit'])):
         return jsonify({"success": False, "message": "无权处理短收结案"}), 403
     try:
         with _write_lock, get_db() as conn:

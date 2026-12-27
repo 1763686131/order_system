@@ -15,7 +15,7 @@
           <i :class="['role-tab-status', group.status === 'enabled' ? 'enabled' : 'disabled']"></i>
         </button>
       </div>
-      <button class="button button-primary add-role-button" type="button" @click="openCreate">
+      <button v-if="canManage" class="button button-primary add-role-button" type="button" @click="openCreate">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 5v14"></path>
           <path d="M5 12h14"></path>
@@ -47,7 +47,7 @@
       </div>
       <div class="role-context-actions">
         <button
-          v-if="!selectedGroup.isSystem"
+          v-if="canManage && !selectedGroup.isSystem"
           class="button button-secondary"
           type="button"
           @click="toggleSelectedGroup"
@@ -55,7 +55,7 @@
           {{ selectedGroup.status === 'enabled' ? '停用' : '启用' }}
         </button>
         <button
-          v-if="!selectedGroup.isSystem"
+          v-if="canManage && !selectedGroup.isSystem"
           class="button button-ghost"
           type="button"
           @click="openEdit(selectedGroup)"
@@ -126,7 +126,7 @@
                   class="scope-chip"
                   :class="{ active: selectedGroup.storeIds.includes(store.id) }"
                   type="button"
-                  :disabled="selectedGroup.fullAccess"
+                  :disabled="selectedGroup.fullAccess || !canManage"
                   @click="toggleGroupScope('store', store.id)"
                 >
                   <i></i>{{ store.name }}
@@ -145,7 +145,7 @@
                   class="scope-chip"
                   :class="{ active: selectedGroup.warehouseIds.includes(warehouse.id) }"
                   type="button"
-                  :disabled="selectedGroup.fullAccess"
+                  :disabled="selectedGroup.fullAccess || !canManage"
                   @click="toggleGroupScope('warehouse', warehouse.id)"
                 >
                   <i></i>{{ warehouse.name }}
@@ -162,7 +162,7 @@
             <h2>组内成员</h2>
             <span>{{ selectedGroup.memberIds.length }} 人</span>
           </div>
-          <div class="box-actions">
+          <div v-if="canManage" class="box-actions">
             <div
               class="member-search"
               @focusin="memberSearchOpen = true"
@@ -530,6 +530,10 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
+
+const user = useUserStore()
+const canManage = computed(() => user.isSuperAdmin)
 
 const permissionModules = ref([])
 const stores = ref([])
@@ -565,7 +569,7 @@ const selectedMembers = computed(() => {
 const activePermissionModule = computed(() =>
   permissionModules.value.find(module => module.id === activePermissionModuleId.value) || null
 )
-const permissionModalReadonly = computed(() => Boolean(selectedGroup.value?.fullAccess))
+const permissionModalReadonly = computed(() => !canManage.value || Boolean(selectedGroup.value?.fullAccess))
 const filteredModulePermissions = computed(() => {
   const permissions = activePermissionModule.value?.permissions || []
   const keyword = permissionSearchQuery.value.trim().toLowerCase()
@@ -679,6 +683,7 @@ function createEmptyGroup() {
 }
 
 function openCreate() {
+  if (!canManage.value) return
   editingGroup.value = false
   draft.value = createEmptyGroup()
   drawerVisible.value = true
@@ -692,6 +697,7 @@ function selectGroup(groupId) {
 }
 
 function openEdit(group) {
+  if (!canManage.value) return
   editingGroup.value = true
   draft.value = {
     ...group,
@@ -731,6 +737,7 @@ function replaceRole(role) {
 }
 
 async function persistRole(group, successMessage) {
+  if (!canManage.value) return false
   try {
     saving.value = true
     const response = await request.put(`/admin/roles/${group.id}`, rolePayload(group))
@@ -747,6 +754,7 @@ async function persistRole(group, successMessage) {
 }
 
 async function saveGroup() {
+  if (!canManage.value) return
   if (!draft.value.name) {
     showNotice('请先填写角色组名称')
     return
@@ -828,6 +836,7 @@ function clearModulePermissions() {
 }
 
 async function savePermissionModule() {
+  if (!canManage.value) return
   if (
     !selectedGroup.value ||
     !activePermissionModule.value ||
@@ -855,6 +864,7 @@ async function savePermissionModule() {
 }
 
 async function toggleGroupScope(scopeType, scopeId) {
+  if (!canManage.value) return
   if (!selectedGroup.value || selectedGroup.value.fullAccess) return
   const key = scopeType === 'store' ? 'storeIds' : 'warehouseIds'
   const ids = [...(selectedGroup.value[key] || [])]
@@ -885,6 +895,7 @@ function selectMemberToAdd(member) {
 }
 
 async function persistMembers(employeeIds, successMessage) {
+  if (!canManage.value) return false
   if (!selectedGroup.value) return false
   try {
     saving.value = true
@@ -927,6 +938,7 @@ async function deleteSelectedMembers() {
 }
 
 async function toggleSelectedGroup() {
+  if (!canManage.value) return
   if (!selectedGroup.value || selectedGroup.value.isSystem) return
   selectedGroup.value.status = selectedGroup.value.status === 'enabled' ? 'disabled' : 'enabled'
   await persistRole(

@@ -4,7 +4,7 @@ import json
 
 from flask import Blueprint, current_app, jsonify, request, send_file
 
-from utils.auth import get_current_user, require_admin_permission
+from utils.auth import admin_permission_granted, get_current_user, require_admin_permission
 from utils.db import get_db
 from utils.export_template_catalog import (
     builtin_layout,
@@ -82,6 +82,9 @@ def list_export_templates(scope):
 @export_templates_bp.put("/<scope>/<int:template_id>")
 @require_admin_permission(_SETTINGS_PERMISSION)
 def save_export_template(scope, template_id=None):
+    action = "create" if template_id is None else "edit"
+    if not admin_permission_granted(f"admin.system.export_template.{action}"):
+        return _error("没有保存该导出模板的权限", 403)
     if not _known_scope(scope):
         return _error("找不到此模板分类", 404)
     data = request.get_json(silent=True)
@@ -119,6 +122,7 @@ def save_export_template(scope, template_id=None):
 
 @export_templates_bp.post("/<scope>/<int:template_id>/publish")
 @require_admin_permission(_SETTINGS_PERMISSION)
+@require_admin_permission("admin.system.export_template.publish")
 def publish_export_template(scope, template_id):
     if not _known_scope(scope):
         return _error("找不到此模板分类", 404)
@@ -147,6 +151,7 @@ def publish_export_template(scope, template_id):
 
 @export_templates_bp.post("/<scope>/preview")
 @require_admin_permission(_SETTINGS_PERMISSION)
+@require_admin_permission("admin.system.export_template.preview")
 def preview_export_template(scope):
     if not _known_scope(scope):
         return _error("找不到此模板分类", 404)

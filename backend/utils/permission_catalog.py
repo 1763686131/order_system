@@ -18,6 +18,7 @@ ADMIN_PURCHASE_ORDER_PERMISSIONS = {
     "delete": "admin.purchase.order.delete",
     "audit": "admin.purchase.order.audit",
     "reverse_audit": "admin.purchase.order.reverse_audit",
+    "export": "admin.purchase.order.export",
 }
 
 ADMIN_MESSAGE_PERMISSIONS = {
@@ -936,6 +937,111 @@ PERMISSION_MODULES.extend([
         ],
     },
 ])
+
+# Actions are grouped with the page that exposes them. The legacy source is
+# also used by the one-time migration to preserve existing role capabilities.
+ADMIN_ACTION_GROUPS = [
+    ("admin_customers", "客户管理", "admin.sales.customer", "admin.route.sales.customers", "create edit delete export"),
+    ("admin_suppliers", "供应商管理", "admin.purchase.supplier", "admin.route.purchase.suppliers", "create edit delete export"),
+    ("admin_returns", "销售退货", "admin.sales.return", "admin.route.sales.returns", "create edit delete print reverse_audit"),
+    ("admin_purchase_orders", "采购订单", "admin.purchase.order", "admin.route.purchase.orders", "export"),
+    ("admin_logistics", "物流管理", "admin.sales.logistics", "admin.route.sales.logistics", "export"),
+    ("admin_product_inventory", "成品库存", "admin.inventory.product", "admin.route.inventory.products", "create edit delete export"),
+    ("admin_material_inventory", "原材料库存", "admin.inventory.material", "admin.route.inventory.materials", "create edit delete export"),
+    ("admin_material_outbounds", "原材料出库", "admin.inventory.material_outbound", "admin.route.inventory.material_outbounds", "create edit delete cancel restart settings reverse_audit delete_approve"),
+    ("admin_stock_records", "库存流水", "admin.inventory.stock_inbound", "admin.route.inventory.stock_in", "create edit delete cancel restart print export reverse_audit"),
+    ("admin_stock_records", "库存流水", "admin.inventory.stock_outbound", "admin.route.inventory.stock_out", "print export"),
+    ("admin_stocktakes", "库存盘点", "admin.inventory.stocktake", "admin.route.inventory.stocktakes", "create edit delete audit reverse_audit"),
+    ("admin_warehouse_transfers", "仓库调拨", "admin.inventory.transfer", "admin.route.inventory.transfers", "create delete audit reverse_audit"),
+    ("admin_warehouses", "仓库管理", "admin.inventory.warehouse", "admin.route.inventory.warehouse", "create edit delete"),
+    ("admin_warehouses", "仓库管理", "admin.inventory.warehouse_category", "admin.route.inventory.warehouse", "create edit delete"),
+    ("admin_product_metadata", "公共单位与属性", "admin.inventory.unit", "admin.route.inventory.products", "create"),
+    ("admin_product_metadata", "公共单位与属性", "admin.inventory.attribute", "admin.route.inventory.products", "create edit delete"),
+    ("admin_payment_history", "收款历史", "admin.finance.payment_receipt", "admin.route.finance.payment_history", "create edit delete print export reverse_audit"),
+    ("admin_bank_accounts", "银行账户", "admin.finance.bank_account", "admin.route.finance.bank_accounts", "create edit delete"),
+    ("admin_receivables", "应收管理", "admin.finance.receivable", "admin.route.finance.receivables", "export"),
+    ("admin_supplier_finance", "供应商应付与对账", "admin.finance.payable", "admin.route.finance.payables", "export"),
+    ("admin_receivables", "应收管理", "admin.finance.customer_statement", "admin.route.finance.receivables", "export"),
+    ("admin_supplier_payments", "供应商付款", "admin.finance.supplier_payment", "admin.route.finance.supplier_payments", "print export"),
+    ("admin_company_qualifications", "公司资质", "admin.hr.qualification", "admin.route.hr.qualifications", "create edit share"),
+    ("admin_company_qualifications", "公司资质", "admin.hr.qualification_folder", "admin.route.hr.qualifications", "create"),
+    ("admin_inspection_reports", "检测报告", "admin.hr.report", "admin.route.hr.reports", "upload edit delete download share sync"),
+    ("admin_stores", "门店管理", "admin.system.store", "admin.route.system.stores", "create edit delete"),
+    ("admin_print_templates", "打印模板", "admin.system.print_template", "admin.route.system.print_template", "create edit delete set_default"),
+    ("admin_export_templates", "导出模板", "admin.system.export_template", "admin.route.system.settings", "create edit publish preview"),
+]
+
+_ACTION_NAMES = {
+    "create": "新增", "edit": "编辑", "delete": "删除", "export": "导出",
+    "print": "打印", "audit": "审核", "reverse_audit": "反审核", "cancel": "作废",
+    "restart": "重新启用", "settings": "维护触屏设置", "delete_approve": "审批删除申请",
+    "upload": "上传", "download": "预览及下载", "share": "分享管理", "sync": "同步目录",
+    "set_default": "设置默认模板", "publish": "发布", "preview": "下载预览",
+}
+
+_modules_by_code = {}
+for _module in PERMISSION_MODULES:
+    _target = _modules_by_code.setdefault(_module["code"], {**_module, "permissions": []})
+    _target["permissions"].extend(_module["permissions"])
+
+# Consolidate operation and notification permissions into their business groups.
+_modules_by_code["admin_purchase_orders"]["permissions"].extend(
+    _modules_by_code.pop("admin_purchase_order_operations")["permissions"]
+)
+_audit_modules = {
+    "purchase_order": "admin_purchase_orders", "stock_inbound": "admin_stock_records",
+    "material_outbound": "admin_material_outbounds", "payment_receipt": "admin_payment_history",
+    "return_order": "admin_returns",
+}
+for _permission in _modules_by_code.pop("admin_audit_notifications")["permissions"]:
+    _business = next(key for key, code in ADMIN_AUDIT_NOTIFICATION_PERMISSIONS.items() if code == _permission["code"])
+    _modules_by_code[_audit_modules[_business]]["permissions"].append(_permission)
+
+LEGACY_ACTION_PERMISSION_MAPPINGS = []
+for _module_code, _name, _prefix, _source, _actions in ADMIN_ACTION_GROUPS:
+    _module = _modules_by_code.setdefault(_module_code, {
+        "code": _module_code, "name": _name, "description": f"控制{_name}操作", "permissions": [],
+    })
+    for _action in _actions.split():
+        _code = f"{_prefix}.{_action}"
+        _label = f"{_ACTION_NAMES[_action]}{_name}"
+        _module["permissions"].append({"code": _code, "name": _label, "description": _label})
+        _legacy = _source
+        if _action == "reverse_audit" or _action == "delete_approve":
+            _legacy = f"{_prefix}.audit"
+        if _prefix in ("admin.inventory.stocktake", "admin.inventory.transfer") and _action in ("audit", "reverse_audit"):
+            _legacy = "admin.inventory.stock_inbound.audit"
+        LEGACY_ACTION_PERMISSION_MAPPINGS.append((_legacy, _code))
+
+for _section, _label in (
+    ("parameters", "修改参数开关"), ("paths", "修改服务器路径"), ("ai", "修改及清空AI配置"),
+    ("personnel", "修改单据人员绑定"), ("numbering", "修改编号规则"), ("security", "修改日志及备份周期"),
+):
+    _code = f"admin.system.settings.{_section}.edit"
+    _modules_by_code["admin_settings"]["permissions"].append({"code": _code, "name": _label, "description": _label})
+    LEGACY_ACTION_PERMISSION_MAPPINGS.append(("admin.route.system.settings", _code))
+
+LEGACY_ACTION_PERMISSION_MAPPINGS.extend([
+    ("admin.route.purchase.inbound", "admin.purchase.order.create"),
+    ("admin.route.purchase.inbound", "admin.purchase.order.edit"),
+    ("admin.purchase.order.delete", "admin.inventory.stock_inbound.delete"),
+    *[("admin.route.purchase.inbound", f"admin.inventory.stock_inbound.{action}")
+      for action in ("create", "edit", "cancel", "restart", "print", "export")],
+    *[("admin.route.inventory.materials", f"admin.inventory.{kind}.{action}")
+      for kind, actions in (("unit", ("create",)), ("attribute", ("create", "edit", "delete")))
+      for action in actions],
+])
+
+# Each permission appears once in role management and in the synchronized table.
+PERMISSION_MODULES = list(_modules_by_code.values())
+_seen_codes = set()
+for _module in PERMISSION_MODULES:
+    _unique_permissions = []
+    for _permission in _module["permissions"]:
+        if _permission["code"] not in _seen_codes:
+            _seen_codes.add(_permission["code"])
+            _unique_permissions.append(_permission)
+    _module["permissions"] = _unique_permissions
 
 ALL_PERMISSION_CODES = [
     permission["code"]

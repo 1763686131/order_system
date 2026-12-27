@@ -18,7 +18,12 @@ class InventoryRoutePermissionCatalogTests(unittest.TestCase):
             with self.subTest(module=module_code):
                 module = next(item for item in PERMISSION_MODULES if item["code"] == module_code)
                 self.assertEqual(module["name"], module_name)
-                self.assertEqual([item["code"] for item in module["permissions"]], [permission_code])
+                codes = {item["code"] for item in module["permissions"]}
+                prefix = "admin.inventory.stocktake" if module_code == "admin_stocktakes" else "admin.inventory.transfer"
+                actions = {"create", "delete", "audit", "reverse_audit"}
+                if module_code == "admin_stocktakes":
+                    actions.add("edit")
+                self.assertEqual(codes, {permission_code, *(f"{prefix}.{action}" for action in actions)})
                 self.assertIn(permission_code, ALL_PERMISSION_CODES)
 
 

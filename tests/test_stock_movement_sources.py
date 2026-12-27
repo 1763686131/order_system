@@ -234,6 +234,13 @@ class StockInboundApiFlowTests(unittest.TestCase):
         self.client = app.test_client()
 
     def set_role(self, *permissions):
+        permissions = list(permissions)
+        if ADMIN_ROUTE_BRANCH_PERMISSIONS['purchase']['inbound'] in permissions:
+            permissions.extend([
+                'admin.inventory.stock_inbound.create', 'admin.inventory.stock_inbound.edit',
+                'admin.inventory.stock_inbound.delete', 'admin.purchase.order.create',
+                'admin.purchase.order.edit', 'admin.purchase.order.delete',
+            ])
         self.principal.update(
             isSuperAdmin=False, permissions=permissions, storeIds=[1], warehouseIds=[1],
         )

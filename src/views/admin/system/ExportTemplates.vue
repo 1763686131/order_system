@@ -28,7 +28,7 @@
               <option v-for="entry in templates" :key="entry.id" :value="entry.id">{{ templateOptionLabel(entry) }}</option>
             </select>
           </label>
-          <button type="button" class="button new-template" aria-label="新建模板" aria-haspopup="dialog" title="新建模板" :disabled="busy" @click="createDialog.open()">
+          <button v-if="can('create')" type="button" class="button new-template" aria-label="新建模板" aria-haspopup="dialog" title="新建模板" :disabled="busy" @click="createDialog.open()">
             <Plus aria-hidden="true" />
           </button>
           <span v-if="activeId" id="export-template-status" class="draft-status" :title="draftStatus">{{ draftStatus }}</span>
@@ -38,16 +38,16 @@
           <button type="button" class="button ghost" :title="discardLabel" :aria-label="discardLabel" :disabled="busy || !dirty" @click="discardChanges">
             <RotateCcw aria-hidden="true" /><span>{{ activeId < 0 ? '取消新建' : '还原' }}</span>
           </button>
-          <button type="button" class="button" title="复制模板" aria-label="复制模板" :disabled="busy" @click="newTemplate(form, true)">
+          <button v-if="can('create')" type="button" class="button" title="复制模板" aria-label="复制模板" :disabled="busy" @click="newTemplate(form, true)">
             <Copy aria-hidden="true" /><span>复制</span>
           </button>
-          <button type="button" class="button" title="下载预览" aria-label="下载预览" :disabled="busy" @click="downloadPreview">
+          <button v-if="can('preview')" type="button" class="button" title="下载预览" aria-label="下载预览" :disabled="busy" @click="downloadPreview">
             <Download aria-hidden="true" /><span>{{ pending === 'preview' ? '正在生成…' : '下载预览' }}</span>
           </button>
-          <button type="submit" form="export-template-editor" class="button" title="保存草稿" aria-label="保存草稿" :disabled="busy || !dirty">
+          <button v-if="canSave" type="submit" form="export-template-editor" class="button" title="保存草稿" aria-label="保存草稿" :disabled="busy || !dirty">
             <Save aria-hidden="true" /><span>{{ pending === 'save' ? '正在保存…' : '保存草稿' }}</span>
           </button>
-          <button type="button" class="button primary" title="发布模板" aria-label="发布模板" :disabled="busy || !canPublish" @click="publish">
+          <button v-if="can('publish')" type="button" class="button primary" title="发布模板" aria-label="发布模板" :disabled="busy || !canPublish" @click="publish">
             <Check aria-hidden="true" /><span>{{ pending === 'publish' ? '正在发布…' : '发布模板' }}</span>
           </button>
         </div>
@@ -92,7 +92,7 @@
         <aside class="inspector" aria-label="模板属性">
           <div v-if="!activeId" class="readonly-banner">
             <span>内置模板只读</span>
-            <button type="button" class="button" :disabled="busy" @click="newTemplate(form, true)">复制编辑</button>
+            <button v-if="can('create')" type="button" class="button" :disabled="busy" @click="newTemplate(form, true)">复制编辑</button>
           </div>
           <div class="inspector-tab-bar">
             <div class="segmented-control" role="tablist" aria-label="模板属性分类" @keydown="handleTabKeydown">
@@ -306,6 +306,11 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Check, ChevronDown, Copy, Download, Eye, EyeOff, FileSpreadsheet, ListFilter, Plus, RotateCcw, Save, ScanLine } from '@lucide/vue'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
+
+const user = useUserStore()
+const can = action => user.hasPerm(`admin.system.export_template.${action}`)
+const canSave = computed(() => can(activeId.value < 0 ? 'create' : 'edit'))
 import LogisticsExportPreview from '@/components/admin/LogisticsExportPreview.vue'
 import LogisticsTemplateCreateDialog from '@/components/admin/LogisticsTemplateCreateDialog.vue'
 import LogisticsTemplateFieldPalette from '@/components/admin/LogisticsTemplateFieldPalette.vue'
@@ -413,7 +418,7 @@ const visibleColumnCount = computed(() => visibleColumns.value.length)
 const boundMetadata = computed(() => categoryMetadataFields.value.filter(field => form.value.metadata[field.key] !== 'hidden').map(field => field.key))
 const selectedColumnField = computed(() => binding.field?.type === 'column' ? binding.field.key : '')
 const selectedMetadataField = computed(() => binding.field?.type === 'metadata' ? binding.field.key : '')
-const editorDisabled = computed(() => !activeId.value || busy.value)
+const editorDisabled = computed(() => !activeId.value || busy.value || !canSave.value)
 const bindingActive = computed(() => !editorDisabled.value && activeTab.value === 'columns')
 const columnEditing = computed(() => !editorDisabled.value)
 watch([activeTab, activeId, scope, busy], binding.clear)
@@ -561,6 +566,7 @@ const newTemplate = (source, copy = false, tab = 'layout') => {
 const createImportedTemplate = importedLayout => addTemplate({ ...clone(builtin.value), ...importedLayout }, 'columns')
 
 const addTemplate = async (layout, tab) => {
+  if (!can('create')) return
   if (!Array.isArray(layout.columnLayout)) {
     layout.columnLayout = normalizeLogisticsColumnLayout(layout, categoryFields.value).map(({ id, key }) => ({ id, key }))
   }
@@ -607,6 +613,7 @@ const storeResponse = (id, template) => {
 }
 
 const saveDraft = async () => {
+  if (!canSave.value) return
   if (busy.value || !dirty.value) return
   const invalidInput = editorForm.value.querySelector('input:invalid')
   if (invalidInput) {
@@ -643,6 +650,7 @@ const saveDraft = async () => {
 }
 
 const publish = async () => {
+  if (!can('publish')) return
   if (busy.value || !canPublish.value) return
   const id = activeId.value
   pending.value = 'publish'
@@ -659,6 +667,7 @@ const publish = async () => {
 }
 
 const downloadPreview = async () => {
+  if (!can('preview')) return
   if (busy.value) return
   pending.value = 'preview'
   setNotice()

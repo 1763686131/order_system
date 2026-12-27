@@ -1,5 +1,6 @@
 <template>
   <div
+    v-if="canRead"
     ref="inboxRef"
     class="message-inbox"
     @keydown.esc="close"
@@ -145,6 +146,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
 import { subscribeAdminRealtime } from '@/utils/adminRealtime'
 
 const props = defineProps({
@@ -168,6 +170,8 @@ let refreshTimer = null
 let unsubscribeRealtime = null
 
 const isNotificationMode = computed(() => props.mode === 'notifications')
+const user = useUserStore()
+const canRead = computed(() => isNotificationMode.value || user.hasPerm('admin.message.read'))
 const panelId = computed(() => {
   return isNotificationMode.value ? 'notification-inbox-panel' : 'message-inbox-panel'
 })
@@ -211,6 +215,7 @@ const formatTime = value => {
 }
 
 const loadItems = async ({ silent = false } = {}) => {
+  if (!canRead.value) return
   if (!silent) loading.value = true
   loadError.value = ''
   try {
@@ -251,6 +256,7 @@ const close = () => {
 }
 
 const open = () => {
+  if (!canRead.value) return
   if (inboxOpen.value) return
   inboxOpen.value = true
   emit('open-change', true)
@@ -261,6 +267,7 @@ const open = () => {
 const toggle = () => inboxOpen.value ? close() : open()
 
 const openMessage = async item => {
+  if (!canRead.value) return
   if (item.unread) {
     await request.post(`/admin/messages/conversations/${item.id}/read`).catch(() => {})
   }
@@ -279,6 +286,7 @@ const openNotification = async item => {
 }
 
 const markAllRead = async () => {
+  if (!canRead.value) return
   if (isNotificationMode.value) {
     await request.post('/admin/notifications/read-all')
   } else {
@@ -300,6 +308,7 @@ defineExpose({
 })
 
 onMounted(() => {
+  if (!canRead.value) return
   document.addEventListener('pointerdown', handleClickOutside)
   loadItems()
   unsubscribeRealtime = subscribeAdminRealtime(

@@ -129,19 +129,7 @@
             </svg>
           </button>
           <button
-            class="button button-export"
-            type="button"
-            title="导出Excel"
-            @click="handleExport"
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="7 10 12 15 17 10"></polyline>
-              <line x1="12" y1="15" x2="12" y2="3"></line>
-            </svg>
-            导出 Excel
-          </button>
-          <button
+            v-if="can('create')"
             class="button button-primary create-button"
             type="button"
             @click="openCreateModal"
@@ -250,7 +238,7 @@
               <td class="operation-column" @click.stop>
                 <div class="row-actions">
                   <button
-                    v-if="item.status === 'pending'"
+                    v-if="can('edit') && item.status === 'pending'"
                     type="button"
                     title="修改退货单"
                     @click="handleEdit(item)"
@@ -258,7 +246,7 @@
                     修改
                   </button>
                   <button
-                    v-if="item.status === 'pending'"
+                    v-if="can('audit') && item.status === 'pending'"
                     type="button"
                     title="审核退货单"
                     @click="handleAudit(item)"
@@ -266,7 +254,7 @@
                     审核
                   </button>
                   <button
-                    v-if="item.status === 'pending'"
+                    v-if="can('delete') && item.status === 'pending'"
                     type="button"
                     title="删除退货单"
                     @click="handleDelete(item)"
@@ -274,12 +262,20 @@
                     删除
                   </button>
                   <button
-                    v-if="['audited', 'completed'].includes(item.status)"
+                    v-if="can('reverse_audit') && ['audited', 'completed'].includes(item.status)"
                     type="button"
                     title="反审核退货单"
                     @click="handleReverseAudit(item)"
                   >
                     反审核
+                  </button>
+                  <button
+                    v-if="can('print')"
+                    type="button"
+                    title="打印退货单"
+                    @click="handlePrint(item)"
+                  >
+                    打印
                   </button>
                   <button
                     type="button"
@@ -472,8 +468,9 @@
             <footer class="detail-modal-footer">
               <div class="detail-modal-left-actions"></div>
               <div class="detail-modal-actions">
+                <button v-if="can('print')" class="button button-secondary" type="button" @click="handlePrint(selectedReturn)">打印</button>
                 <button
-                  v-if="selectedReturn.status === 'pending'"
+                  v-if="can('audit') && selectedReturn.status === 'pending'"
                   class="button button-primary"
                   type="button"
                   @click="handleAudit(selectedReturn)"
@@ -481,7 +478,7 @@
                   审核
                 </button>
                 <button
-                  v-if="selectedReturn.status === 'pending'"
+                  v-if="can('edit') && selectedReturn.status === 'pending'"
                   class="button button-secondary"
                   type="button"
                   @click="handleEdit(selectedReturn)"
@@ -489,7 +486,7 @@
                   修改
                 </button>
                 <button
-                  v-if="['audited', 'completed'].includes(selectedReturn.status)"
+                  v-if="can('reverse_audit') && ['audited', 'completed'].includes(selectedReturn.status)"
                   class="button button-secondary"
                   type="button"
                   @click="handleReverseAudit(selectedReturn)"
@@ -516,8 +513,11 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
 
 const router = useRouter()
+const userStore = useUserStore()
+const can = action => userStore.hasPerm(`admin.sales.return.${action}`)
 
 // 筛选条件
 const filters = ref({
@@ -786,6 +786,7 @@ const toggleSelectAll = () => {
 }
 
 const openCreateModal = () => {
+  if (!can('create')) return
   router.push({
     name: 'admin-sales-return-create',
     query: { productType: 'finished-product' }
@@ -819,7 +820,7 @@ const closeDetailModal = () => {
 }
 
 const handleEdit = item => {
-  if (['audited', 'completed'].includes(item.status)) return
+  if (!can('edit') || ['audited', 'completed'].includes(item.status)) return
   closeDetailModal()
   router.push({
     name: 'admin-sales-return-edit',
@@ -828,7 +829,13 @@ const handleEdit = item => {
   })
 }
 
+const handlePrint = item => {
+  if (!can('print')) return
+  router.push({ name: 'admin-sales-return-view', params: { id: item.id }, query: { print: '1' } })
+}
+
 const runReturnAction = async (item, action, message) => {
+  if (!can(action.replace('-', '_'))) return
   try {
     const response = await request({ url: `/returns/${item.id}/${action}`, method: 'POST' })
     if (!response?.success) throw new Error(response?.message || message)
@@ -841,6 +848,7 @@ const runReturnAction = async (item, action, message) => {
 }
 
 const handleAudit = item => {
+  if (!can('audit')) return
   if (
     item.status !== 'pending'
     || !window.confirm(
@@ -851,11 +859,13 @@ const handleAudit = item => {
 }
 
 const handleReverseAudit = item => {
+  if (!can('reverse_audit')) return
   if (!['audited', 'completed'].includes(item.status) || !window.confirm(`确认反审核退货单 ${item.return_number}？`)) return
   runReturnAction(item, 'reverse-audit', '退货单已反审核')
 }
 
 const handleDelete = async item => {
+  if (!can('delete')) return
   if (item.status !== 'pending' || !window.confirm(`确认删除退货单 ${item.return_number}？`)) return
   try {
     const response = await request({ url: `/returns/${item.id}`, method: 'DELETE' })
@@ -865,10 +875,6 @@ const handleDelete = async item => {
   } catch (error) {
     window.alert(error?.response?.data?.message || error.message || '删除退货单失败')
   }
-}
-
-const handleExport = () => {
-  alert('导出功能待实现')
 }
 
 onMounted(() => {

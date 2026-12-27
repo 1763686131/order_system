@@ -227,7 +227,8 @@ const draftModeMismatch = computed(() => !readOnly.value && attributeStockMerged
   typeof document.value?.documentAttributeStockMerged === 'boolean' &&
   document.value.documentAttributeStockMerged !== attributeStockMerged.value)
 const editable = computed(() => !loadingDocument.value && !loadError.value && !readOnly.value &&
-  !draftModeMismatch.value && (isNew.value || Boolean(document.value)))
+  !draftModeMismatch.value && (isNew.value || Boolean(document.value)) &&
+  userStore.hasPerm(isNew.value ? 'admin.inventory.stocktake.create' : 'admin.inventory.stocktake.edit'))
 const showAttributeColumn = computed(() => readOnly.value || attributeStockMerged.value === false)
 const warehouseOptions = computed(() => props.warehouses.filter(warehouse => Number(warehouse.storeId) === form.storeId))
 const canPick = computed(() => editable.value && !busy.value && Boolean(form.storeId && form.warehouseId))

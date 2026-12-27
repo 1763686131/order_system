@@ -8,7 +8,7 @@ import uuid
 from flask import Blueprint, jsonify, request, send_file
 from werkzeug.utils import secure_filename
 
-from utils.auth import get_current_user, require_admin_permission
+from utils.auth import admin_permission_granted, get_current_user, require_admin_permission
 from utils.db import get_db
 from utils.permission_catalog import ADMIN_MESSAGE_PERMISSIONS
 from utils.runtime_paths import upload_directory
@@ -383,6 +383,8 @@ def mark_all_messages_read():
 @messages_bp.route("/attachments", methods=["POST"])
 @require_admin_permission(ADMIN_MESSAGE_PERMISSIONS["attachment"])
 def upload_attachment():
+    if str(request.form.get("content") or "").strip() and not admin_permission_granted(ADMIN_MESSAGE_PERMISSIONS["send"]):
+        return jsonify({"success": False, "message": "没有发送文字留言的权限"}), 403
     employee_id = _employee_id()
     upload = request.files.get("file")
     if not upload or not upload.filename:

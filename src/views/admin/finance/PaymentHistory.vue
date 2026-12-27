@@ -56,7 +56,7 @@
               <path d="M15 14h6v6"></path>
             </svg>
           </button>
-          <button class="button button-secondary" type="button" @click="exportExcel">
+          <button v-if="canAction('export')" class="button button-secondary" type="button" @click="exportExcel">
             <svg viewBox="0 0 24 24">
               <path d="M12 3v12m-5-5 5 5 5-5M5 20h14"></path>
             </svg>
@@ -137,7 +137,7 @@
               </td>
               <td>{{ item.documentDate }}</td>
               <td>
-                <button class="document-number" type="button" @click="paymentMode ? openPayment(item.id) : printReceipt(item)">
+                <button class="document-number" type="button" @click="paymentMode ? openPayment(item.id) : openReceipt(item)">
                   {{ item.documentNo }}
                   <svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"></path></svg>
                 </button>
@@ -190,7 +190,7 @@
                   >
                     反审核
                   </button>
-                  <button class="action-button action-print" type="button" @click="printReceipt(item)">
+                  <button v-if="canAction('print')" class="action-button action-print" type="button" @click="printReceipt(item)">
                     打印
                   </button>
                   <button
@@ -516,7 +516,9 @@ function cancelConfirmation() {
   receiptConfirmationResolver?.(false)
   receiptConfirmationResolver = null
 }
-const canAction = action => !paymentMode.value || user.hasPerm(`admin.finance.supplier_payment.${action}`)
+const canAction = action => user.hasPerm(`admin.finance.${paymentMode.value ? 'supplier_payment' : 'payment_receipt'}.${action}`)
+const canExport = computed(() => !refundTab.value && canAction('export'))
+defineExpose({ canExport, exportExcel: () => exportExcel() })
 const statusLabel = status => paymentMode.value ? documentStatusLabels[status] || status : status === 'audited' ? '已审核' : '待审核'
 const isDraft = item => !item.lockedAt && (item.status === 'draft' || paymentMode.value && item.status === 'reversed')
 function setHistoryTab(tab) {
@@ -526,6 +528,8 @@ function setHistoryTab(tab) {
   router.replace({ query })
 }
 function openPayment(id = null) {
+  if (!id && !canAction('create')) return
+  if (id && !user.hasPerm('admin.route.finance.supplier_payments')) return
   paymentDocumentId.value = id
   paymentSupplierId.value = route.query.supplierId ? Number(route.query.supplierId) : null
   const requestedStoreId = selectedStoreId.value || (route.query.storeId ? Number(route.query.storeId) : null)
@@ -541,6 +545,7 @@ function closePayment() {
   router.replace({ query })
 }
 async function saveInvoiceRule() {
+  if (!user.hasPerm('admin.finance.supplier_payment.rules') || ruleSaving.value) return
   ruleSaving.value = true
   try { await request.put('/supplier-finance/rules', { paymentRequireInvoice: supplierOptions.value.paymentRequireInvoice }) }
   catch (err) { supplierOptions.value.paymentRequireInvoice = !supplierOptions.value.paymentRequireInvoice; showNotice(errorMessage(err, '规则保存失败'), 'error') }
@@ -835,6 +840,7 @@ const loadNextNumber = async () => {
   }
 }
 const openCreateModal = async () => {
+  if (!canAction('create')) return
   if (paymentMode.value) { openPayment(); return }
   resetForm()
   if (selectedStoreId.value !== null && activeStores.value.some(store => Number(store.id) === Number(selectedStoreId.value))) {
@@ -850,7 +856,7 @@ const openQueryCreate = async () => {
     else if (route.query.create === '1' && !refundTab.value) openPayment()
     return
   }
-  if (route.query.create !== '1') return
+  if (route.query.create !== '1' || !canAction('create')) return
   resetForm()
   if (route.query.customerId) {
     const customer = customers.value.find(item => Number(item.id) === Number(route.query.customerId))
@@ -868,6 +874,7 @@ const openQueryCreate = async () => {
   await loadNextNumber()
 }
 const openEditModal = async item => {
+  if (!canAction('edit')) return
   if (paymentMode.value) { openPayment(item.id); return }
   resetForm()
   const requestToken = modalRequestToken
@@ -985,6 +992,7 @@ const handleCustomerChange = async () => {
 }
 
 const handleAttachment = event => {
+  if (!canAction(editingId.value ? 'edit' : 'create')) return
   const file = event.target.files?.[0]
   if (!file) return
   if (!file.type.startsWith('image/')) {
@@ -1003,6 +1011,7 @@ const handleAttachment = event => {
   attachmentPreview.value = localPreviewUrl.value
 }
 const removeAttachment = () => {
+  if (!canAction(editingId.value ? 'edit' : 'create')) return
   attachmentFile.value = null
   form.attachmentUrl = ''
   attachmentPreview.value = ''
@@ -1013,6 +1022,7 @@ const uploadAttachment = async () => {
   if (!attachmentFile.value) return form.attachmentUrl
   const uploadData = new FormData()
   uploadData.append('attachment', attachmentFile.value)
+  uploadData.append('storeId', form.storeId)
   const response = await request({
     url: '/payment-receipts/attachments',
     method: 'POST',
@@ -1023,6 +1033,7 @@ const uploadAttachment = async () => {
 }
 
 const saveReceipt = async () => {
+  if (!canAction(editingId.value ? 'edit' : 'create')) return
   if (saving.value || receivableLoading.value || receivableError.value) return
   let validationError = ''
   if (!form.customerId) validationError = '请选择客户'
@@ -1081,6 +1092,7 @@ const saveReceipt = async () => {
 }
 
 const auditReceipt = async item => {
+  if (!canAction('audit')) return
   if (paymentMode.value) {
     confirmation.value = {
       action: 'audit', item,
@@ -1111,6 +1123,7 @@ const auditReceipt = async item => {
   }
 }
 const reverseAudit = async item => {
+  if (!canAction('reverse_audit')) return
   if (paymentMode.value) { confirmation.value = { action: 'reverse-audit', item, message: `反审核付款单 ${item.documentNo}？将恢复银行余额和应付核销，已使用的预付款需先撤销后续核销。` }; return }
   if (!await confirmReceipt(`确定反审核收款单 ${item.documentNo} 吗？\n系统会恢复本单核销的欠款并撤回本单预收。`, '反审核收款单', 'reverse-audit')) return
   busyId.value = item.id
@@ -1128,6 +1141,7 @@ const reverseAudit = async item => {
   }
 }
 const deleteReceipt = async item => {
+  if (!canAction('delete')) return
   if (paymentMode.value) { confirmation.value = { action: 'delete', item, message: `删除付款单 ${item.documentNo}？有审核历史的单据将保留为已作废记录。` }; return }
   if (!await confirmReceipt(`确定删除待审核收款单 ${item.documentNo} 吗？`, '删除收款单', 'delete')) return
   busyId.value = item.id
@@ -1150,10 +1164,30 @@ const escapeHtml = value => String(value ?? '')
   .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   .replaceAll('"', '&quot;').replaceAll("'", '&#039;')
 
-const printReceipt = item => {
+const openReceipt = item => {
+  printReceipt(item, false)
+}
+
+const printReceipt = async (item, shouldPrint = true) => {
+  if (shouldPrint && !canAction('print')) return
   const printWindow = window.open('', '_blank', 'width=900,height=760')
   if (!printWindow) {
     showNotice('浏览器拦截了打印窗口，请允许弹窗后重试', 'error')
+    return
+  }
+  try {
+    const latest = await request.get(`/${paymentMode.value ? 'supplier-payments' : 'payment-receipts'}/${item.id}`, {
+      params: shouldPrint ? { print: '1' } : undefined
+    })
+    item = paymentMode.value ? {
+      ...latest, documentDate: latest.businessDate, customerName: latest.supplierName,
+      paymentAmount: latest.paymentAmount, creator: latest.createdBy,
+      settlementAccount: latest.accountName, paymentMethod: latest.paymentMethod,
+      writeoffAmount: latest.allocatedAmount, discountAmount: 0,
+    } : latest
+  } catch (error) {
+    printWindow.close()
+    showNotice(errorMessage(error, '读取单据失败'), 'error')
     return
   }
   const attachment = item.attachmentUrl
@@ -1186,12 +1220,13 @@ const printReceipt = item => {
     <tbody><tr><td>本次${paymentMode.value ? '付款' : '收款'}</td><td>${formatMoney(item.paymentAmount)}</td>${paymentMode.value ? '' : `<td>${formatMoney(item.discountAmount)}</td>`}<td>${formatMoney(item.writeoffAmount)}</td><td>${formatMoney(item.advanceAmount)}</td></tr></tbody></table>
     <div class="remark">备注：${escapeHtml(item.remark || '无')}</div>${attachment}
     <div class="sign"><span>${paymentMode.value ? '供应商' : '客户'}签字：________________</span><span>经办人：${escapeHtml(item.creator || '王醒')}</span></div>
-    <script>window.addEventListener('load',()=>window.print())<\/script></body></html>
+    ${shouldPrint ? "<script>window.addEventListener('load',()=>window.print())<\/script>" : ''}</body></html>
   `)
   printWindow.document.close()
 }
 
 const exportExcel = () => {
+  if (!canExport.value) return
   if (!filteredReceipts.value.length) {
     showNotice(`当前没有可导出的${paymentMode.value ? '付款' : '收款'}记录`, 'error')
     return
@@ -1199,7 +1234,14 @@ const exportExcel = () => {
   exportDialogVisible.value = true
 }
 
-const exportConfiguredExcel = settings => {
+const exportConfiguredExcel = async settings => {
+  if (!canExport.value) return
+  try {
+    await request.get(paymentMode.value ? '/supplier-payments' : '/payment-receipts', { params: { export: '1' } })
+  } catch (error) {
+    showNotice(errorMessage(error, '导出授权失败'), 'error')
+    return
+  }
   const valueMap = {
     documentDate: item => item.documentDate,
     documentNo: item => item.documentNo,

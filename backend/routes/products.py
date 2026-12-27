@@ -7,17 +7,28 @@ from math import isfinite
 
 from routes.stock_inbounds import read_finished_inventory, stock_read_filters
 from utils.access_scope import can_access_scope
-from utils.auth import get_current_user, require_login, require_admin_permission
+from utils.auth import get_current_user, require_admin_permission, require_any_permission
 from utils.db import get_db
 from utils.db_helper import read_products, write_products
-from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
 from utils.sales_stock import positive_id
 
 products_bp = Blueprint('products', __name__, url_prefix='/api/products')
 
+_PRODUCT_READ_PERMISSIONS = (
+    'admin.route.inventory.products', 'admin.route.inventory.materials',
+    'admin.route.inventory.stock_in', 'admin.route.inventory.stock_out',
+    'admin.route.inventory.stocktakes', 'admin.route.inventory.transfers',
+    'admin.route.inventory.material_outbounds', 'admin.route.sales.orders',
+    'admin.route.sales.returns', 'admin.route.sales.logistics',
+    'admin.route.purchase.orders', 'admin.route.purchase.inbound',
+    'admin.route.purchase.returns', 'admin.route.purchase.invoices',
+    'touch.order.read', 'touch.material.read', 'touch.material.create',
+)
+
 # ==================== 单位管理 ====================
 
 @products_bp.route('/units', methods=['GET'])
+@require_any_permission(*_PRODUCT_READ_PERMISSIONS)
 def get_units():
     """获取计量单位和包装，两个列表保持分离。"""
     data = read_products()
@@ -36,18 +47,21 @@ def _get_unit_groups():
 
 
 @products_bp.route('/units/measurements', methods=['GET'])
+@require_any_permission(*_PRODUCT_READ_PERMISSIONS)
 def get_measurement_units():
     """只获取商品计量单位。"""
     return jsonify(_get_unit_groups().get('measurements', []))
 
 
 @products_bp.route('/units/packagings', methods=['GET'])
+@require_any_permission(*_PRODUCT_READ_PERMISSIONS)
 def get_packaging_units():
     """只获取订单包装。"""
     return jsonify(_get_unit_groups().get('packagings', []))
 
 
 @products_bp.route('/units', methods=['POST'])
+@require_admin_permission('admin.inventory.unit.create')
 def add_unit():
     """添加计量单位或包装。"""
     req_data = request.json or {}
@@ -87,6 +101,7 @@ def add_unit():
     return jsonify({'success': True, 'unit': new_unit})
 
 @products_bp.route('/units/<int:unit_id>', methods=['DELETE'])
+@require_admin_permission('admin.inventory.unit.delete')
 def delete_unit(unit_id):
     """删除计量单位或包装。"""
     data = read_products()
@@ -116,12 +131,14 @@ def delete_unit(unit_id):
 # ==================== 属性管理 ====================
 
 @products_bp.route('/attributes', methods=['GET'])
+@require_any_permission(*_PRODUCT_READ_PERMISSIONS)
 def get_attributes():
     """获取所有属性"""
     data = read_products()
     return jsonify(data.get('attributes', []))
 
 @products_bp.route('/attributes', methods=['POST'])
+@require_admin_permission('admin.inventory.attribute.create')
 def add_attribute():
     """添加属性"""
     req_data = request.json
@@ -150,6 +167,7 @@ def add_attribute():
     return jsonify({'success': True, 'attribute': new_attr})
 
 @products_bp.route('/attributes/<int:attr_id>', methods=['PUT'])
+@require_admin_permission('admin.inventory.attribute.edit')
 def update_attribute(attr_id):
     """更新属性"""
     req_data = request.json
@@ -176,6 +194,7 @@ def update_attribute(attr_id):
     return jsonify({'success': True})
 
 @products_bp.route('/attributes/<int:attr_id>', methods=['DELETE'])
+@require_admin_permission('admin.inventory.attribute.delete')
 def delete_attribute(attr_id):
     """删除属性"""
     data = read_products()
@@ -190,6 +209,7 @@ def delete_attribute(attr_id):
     return jsonify({'success': True, 'message': '删除成功'})
 
 @products_bp.route('/attributes/<int:attr_id>/options', methods=['POST'])
+@require_admin_permission('admin.inventory.attribute.create')
 def add_attribute_option(attr_id):
     """添加属性选项"""
     req_data = request.json
@@ -223,6 +243,7 @@ def add_attribute_option(attr_id):
     return jsonify({'success': True, 'option': new_option})
 
 @products_bp.route('/attributes/<int:attr_id>/options/<int:option_id>', methods=['DELETE'])
+@require_admin_permission('admin.inventory.attribute.delete')
 def delete_attribute_option(attr_id, option_id):
     """删除属性选项"""
     data = read_products()
@@ -250,6 +271,7 @@ def delete_attribute_option(attr_id, option_id):
 # ==================== 商品管理 ====================
 
 @products_bp.route('', methods=['GET'])
+@require_any_permission(*_PRODUCT_READ_PERMISSIONS)
 def get_products():
     """获取所有商品"""
     data = read_products()
@@ -333,6 +355,7 @@ def _variant_has_references(conn, product_id, variant_id):
     return any(conn.execute(sql, (product_id, variant_id)).fetchone() for sql in checks)
 
 @products_bp.route('', methods=['POST'])
+@require_admin_permission('admin.inventory.product.create')
 def add_product():
     """添加商品"""
     req_data = request.json
@@ -365,6 +388,7 @@ def add_product():
     return jsonify({'success': True, 'product': new_product})
 
 @products_bp.route('/<int:product_id>', methods=['PUT'])
+@require_admin_permission('admin.inventory.product.edit')
 def update_product(product_id):
     """更新商品"""
     req_data = request.json
@@ -450,7 +474,7 @@ def update_product(product_id):
     return jsonify({'success': True, 'product': updated_product})
 
 @products_bp.route('/<int:product_id>', methods=['DELETE'])
-@require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS['inventory']['products'])
+@require_admin_permission('admin.inventory.product.delete')
 def delete_product(product_id):
     """删除商品"""
     with get_db() as conn:
@@ -471,7 +495,7 @@ def delete_product(product_id):
 # ==================== 库存管理 ====================
 
 @products_bp.route('/inventory', methods=['GET'])
-@require_login
+@require_any_permission(*_PRODUCT_READ_PERMISSIONS)
 def get_inventory():
     """获取库存列表（带库存信息的商品数据）"""
     return jsonify(read_finished_inventory(**stock_read_filters()))
@@ -504,7 +528,7 @@ def _save_stock_limits(updates):
             ''', (product_id, minimum, maximum))
 
 @products_bp.route('/inventory/<int:product_id>', methods=['PUT'])
-@require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS['inventory']['products'])
+@require_admin_permission('admin.inventory.product.edit')
 def update_inventory(product_id):
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -516,7 +540,7 @@ def update_inventory(product_id):
     return jsonify(success=True, message='库存预警设置已保存')
 
 @products_bp.route('/inventory/batch', methods=['PUT'])
-@require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS['inventory']['products'])
+@require_admin_permission('admin.inventory.product.edit')
 def batch_update_inventory():
     payload = request.get_json(silent=True)
     updates = payload.get('updates') if isinstance(payload, dict) else None
@@ -527,7 +551,7 @@ def batch_update_inventory():
     return jsonify(success=True, message=f'已更新 {len(updates)} 条库存预警设置')
 
 @products_bp.route('/inventory/<int:product_id>', methods=['DELETE'])
-@require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS['inventory']['products'])
+@require_admin_permission('admin.inventory.product.delete')
 def delete_inventory(product_id):
     try:
         _save_stock_limits([{'productId': product_id, 'minStock': 0, 'maxStock': 0}])

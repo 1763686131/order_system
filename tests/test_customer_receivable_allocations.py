@@ -16,6 +16,7 @@ from routes.customers import customers_bp
 from routes.payment_receipts import payment_receipts_bp
 import routes.payment_receipts as payment_receipt_routes
 from routes.supplier_payments import supplier_payments_bp
+from routes.bank_accounts import bank_accounts_bp
 import routes.supplier_payments as supplier_payment_routes
 import utils.db as db_module
 
@@ -246,6 +247,7 @@ class ReceiptAllocationApiTests(unittest.TestCase):
         self.conn.execute('PRAGMA foreign_keys = ON')
         self.addCleanup(self.conn.close)
         self.conn.executescript('''
+            CREATE TABLE system_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT, updated_at TEXT);
             CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, name TEXT);
             CREATE TABLE stores (id INTEGER PRIMARY KEY, name TEXT, status TEXT);
             CREATE TABLE warehouses (id INTEGER PRIMARY KEY);
@@ -259,7 +261,7 @@ class ReceiptAllocationApiTests(unittest.TestCase):
             );
             CREATE TABLE supplier_finance_attachments (
                 token TEXT PRIMARY KEY, store_id INTEGER, filename TEXT, original_name TEXT,
-                mimetype TEXT, storage_path TEXT NOT NULL DEFAULT '', created_by TEXT, created_at TEXT
+                mimetype TEXT, storage_path TEXT NOT NULL DEFAULT '', purpose TEXT NOT NULL DEFAULT '', created_by TEXT, created_at TEXT
             );
             INSERT INTO stores VALUES (1, 'Test store', 'active');
             INSERT INTO bank_accounts VALUES (1, 1, 'Receipt account', '', '', 1, 1000, NULL);
@@ -282,7 +284,7 @@ class ReceiptAllocationApiTests(unittest.TestCase):
             VALUES (1, 101, 'SO-OLD', 'order_audit', 100, 100, 100, '2025-01-01'),
                    (1, 102, 'SO-NEW', 'order_audit', 100, 100, 200, '2025-02-01');
         ''')
-        for target in ('routes.payment_receipts.get_db', 'routes.customers.get_db', 'routes.supplier_payments.get_db'):
+        for target in ('routes.payment_receipts.get_db', 'routes.customers.get_db', 'routes.supplier_payments.get_db', 'routes.bank_accounts.get_db'):
             patcher = patch(target, self.get_db)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -292,14 +294,16 @@ class ReceiptAllocationApiTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         app = Flask(__name__)
         app.config['TESTING'] = True
+        self.user = {'id': 1, 'displayName': 'Test operator', 'canAccessAdmin': True, 'isSuperAdmin': True}
 
         @app.before_request
         def set_current_user():
-            g.current_user = {'id': 1, 'displayName': 'Test operator', 'canAccessAdmin': True, 'isSuperAdmin': True}
+            g.current_user = self.user
 
         app.register_blueprint(customers_bp)
         app.register_blueprint(payment_receipts_bp)
         app.register_blueprint(supplier_payments_bp)
+        app.register_blueprint(bank_accounts_bp)
         self.client = app.test_client()
 
     @contextmanager
@@ -317,6 +321,118 @@ class ReceiptAllocationApiTests(unittest.TestCase):
         response = self.client.post('/api/payment-receipts', json=payload)
         self.assertEqual(response.status_code, 201, response.get_json())
         return response.get_json()['receipt']
+
+    def restrict_permissions(self, *permissions, stores=(1,)):
+        self.user = {
+            'id': 2, 'displayName': 'Restricted operator', 'canAccessAdmin': True,
+            'isSuperAdmin': False, 'permissions': list(permissions), 'storeIds': list(stores),
+        }
+
+    def test_receipt_page_access_does_not_grant_mutations(self):
+        receipt = self.create_receipt()
+        self.restrict_permissions('admin.route.finance.payment_history')
+        for method, path in (
+            ('post', '/api/payment-receipts'),
+            ('put', f"/api/payment-receipts/{receipt['id']}"),
+            ('delete', f"/api/payment-receipts/{receipt['id']}"),
+            ('post', f"/api/payment-receipts/{receipt['id']}/audit"),
+            ('delete', f"/api/payment-receipts/{receipt['id']}/audit"),
+            ('post', '/api/payment-receipts/attachments'),
+        ):
+            response = getattr(self.client, method)(path, json={})
+            self.assertEqual(response.status_code, 403, (method, path, response.get_json()))
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM payment_receipts').fetchone()[0], 1)
+        self.assertEqual(self.conn.execute('SELECT balance FROM bank_accounts').fetchone()[0], 1000)
+
+    def test_receipt_audit_and_reverse_audit_are_independent(self):
+        receipt = self.create_receipt()
+        path = f"/api/payment-receipts/{receipt['id']}/audit"
+        self.restrict_permissions('admin.finance.payment_receipt.audit')
+        self.assertEqual(self.client.post(path).status_code, 200)
+        self.assertEqual(self.client.delete(path).status_code, 403)
+        self.restrict_permissions('admin.finance.payment_receipt.reverse_audit')
+        self.assertEqual(self.client.delete(path).status_code, 200)
+        self.assertEqual(self.client.post(path).status_code, 403)
+
+    def test_receipt_actions_keep_store_scope(self):
+        receipt = self.create_receipt()
+        self.restrict_permissions(
+            'admin.route.finance.payment_history', 'admin.finance.payment_receipt.create',
+            'admin.finance.payment_receipt.edit', 'admin.finance.payment_receipt.delete',
+            'admin.finance.payment_receipt.audit', stores=(2,),
+        )
+        path = f"/api/payment-receipts/{receipt['id']}"
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertEqual(self.client.put(path, json={'remark': 'Forbidden'}).status_code, 403)
+        self.assertEqual(self.client.delete(path).status_code, 403)
+        self.assertEqual(self.client.post(path + '/audit').status_code, 403)
+        self.assertEqual(self.client.get('/api/payment-receipts').get_json()['items'], [])
+        self.assertEqual(self.conn.execute('SELECT balance FROM bank_accounts').fetchone()[0], 1000)
+
+    def test_receipt_export_and_print_require_action_permissions(self):
+        receipt = self.create_receipt()
+        self.restrict_permissions('admin.route.finance.payment_history')
+        self.assertEqual(self.client.get('/api/payment-receipts?export=1').status_code, 403)
+        self.assertEqual(self.client.get(f"/api/payment-receipts/{receipt['id']}?print=1").status_code, 403)
+        self.restrict_permissions('admin.route.finance.payment_history', 'admin.finance.payment_receipt.export', 'admin.finance.payment_receipt.print')
+        self.assertEqual(self.client.get('/api/payment-receipts?export=1').status_code, 200)
+        self.assertEqual(self.client.get(f"/api/payment-receipts/{receipt['id']}?print=1").status_code, 200)
+
+    def test_bank_options_allow_business_forms_and_keep_store_scope(self):
+        self.restrict_permissions('admin.sales.order.create')
+        self.assertEqual(self.client.get('/api/bank-accounts').status_code, 403)
+        options = self.client.get('/api/bank-accounts/options')
+        self.assertEqual(options.status_code, 200, options.get_json())
+        self.assertEqual([row['id'] for row in options.get_json()['items']], [1])
+        self.restrict_permissions('admin.sales.order.create', stores=(2,))
+        self.assertEqual(self.client.get('/api/bank-accounts/options').get_json()['items'], [])
+        self.restrict_permissions('admin.route.finance.bank_accounts')
+        self.assertEqual(self.client.get('/api/bank-accounts').status_code, 200)
+        for method in ('post', 'put', 'delete'):
+            path = '/api/bank-accounts' if method == 'post' else '/api/bank-accounts/1'
+            self.assertEqual(getattr(self.client, method)(path, json={}).status_code, 403)
+
+    def test_supplier_payment_permission_cannot_upload_invoice_attachment(self):
+        self.restrict_permissions('admin.finance.supplier_payment.create')
+        response = self.client.post('/api/supplier-finance/attachments', data={'storeId': '1', 'purpose': 'invoice'})
+        self.assertEqual(response.status_code, 403, response.get_json())
+
+    def test_supplier_draft_attachment_uses_its_business_permission(self):
+        with TemporaryDirectory() as upload_dir:
+            with patch.object(supplier_payment_routes, 'get_supplier_payment_attachment_path', return_value=upload_dir):
+                response = self.client.post('/api/supplier-finance/attachments', data={
+                    'storeId': '1', 'purpose': 'payment',
+                    'attachment': (BytesIO(b'%PDF-1.4\npayment draft'), 'proof.pdf', 'application/pdf'),
+                }, content_type='multipart/form-data')
+            self.assertEqual(response.status_code, 201, response.get_json())
+            url = response.get_json()['url']
+            self.restrict_permissions('admin.purchase.invoice.create')
+            self.assertEqual(self.client.get(url).status_code, 403)
+            self.restrict_permissions('admin.finance.supplier_payment.create', stores=(2,))
+            self.assertEqual(self.client.get(url).status_code, 403)
+            self.restrict_permissions('admin.finance.supplier_payment.create')
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 200)
+            response.close()
+
+    def test_receipt_attachment_read_checks_linked_store(self):
+        receipt = self.create_receipt()
+        with TemporaryDirectory() as upload_dir:
+            with patch.object(payment_receipt_routes, 'get_payment_receipt_attachment_path', return_value=upload_dir):
+                response = self.client.post('/api/payment-receipts/attachments', data={
+                    'storeId': '1', 'attachment': (BytesIO(b'test image'), 'proof.png', 'image/png'),
+                })
+            self.assertEqual(response.status_code, 200, response.get_json())
+            url = response.get_json()['attachmentUrl']
+            self.conn.execute('UPDATE payment_receipts SET attachment_url = ? WHERE id = ?', (url, receipt['id']))
+            self.restrict_permissions('admin.route.finance.payment_history', stores=(2,))
+            self.assertEqual(self.client.get(url).status_code, 403)
+            self.restrict_permissions('admin.finance.payment_receipt.create')
+            self.assertEqual(self.client.get(url).status_code, 403)
+            self.restrict_permissions('admin.route.finance.payment_history')
+            downloaded = self.client.get(url)
+            self.assertEqual(downloaded.status_code, 200)
+            downloaded.close()
 
     def documents(self):
         response = self.client.get('/api/customers/1/receivable-documents')

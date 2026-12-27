@@ -431,6 +431,7 @@ export function useReturnDocument(props) {
   }
   
   const openSelectedPrintTemplate = (template, printer, autoPrint) => {
+    if (!userStore.hasPerm('admin.sales.return.print')) return
     selectedPrintTemplate.value = template
     selectedPrintPrinter.value = printer
     printPreviewAutoPrint.value = autoPrint
@@ -973,6 +974,7 @@ export function useReturnDocument(props) {
   }
 
   const save = async () => {
+    if (!userStore.hasPerm(`admin.sales.return.${savedReturnId.value ? 'edit' : 'create'}`)) return
     if (saving.value || loading.value || readOnly.value || loadFailed.value) return
     if (!validateForm()) return
     const validItems = form.value.items.filter(item => item.productId && Number(item.quantity) > 0)
@@ -1027,7 +1029,7 @@ export function useReturnDocument(props) {
       selectedPrintTemplate.value = null
       selectedPrintPrinter.value = null
       printPreviewAutoPrint.value = false
-      printTemplateDialogOpen.value = true
+      printTemplateDialogOpen.value = userStore.hasPerm('admin.sales.return.print')
     } catch (error) {
       console.error('保存退货单失败:', error)
       showNotice(error?.response?.data?.message || error.message || '保存退货单失败', 'error')
@@ -1076,7 +1078,7 @@ export function useReturnDocument(props) {
     readOnly,
     productType,
     handleProductInput,
-    openPrint: () => { printTemplateDialogOpen.value = true },
+    openPrint: () => { if (userStore.hasPerm('admin.sales.return.print')) printTemplateDialogOpen.value = true },
     router,
     userStore,
     currentCreatorName,

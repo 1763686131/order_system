@@ -45,7 +45,8 @@ class OperationLogRetentionTests(unittest.TestCase):
             g.current_user = None if scope == 'anonymous' else {
                 'id': 1, 'canAccessAdmin': scope != 'touch', 'isSuperAdmin': False,
                 'permissions': {
-                    'settings': [SETTINGS_PERMISSION, 'admin.operation_log.read'],
+                    'settings': [SETTINGS_PERMISSION, 'admin.operation_log.read', 'admin.system.settings.security.edit'],
+                    'settings-reader': [SETTINGS_PERMISSION],
                     'log-reader': ['admin.operation_log.read'],
                     'log-clearer': ['admin.operation_log.clear'],
                 }.get(scope, []),
@@ -124,6 +125,9 @@ class OperationLogRetentionTests(unittest.TestCase):
 
     def test_invalid_updates_and_permissions_cannot_change_the_policy(self):
         self.set_days(180)
+        headers = {'Test-Scope': 'settings-reader'}
+        self.assertEqual(self.client.get(SETTINGS_URL, headers=headers).status_code, 200)
+        self.assertEqual(self.client.put(SETTINGS_URL, headers=headers, json={'operationLogRetentionDays': None}).status_code, 403)
         invalid = [None, [], {}, {'unknown': 90}, {'operationLogRetentionDays': 90, 'unknown': 0}]
         invalid += [{'operationLogRetentionDays': value} for value in (True, False, 0, 1, 29, 31, 89, 366, -90, 90.0, '30', '90', '无')]
         for payload in invalid:

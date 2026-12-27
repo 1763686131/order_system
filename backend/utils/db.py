@@ -1099,6 +1099,9 @@ def _ensure_messaging_schema(conn):
                 """
             )
 
+        from utils.action_permission_migration import migrate_action_permissions
+
+        migrate_action_permissions(conn)
         conn.commit()
         _messaging_schema_ready = True
 

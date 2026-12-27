@@ -12,7 +12,7 @@ from utils.access_scope import accessible_scope_ids, can_access_scope
 from utils.auth import admin_permission_granted, current_identity, get_current_user, require_admin_permission
 from utils.db import get_db
 from utils.document_numbers import DocumentNumberError, configured_document_number
-from utils.permission_catalog import ADMIN_AUDIT_NOTIFICATION_PERMISSIONS, ADMIN_ROUTE_BRANCH_PERMISSIONS
+from utils.permission_catalog import ADMIN_ROUTE_BRANCH_PERMISSIONS
 from utils.store_visibility import store_visibility_sql
 from utils.system_settings import attribute_stock_merged
 
@@ -20,7 +20,7 @@ from utils.system_settings import attribute_stock_merged
 warehouse_transfers_bp = Blueprint("warehouse_transfers", __name__, url_prefix="/api")
 TRANSFER_SOURCE = "warehouse_transfer"
 TRANSFER_REVERSAL_SOURCE = "warehouse_transfer_reversal"
-TRANSFER_AUDIT_PERMISSION = ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["stock_inbound"]
+TRANSFER_AUDIT_PERMISSION = 'admin.inventory.transfer.audit'
 EPSILON = Decimal("0.0000001")
 MAX_TRANSFER_BATCH = 200
 
@@ -773,8 +773,8 @@ def _check_transfer_version(data, row, *, allow_retry=False, optional=False):
 
 
 def _archive_transfer(conn, row, data, now):
-    if row["status"] == "posted" and not admin_permission_granted(TRANSFER_AUDIT_PERMISSION):
-        raise _TransferStateError("删除已审核调拨单需要库存审核权限", 403)
+    if row["status"] == "posted" and not admin_permission_granted('admin.inventory.transfer.reverse_audit'):
+        raise _TransferStateError("删除已审核调拨单需要调拨反审核权限", 403)
     _check_transfer_version(data, row, allow_retry=bool(row["deleted_at"]), optional=True)
     if row["deleted_at"]:
         return row, False
@@ -1081,6 +1081,7 @@ def get_transfer(transfer_id):
 
 @warehouse_transfers_bp.route("/warehouse-transfers", methods=["POST"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["transfers"])
+@require_admin_permission('admin.inventory.transfer.create')
 def create_transfer():
     data = request.get_json(silent=True) or {}
     if not isinstance(data, dict):
@@ -1169,19 +1170,21 @@ def audit_transfer(transfer_id):
 
 @warehouse_transfers_bp.route("/warehouse-transfers/<int:transfer_id>/un-audit", methods=["POST"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["transfers"])
-@require_admin_permission(TRANSFER_AUDIT_PERMISSION)
+@require_admin_permission('admin.inventory.transfer.reverse_audit')
 def un_audit_transfer(transfer_id):
     return _update_transfer_status(transfer_id, "un-audit")
 
 
 @warehouse_transfers_bp.route("/warehouse-transfers/<int:transfer_id>/delete", methods=["POST"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["transfers"])
+@require_admin_permission('admin.inventory.transfer.delete')
 def delete_transfer(transfer_id):
     return _update_transfer_status(transfer_id, "delete")
 
 
 @warehouse_transfers_bp.route("/warehouse-transfers/bulk-delete", methods=["POST"])
 @require_admin_permission(ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["transfers"])
+@require_admin_permission('admin.inventory.transfer.delete')
 def delete_transfers():
     data = request.get_json(silent=True)
     ids = data.get("ids") if isinstance(data, dict) else None

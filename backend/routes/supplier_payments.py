@@ -6,7 +6,7 @@ import uuid
 
 from flask import Blueprint, current_app, jsonify, request, send_from_directory
 
-from utils.auth import current_identity, require_admin_permission, require_any_admin_permission
+from utils.auth import admin_permission_granted, current_identity, require_admin_permission, require_any_admin_permission
 from utils.db import get_db
 from utils.document_numbers import configured_document_number
 from utils.store_visibility import store_is_visible
@@ -118,7 +118,7 @@ def payment_values(conn, data):
             business_date(data.get("paymentDate")), bank_id, bank["account_name"],
             text(data.get("paymentMethod"), 80), paid, paid - allocated,
             text(data.get("unbilledReason")), int(data.get("invoiceOverride", False)),
-            attachments_value(conn, data.get("attachments", []), store_id), text(data.get("remark"))), entries
+            attachments_value(conn, data.get("attachments", []), store_id, purpose='payment'), text(data.get("remark"))), entries
 
 
 def replace_payment_allocations(conn, payment_id, entries):
@@ -247,6 +247,8 @@ def next_payment_number():
 @require_admin_permission(READ)
 @finance_errors
 def list_payments():
+    if request.args.get('export') == '1' and not admin_permission_granted('admin.finance.supplier_payment.export'):
+        raise FinanceError('没有导出付款单的权限', 403)
     with get_db() as conn:
         scoped, params = scope_sql(alias="p", store_id=request.args.get("storeId", type=int))
         sql = f"SELECT p.* FROM supplier_payments p WHERE 1=1 {scoped}"
@@ -268,6 +270,8 @@ def list_payments():
 @require_admin_permission(READ)
 @finance_errors
 def get_payment(payment_id):
+    if request.args.get('print') == '1' and not admin_permission_granted('admin.finance.supplier_payment.print'):
+        raise FinanceError('没有打印付款单的权限', 403)
     with get_db() as conn:
         row = payment_row(conn, payment_id)
         if not store_is_visible(conn, row["store_id"]):
@@ -416,6 +420,9 @@ def upload_finance_attachment():
     purpose = text(request.form.get("purpose") or "invoice", 20)
     if purpose not in ("invoice", "payment"):
         raise FinanceError("附件类型无效")
+    prefix = 'admin.finance.supplier_payment' if purpose == 'payment' else 'admin.purchase.invoice'
+    if not any(admin_permission_granted(f'{prefix}.{action}') for action in ('create', 'edit')):
+        raise FinanceError('没有上传此业务附件的权限', 403)
     file = request.files.get("attachment")
     if not file or not file.filename:
         raise FinanceError("请选择附件")
@@ -448,10 +455,10 @@ def upload_finance_attachment():
         file.save(os.path.join(root, filename))
         conn.execute(
             """INSERT INTO supplier_finance_attachments
-               (token,store_id,filename,original_name,mimetype,storage_path,created_by,created_at)
-               VALUES (?,?,?,?,?,?,?,?)""",
+               (token,store_id,filename,original_name,mimetype,storage_path,purpose,created_by,created_at)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
             (token, store_id, filename, text(file.filename, 160), mime[extension], root,
-             current_identity(), now()),
+             purpose, current_identity(), now()),
         )
     return jsonify({"name": text(file.filename, 160), "url": f"/api/supplier-finance/attachments/{token}"}), 201
 
@@ -464,7 +471,9 @@ def attachment_root():
 
 
 @supplier_payments_bp.route("/supplier-finance/attachments/<token>")
-@require_any_admin_permission(READ, "admin.route.purchase.invoices", "admin.route.finance.payables")
+@require_any_admin_permission(READ, "admin.route.purchase.invoices",
+                             'admin.finance.supplier_payment.create', 'admin.finance.supplier_payment.edit',
+                             'admin.purchase.invoice.create', 'admin.purchase.invoice.edit')
 @finance_errors
 def download_finance_attachment(token):
     with get_db() as conn:
@@ -472,6 +481,28 @@ def download_finance_attachment(token):
         if not row:
             raise FinanceError("附件不存在", 404)
         check_scope(row["store_id"])
+        url = f'/api/supplier-finance/attachments/{token}'
+        linked = False
+        readable = False
+        for table, permission in (('supplier_payments', READ), ('purchase_invoices', 'admin.route.purchase.invoices')):
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                continue
+            documents = conn.execute(f'SELECT store_id, attachments FROM {table} WHERE attachments LIKE ?', (f'%{token}%',)).fetchall()
+            for document in documents:
+                if any(item.get('url') == url for item in json.loads(document['attachments'] or '[]')):
+                    linked = True
+                    if admin_permission_granted(permission):
+                        check_scope(document['store_id'])
+                        readable = True
+        if linked and not readable:
+            raise FinanceError('没有读取此业务附件的权限', 403)
+        if not linked:
+            purpose = row['purpose']
+            prefixes = ('admin.finance.supplier_payment', 'admin.purchase.invoice')
+            if purpose in ('payment', 'invoice'):
+                prefixes = (prefixes[0 if purpose == 'payment' else 1],)
+            if not any(admin_permission_granted(f'{prefix}.{action}') for prefix in prefixes for action in ('create', 'edit')):
+                raise FinanceError('没有预览草稿附件的权限', 403)
         root = row["storage_path"] or attachment_root()
         response = send_from_directory(root, row["filename"], mimetype=row["mimetype"],
                                        as_attachment=True, download_name=row["original_name"])

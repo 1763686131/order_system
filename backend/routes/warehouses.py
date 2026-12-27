@@ -4,6 +4,8 @@
 from flask import Blueprint, request, jsonify
 from datetime import datetime
 import sqlite3
+from utils.auth import get_current_user, require_admin_permission, require_any_permission
+from utils.access_scope import can_access_scope
 from utils.db_helper import (
     read_warehouse_category_product_counts,
     read_warehouses,
@@ -11,6 +13,23 @@ from utils.db_helper import (
 )
 
 warehouses_bp = Blueprint('warehouses', __name__, url_prefix='/api/warehouses')
+
+_WAREHOUSE_READ_PERMISSIONS = (
+    'admin.route.inventory.warehouse', 'admin.route.inventory.products',
+    'admin.route.inventory.materials', 'admin.route.inventory.stock_in',
+    'admin.route.inventory.stock_out', 'admin.route.inventory.material_outbounds',
+    'admin.route.inventory.stocktakes', 'admin.route.inventory.transfers',
+    'admin.route.sales.orders', 'admin.route.sales.returns',
+    'admin.route.purchase.orders', 'admin.route.purchase.inbound',
+    'admin.route.purchase.returns', 'admin.route.purchase.invoices',
+    'admin.route.system.roles', 'admin.employee.read',
+    'touch.order.read', 'touch.material.read', 'touch.material.create',
+)
+
+
+def _warehouse_in_scope(warehouse):
+    user = get_current_user()
+    return can_access_scope(user, 'store', warehouse.get('storeId')) and can_access_scope(user, 'warehouse', warehouse['id'])
 
 
 def _category_with_product_count(warehouse_id, category, product_counts):
@@ -33,11 +52,12 @@ def _warehouse_with_product_counts(warehouse, product_counts):
 
 
 @warehouses_bp.route('', methods=['GET'])
+@require_any_permission(*_WAREHOUSE_READ_PERMISSIONS)
 def get_warehouses():
     """获取所有仓库列表"""
     try:
         store_id = request.args.get('storeId')
-        warehouses = read_warehouses()
+        warehouses = [warehouse for warehouse in read_warehouses() if _warehouse_in_scope(warehouse)]
 
         # 如果指定了门店ID，只返回该门店的仓库
         if store_id:
@@ -51,6 +71,7 @@ def get_warehouses():
         return jsonify({'error': str(e)}), 500
 
 @warehouses_bp.route('/<int:warehouse_id>', methods=['GET'])
+@require_any_permission(*_WAREHOUSE_READ_PERMISSIONS)
 def get_warehouse(warehouse_id):
     """获取单个仓库详情"""
     try:
@@ -60,12 +81,16 @@ def get_warehouse(warehouse_id):
         if not warehouse:
             return jsonify({'error': '仓库不存在'}), 404
 
+        if not _warehouse_in_scope(warehouse):
+            return jsonify({'error': '无权访问该仓库'}), 403
+
         product_counts = read_warehouse_category_product_counts()
         return jsonify(_warehouse_with_product_counts(warehouse, product_counts))
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
 @warehouses_bp.route('', methods=['POST'])
+@require_admin_permission('admin.inventory.warehouse.create')
 def create_warehouse():
     """新增仓库"""
     try:
@@ -77,6 +102,9 @@ def create_warehouse():
 
         if not code or not name or not store_id:
             return jsonify({'error': '仓库ID、名称和门店ID为必填项'}), 400
+
+        if not can_access_scope(get_current_user(), 'store', store_id):
+            return jsonify({'error': '无权访问该门店'}), 403
 
         warehouses = read_warehouses()
 
@@ -107,6 +135,7 @@ def create_warehouse():
         return jsonify({'error': str(e)}), 500
 
 @warehouses_bp.route('/<int:warehouse_id>', methods=['PUT'])
+@require_admin_permission('admin.inventory.warehouse.edit')
 def update_warehouse(warehouse_id):
     """修改仓库"""
     try:
@@ -116,6 +145,9 @@ def update_warehouse(warehouse_id):
         warehouse = next((w for w in warehouses if w['id'] == warehouse_id), None)
         if not warehouse:
             return jsonify({'error': '仓库不存在'}), 404
+
+        if not _warehouse_in_scope(warehouse) or (data.get('storeId') and not can_access_scope(get_current_user(), 'store', data['storeId'])):
+            return jsonify({'error': '无权访问该门店或仓库'}), 403
 
         # 检查仓库编号是否与其他仓库重复
         code = data.get('code')
@@ -143,6 +175,7 @@ def update_warehouse(warehouse_id):
         return jsonify({'error': str(e)}), 500
 
 @warehouses_bp.route('/<int:warehouse_id>', methods=['DELETE'])
+@require_admin_permission('admin.inventory.warehouse.delete')
 def delete_warehouse(warehouse_id):
     """删除仓库"""
     try:
@@ -151,6 +184,9 @@ def delete_warehouse(warehouse_id):
 
         if warehouse_index is None:
             return jsonify({'error': '仓库不存在'}), 404
+
+        if not _warehouse_in_scope(warehouses[warehouse_index]):
+            return jsonify({'error': '无权访问该仓库'}), 403
 
         warehouses.pop(warehouse_index)
         try:
@@ -165,6 +201,7 @@ def delete_warehouse(warehouse_id):
         return jsonify({'error': str(e)}), 500
 
 @warehouses_bp.route('/<int:warehouse_id>/categories', methods=['POST'])
+@require_admin_permission('admin.inventory.warehouse_category.create')
 def create_category(warehouse_id):
     """新增仓库分类"""
     try:
@@ -180,6 +217,9 @@ def create_category(warehouse_id):
 
         if not warehouse:
             return jsonify({'error': '仓库不存在'}), 404
+
+        if not _warehouse_in_scope(warehouse):
+            return jsonify({'error': '无权访问该仓库'}), 403
 
         # 生成新的分类ID
         categories = warehouse.get('categories', [])
@@ -205,6 +245,7 @@ def create_category(warehouse_id):
         return jsonify({'error': str(e)}), 500
 
 @warehouses_bp.route('/<int:warehouse_id>/categories/<int:category_id>', methods=['PUT'])
+@require_admin_permission('admin.inventory.warehouse_category.edit')
 def update_category(warehouse_id, category_id):
     """修改仓库分类"""
     try:
@@ -214,6 +255,9 @@ def update_category(warehouse_id, category_id):
 
         if not warehouse:
             return jsonify({'error': '仓库不存在'}), 404
+
+        if not _warehouse_in_scope(warehouse):
+            return jsonify({'error': '无权访问该仓库'}), 403
 
         category = next((c for c in warehouse.get('categories', []) if c['id'] == category_id), None)
         if not category:
@@ -235,6 +279,7 @@ def update_category(warehouse_id, category_id):
         return jsonify({'error': str(e)}), 500
 
 @warehouses_bp.route('/<int:warehouse_id>/categories/<int:category_id>', methods=['DELETE'])
+@require_admin_permission('admin.inventory.warehouse_category.delete')
 def delete_category(warehouse_id, category_id):
     """删除仓库分类"""
     try:
@@ -243,6 +288,9 @@ def delete_category(warehouse_id, category_id):
 
         if not warehouse:
             return jsonify({'error': '仓库不存在'}), 404
+
+        if not _warehouse_in_scope(warehouse):
+            return jsonify({'error': '无权访问该仓库'}), 403
 
         categories = warehouse.get('categories', [])
         category_index = next((i for i, c in enumerate(categories) if c['id'] == category_id), None)

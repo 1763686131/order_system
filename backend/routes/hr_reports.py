@@ -9,7 +9,7 @@ import hashlib
 import uuid
 import unicodedata
 from datetime import datetime, timedelta
-from utils.auth import current_identity
+from utils.auth import current_identity, require_admin_permission
 from utils.db import get_db
 from utils.system_settings import get_default_report_path, get_report_path, inspect_directory, normalize_server_path
 import mimetypes
@@ -115,6 +115,8 @@ def get_file_type(filename):
         return 'other'
 
 @hr_reports_bp.route('/sync', methods=['POST'])
+@require_admin_permission('admin.route.hr.reports')
+@require_admin_permission('admin.hr.report.sync')
 def sync_files():
     """
     扫描文件夹并同步到数据库
@@ -227,6 +229,7 @@ def sync_files():
         }), 500
 
 @hr_reports_bp.route('/list', methods=['GET'])
+@require_admin_permission('admin.route.hr.reports')
 def get_files_list():
     """
     获取文件列表（树形结构）
@@ -305,6 +308,8 @@ def get_files_list():
         }), 500
 
 @hr_reports_bp.route('/upload', methods=['POST'])
+@require_admin_permission('admin.route.hr.reports')
+@require_admin_permission('admin.hr.report.upload')
 def upload_file():
     """
     上传文件
@@ -383,6 +388,8 @@ def upload_file():
         }), 500
 
 @hr_reports_bp.route('/download/<file_id>', methods=['GET'])
+@require_admin_permission('admin.route.hr.reports')
+@require_admin_permission('admin.hr.report.download')
 def download_file(file_id):
     """
     下载或预览文件
@@ -435,6 +442,8 @@ def download_file(file_id):
         }), 500
 
 @hr_reports_bp.route('/share/<file_id>', methods=['POST'])
+@require_admin_permission('admin.route.hr.reports')
+@require_admin_permission('admin.hr.report.share')
 def create_share_link(file_id):
     """
     创建分享链接
@@ -550,6 +559,8 @@ def download_shared_file(share_token):
         }), 500
 
 @hr_reports_bp.route('/delete/<file_id>', methods=['DELETE'])
+@require_admin_permission('admin.route.hr.reports')
+@require_admin_permission('admin.hr.report.delete')
 def delete_file(file_id):
     """
     删除文件（删除数据库记录和物理文件）
@@ -582,6 +593,8 @@ def delete_file(file_id):
 
 
 @hr_reports_bp.route('/folder/rename', methods=['POST'])
+@require_admin_permission('admin.route.hr.reports')
+@require_admin_permission('admin.hr.report.edit')
 def rename_folder():
     """
     重命名文件夹（同时更新数据库中所有相关文件的路径）
@@ -653,6 +666,8 @@ def rename_folder():
 
 
 @hr_reports_bp.route('/folder/delete', methods=['DELETE'])
+@require_admin_permission('admin.route.hr.reports')
+@require_admin_permission('admin.hr.report.delete')
 def delete_folder():
     """
     删除文件夹（删除物理文件夹及数据库中所有相关记录）
@@ -697,6 +712,8 @@ def delete_folder():
 
 
 @hr_reports_bp.route('/move', methods=['POST'])
+@require_admin_permission('admin.route.hr.reports')
+@require_admin_permission('admin.hr.report.edit')
 def move_file():
     """
     移动文件到另一个文件夹

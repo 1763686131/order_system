@@ -15,11 +15,11 @@
         <h2 class="page-title">{{ currentFolder ? currentFolder.name : '公司资质' }}</h2>
       </div>
       <div class="toolbar-actions">
-        <button v-if="!folderId" class="secondary-button" type="button" @click="showFolderModal = true">
+        <button v-if="!folderId && canCreateFolder" class="secondary-button" type="button" @click="showFolderModal = true">
           <FolderPlus :size="18" aria-hidden="true" />
           新建文件夹
         </button>
-        <button v-if="currentFolder" class="primary-button" type="button" @click="createFile">
+        <button v-if="currentFolder && canCreate" class="primary-button" type="button" @click="createFile">
           <FilePlus :size="18" aria-hidden="true" />
           新建文件
         </button>
@@ -93,7 +93,7 @@
           <span class="file-company" :title="file.fields[0]?.value">{{ file.fields[0]?.value }}</span>
           <span class="file-field-count">{{ file.fields.length }} 项内容</span>
         </button>
-        <button class="file-card add-file" type="button" @click="createFile">
+        <button v-if="canCreate" class="file-card add-file" type="button" @click="createFile">
           <FilePlus class="file-icon" :size="62" stroke-width="1.25" aria-hidden="true" />
           <span class="file-name">新建文件</span>
         </button>
@@ -135,6 +135,11 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ChevronRight, FilePlus, FileText, Folder, FolderOpen, FolderPlus, Search } from '@lucide/vue'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
+
+const user = useUserStore()
+const canCreate = computed(() => user.hasPerm('admin.hr.qualification.create'))
+const canCreateFolder = computed(() => user.hasPerm('admin.hr.qualification_folder.create'))
 
 const route = useRoute()
 const router = useRouter()
@@ -177,6 +182,7 @@ function openFolder(folder) {
 }
 
 function createFile() {
+  if (!canCreate.value) return
   if (!currentFolder.value) return
   router.push({
     name: 'admin-hr-qualification-create',
@@ -196,6 +202,7 @@ function closeFolderModal() {
 }
 
 async function createFolder() {
+  if (!canCreateFolder.value) return
   if (creatingFolder.value) return
   folderError.value = ''
   const name = newFolderName.value.trim()

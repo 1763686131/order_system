@@ -3,7 +3,7 @@
     <!-- 顶部工具栏 -->
     <div class="toolbar">
       <h2 class="page-title">检测报告</h2>
-      <button class="sync-btn" @click="syncFiles" :disabled="syncing">
+      <button v-if="can('sync')" class="sync-btn" @click="syncFiles" :disabled="syncing">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" :class="{ spinning: syncing }">
           <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/>
         </svg>
@@ -78,7 +78,7 @@
         </div>
 
         <!-- 上传文件按钮 -->
-        <div class="file-card add-file" @click="triggerFileUpload">
+        <div v-if="can('upload')" class="file-card add-file" @click="triggerFileUpload">
           <div class="file-icon add-icon">
             <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="10"/>
@@ -109,7 +109,7 @@
       >
         <!-- 文件菜单 -->
         <template v-if="contextMenu.type === 'file'">
-          <div class="context-menu-item" @click="handleDownload">
+          <div v-if="can('download')" class="context-menu-item" @click="handleDownload">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
               <polyline points="7 10 12 15 17 10"/>
@@ -117,14 +117,14 @@
             </svg>
             下载
           </div>
-          <div class="context-menu-item" @click="handleMove">
+          <div v-if="can('edit')" class="context-menu-item" @click="handleMove">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/>
               <polyline points="13 2 13 9 20 9"/>
             </svg>
             移动
           </div>
-          <div class="context-menu-item" @click="handleShare">
+          <div v-if="can('share')" class="context-menu-item" @click="handleShare">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="18" cy="5" r="3"/>
               <circle cx="6" cy="12" r="3"/>
@@ -134,7 +134,7 @@
             </svg>
             分享
           </div>
-          <div class="context-menu-item danger" @click="handleDelete">
+          <div v-if="can('delete')" class="context-menu-item danger" @click="handleDelete">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="3 6 5 6 21 6"/>
               <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
@@ -145,14 +145,14 @@
 
         <!-- 文件夹菜单 -->
         <template v-if="contextMenu.type === 'folder'">
-          <div class="context-menu-item" @click="handleRenameFolder">
+          <div v-if="can('edit')" class="context-menu-item" @click="handleRenameFolder">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
               <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
             </svg>
             重命名
           </div>
-          <div class="context-menu-item danger" @click="handleDeleteFolder">
+          <div v-if="can('delete')" class="context-menu-item danger" @click="handleDeleteFolder">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="3 6 5 6 21 6"/>
               <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
@@ -270,6 +270,10 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
+
+const user = useUserStore()
+const can = action => user.hasPerm(`admin.hr.report.${action}`)
 
 const API_BASE = '/hr/reports'
 
@@ -360,6 +364,7 @@ const allFolders = computed(() => {
 
 // 同步文件
 const syncFiles = async () => {
+  if (!can('sync')) return
   syncing.value = true
   try {
     const response = await request.post(`${API_BASE}/sync`)
@@ -405,6 +410,7 @@ const openFolder = (folder) => {
 
 // 打开文件
 const openFile = (file) => {
+  if (!can('download')) return
   // PDF 和图片直接在新标签页预览，其他文件会触发下载
   // 使用完整的 API 路径
   window.open(`/api/hr/reports/download/${file.id}`, '_blank')
@@ -412,11 +418,13 @@ const openFile = (file) => {
 
 // 触发文件上传
 const triggerFileUpload = () => {
+  if (!can('upload')) return
   fileInput.value?.click()
 }
 
 // 处理文件上传
 const handleFileUpload = async (event) => {
+  if (!can('upload')) return
   const files = Array.from(event.target.files)
 
   for (const file of files) {
@@ -488,6 +496,7 @@ const hideContextMenu = () => {
 
 // 处理下载
 const handleDownload = () => {
+  if (!can('download')) return
   if (contextMenu.value.type === 'file') {
     openFile(contextMenu.value.target)
   }
@@ -496,6 +505,7 @@ const handleDownload = () => {
 
 // 处理移动
 const handleMove = () => {
+  if (!can('edit')) return
   moveFileTarget.value = contextMenu.value.target
   selectedTargetFolder.value = null  // 重置选择
   showMoveModal.value = true
@@ -509,6 +519,7 @@ const selectTargetFolder = (folderPath) => {
 
 // 确认移动文件
 const confirmMoveFile = async () => {
+  if (!can('edit')) return
   if (selectedTargetFolder.value === null) {
     return
   }
@@ -534,6 +545,7 @@ const confirmMoveFile = async () => {
 
 // 移动文件到目标文件夹（废弃，改用 confirmMoveFile）
 const moveFileToFolder = async (targetFolderPath) => {
+  if (!can('edit')) return
   try {
     const response = await axios.post(`${API_BASE}/move`, {
       file_id: moveFileTarget.value.id,
@@ -554,6 +566,7 @@ const moveFileToFolder = async (targetFolderPath) => {
 
 // 处理分享
 const handleShare = () => {
+  if (!can('share')) return
   shareFile.value = contextMenu.value.target
   showShareModal.value = true
   shareLink.value = ''
@@ -563,6 +576,7 @@ const handleShare = () => {
 
 // 生成分享链接
 const generateShareLink = async () => {
+  if (!can('share')) return
   try {
     const response = await request.post(`${API_BASE}/share/${shareFile.value.id}`, {
       expire_days: shareExpireDays.value
@@ -590,6 +604,7 @@ const copyShareLink = () => {
 
 // 处理文件删除
 const handleDelete = async () => {
+  if (!can('delete')) return
   if (confirm(`确定要删除"${contextMenu.value.target.name}"吗？此操作将永久删除文件！`)) {
     try {
       const response = await request.delete(`${API_BASE}/delete/${contextMenu.value.target.id}`)
@@ -609,6 +624,7 @@ const handleDelete = async () => {
 
 // 处理文件夹重命名
 const handleRenameFolder = () => {
+  if (!can('edit')) return
   renameFolderTarget.value = contextMenu.value.target
   renameFolderValue.value = contextMenu.value.target.name
   showRenameFolderModal.value = true
@@ -617,6 +633,7 @@ const handleRenameFolder = () => {
 
 // 确认重命名文件夹
 const confirmRenameFolder = async () => {
+  if (!can('edit')) return
   if (!renameFolderValue.value.trim()) {
     alert('文件夹名称不能为空')
     return
@@ -642,6 +659,7 @@ const confirmRenameFolder = async () => {
 
 // 处理文件夹删除
 const handleDeleteFolder = async () => {
+  if (!can('delete')) return
   if (confirm(`确定要删除文件夹"${contextMenu.value.target.name}"吗？此操作将永久删除文件夹及其所有内容！`)) {
     try {
       const response = await request.delete(`${API_BASE}/folder/delete`, {

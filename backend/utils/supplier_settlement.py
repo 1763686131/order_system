@@ -173,6 +173,7 @@ def ensure_schema(conn):
             original_name TEXT NOT NULL,
             mimetype TEXT NOT NULL,
             storage_path TEXT NOT NULL DEFAULT '',
+            purpose TEXT NOT NULL DEFAULT '',
             created_by TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
@@ -282,6 +283,8 @@ def ensure_schema(conn):
     attachment_columns = {row["name"] for row in conn.execute("PRAGMA table_info(supplier_finance_attachments)")}
     if "storage_path" not in attachment_columns:
         conn.execute("ALTER TABLE supplier_finance_attachments ADD COLUMN storage_path TEXT NOT NULL DEFAULT ''")
+    if "purpose" not in attachment_columns:
+        conn.execute("ALTER TABLE supplier_finance_attachments ADD COLUMN purpose TEXT NOT NULL DEFAULT ''")
     refund_columns = {row["name"] for row in conn.execute("PRAGMA table_info(supplier_refunds)")}
     if "credits_json" not in refund_columns:
         conn.execute("ALTER TABLE supplier_refunds ADD COLUMN credits_json TEXT NOT NULL DEFAULT '[]'")
@@ -394,7 +397,7 @@ def invoice_payment_check(conn, entries, data):
         raise FinanceError("已启用见票付款，请先完成开票或申请财务豁免", 409)
 
 
-def attachments_value(conn, value, store_id):
+def attachments_value(conn, value, store_id, *, purpose='invoice'):
     if not isinstance(value, list) or len(value) > 10:
         raise FinanceError("附件必须是最多 10 项的数组")
     result = []
@@ -409,6 +412,8 @@ def attachments_value(conn, value, store_id):
         uploaded = conn.execute("SELECT * FROM supplier_finance_attachments WHERE token = ?", (token,)).fetchone()
         if not uploaded or uploaded["store_id"] != store_id:
             raise FinanceError("附件不存在或不属于当前门店")
+        if uploaded['purpose'] and uploaded['purpose'] != purpose:
+            raise FinanceError('附件不属于当前业务')
         result.append({"name": uploaded["original_name"], "url": url})
     return json.dumps(result, ensure_ascii=False)
 

@@ -6,7 +6,7 @@
         <h1>客户应收账龄与期间快照</h1>
         <p class="snapshot-note">只读报表；按订单、收款和退货单的业务日期重建余额，账龄按未核销应收来源单据日期计算。</p>
       </div>
-      <button class="snapshot-button" type="button" :disabled="loading || !items.length" @click="exportReport">导出 Excel</button>
+      <button v-if="canExport" class="snapshot-button" type="button" :disabled="loading || !items.length" @click="exportReport">导出 Excel</button>
     </header>
 
     <section class="snapshot-filters" aria-label="查询条件">
@@ -119,6 +119,11 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import request from '@/api/request'
 import { exportToExcel, DATA_STYLE, TITLE_STYLE } from '@/utils/excelExport'
 import { localDate } from '@/composables/documents/documentModels'
+import { useUserStore } from '@/stores/user'
+
+const user = useUserStore()
+const canExport = computed(() => user.hasPerm('admin.finance.receivable.export'))
+defineExpose({ canExport, exportExcel: exportReport })
 
 const today = localDate()
 const filters = reactive({
@@ -177,7 +182,16 @@ function toggle(customerId) {
   expanded[customerId] = !expanded[customerId]
 }
 
-function exportReport() {
+async function exportReport() {
+  if (!canExport.value) return
+  try {
+    await request.get('/customer-receivables/snapshot', { params: {
+      periodStart: filters.periodStart, asOf: filters.asOf, storeId: filters.storeId || undefined, export: '1'
+    } })
+  } catch (err) {
+    error.value = err.response?.data?.message || err.message || '导出授权失败'
+    return
+  }
   const rows = visibleItems.value
   const data = [
     ['客户应收账龄与期间快照', '', '', '', '', '', '', '', '', ''],

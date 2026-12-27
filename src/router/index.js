@@ -164,7 +164,7 @@ const routes = [
         path: 'inventory/stocktakes/new',
         name: 'admin-inventory-stocktake-new',
         component: () => import('@/views/admin/inventory/InventoryStocktakeEntry.vue'),
-        meta: { requiresAuth: true }
+        meta: { requiresAuth: true, permission: 'admin.inventory.stocktake.create' }
       },
       {
         path: 'inventory/stocktakes/:id',
@@ -182,7 +182,7 @@ const routes = [
         path: 'inventory/transfers/new',
         name: 'admin-inventory-transfer-new',
         component: () => import('@/views/admin/inventory/WarehouseTransfers.vue'),
-        meta: { requiresAuth: true }
+        meta: { requiresAuth: true, permission: 'admin.inventory.transfer.create' }
       },
       {
         path: 'inventory/transfers/:id',
@@ -396,7 +396,7 @@ const routes = [
         name: 'admin-purchase-inbound-application-create',
         component: () => import('@/components/admin/BusinessDocumentForm.vue'),
         props: { documentType: 'purchase-order', action: 'create', applicationMode: true },
-        meta: { requiresAuth: true, documentForm: true, permission: 'admin.route.purchase.inbound' }
+        meta: { requiresAuth: true, documentForm: true, permission: ADMIN_PURCHASE_ORDER_PERMISSIONS.CREATE }
       },
       {
         path: 'purchase/inbound/application/edit/:id',
@@ -408,7 +408,7 @@ const routes = [
           applicationMode: true,
           documentId: Number(route.params.id)
         }),
-        meta: { requiresAuth: true, documentForm: true, permission: 'admin.route.purchase.inbound' }
+        meta: { requiresAuth: true, documentForm: true, permission: ADMIN_PURCHASE_ORDER_PERMISSIONS.EDIT }
       },
       {
         path: 'purchase/inbound/application/:id',
@@ -434,14 +434,14 @@ const routes = [
           supplement: route.query.supplement === '1',
           productType: route.query.productType || 'raw-material'
         }),
-        meta: { requiresAuth: true, documentForm: true }
+        meta: { requiresAuth: true, documentForm: true, permission: 'admin.inventory.stock_inbound.create' }
       },
       {
         path: 'purchase/inbound/edit/:id',
         name: 'admin-purchase-inbound-edit',
         component: () => import('@/components/admin/BusinessDocumentForm.vue'),
         props: route => ({ documentType: 'purchase', action: 'edit', documentId: Number(route.params.id) }),
-        meta: { requiresAuth: true, documentForm: true }
+        meta: { requiresAuth: true, documentForm: true, permission: 'admin.inventory.stock_inbound.edit' }
       },
       {
         path: 'purchase/inbound/:id',
@@ -458,7 +458,7 @@ const routes = [
           documentType: 'sale-return', action: 'create',
           productType: route.query.productType || 'finished-product'
         }),
-        meta: { requiresAuth: true, documentForm: true }
+        meta: { requiresAuth: true, documentForm: true, permission: 'admin.sales.return.create' }
       },
       {
         path: 'sales/returns/edit/:id',
@@ -466,6 +466,16 @@ const routes = [
         component: () => import('@/components/admin/BusinessDocumentForm.vue'),
         props: route => ({
           documentType: 'sale-return', action: 'edit', documentId: Number(route.params.id),
+          productType: route.query.productType || 'finished-product'
+        }),
+        meta: { requiresAuth: true, documentForm: true, permission: 'admin.sales.return.edit' }
+      },
+      {
+        path: 'sales/returns/:id',
+        name: 'admin-sales-return-view',
+        component: () => import('@/components/admin/BusinessDocumentForm.vue'),
+        props: route => ({
+          documentType: 'sale-return', action: 'view', documentId: Number(route.params.id),
           productType: route.query.productType || 'finished-product'
         }),
         meta: { requiresAuth: true, documentForm: true }
@@ -481,14 +491,14 @@ const routes = [
         name: 'admin-hr-qualification-create',
         component: () => import('@/views/admin/hr/QualificationForm.vue'),
         props: route => ({ mode: 'create', folderId: route.query.folderId || '' }),
-        meta: { requiresAuth: true }
+        meta: { requiresAuth: true, permission: 'admin.hr.qualification.create' }
       },
       {
         path: 'hr/qualifications/:id/edit',
         name: 'admin-hr-qualification-edit',
         component: () => import('@/views/admin/hr/QualificationForm.vue'),
         props: route => ({ mode: 'edit', qualificationId: route.params.id }),
-        meta: { requiresAuth: true }
+        meta: { requiresAuth: true, permission: 'admin.hr.qualification.edit' }
       },
       {
         path: 'hr/qualifications/:id',
