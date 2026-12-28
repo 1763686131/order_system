@@ -570,11 +570,11 @@
                   <div
                     class="goods-summary"
                     tabindex="0"
-                    :aria-describedby="goodsPreview?.data?.id === order.id ? goodsPreviewId : undefined"
+                    :aria-controls="goodsPreview?.data?.id === order.id ? goodsPreviewId : undefined"
                     @pointerenter="openGoodsPreview(order, $event)"
-                    @pointerleave="closeGoodsPreview"
+                    @pointerleave="scheduleCloseGoodsPreview"
                     @focus="openGoodsPreview(order, $event)"
-                    @blur="closeGoodsPreview"
+                    @blur="scheduleCloseGoodsPreview"
                     @keydown.esc.stop="closeGoodsPreview"
                   >
                     <strong class="goods-summary-name">
@@ -1218,13 +1218,14 @@
 
     <GoodsHoverTable
       v-if="goodsPreview"
+      :key="goodsPreview.data.id"
       :id="goodsPreviewId"
       :position="goodsPreview.position"
       title="商品明细"
       :subtitle="`共 ${goodsPreviewItems.length} 项`"
       :columns="goodsPreviewColumns"
       :rows="goodsPreviewRows"
-      :total-rows="goodsPreviewItems.length"
+      :page-size="goodsPreview.pageSize"
       :footer-values="goodsPreviewTotals"
       empty-text="暂无商品明细"
     />
@@ -2965,6 +2966,7 @@ const {
   preview: goodsPreview,
   previewId: goodsPreviewId,
   openPreview,
+  scheduleClosePreview: scheduleCloseGoodsPreview,
   closePreview: closeGoodsPreview
 } = useTableHoverPreview({ width: 600, hasTotals: true })
 
@@ -3015,7 +3017,7 @@ const goodsPreviewTotals = computed(() => {
   }
 })
 
-const goodsPreviewRows = computed(() => goodsPreviewItems.value.slice(0, goodsPreview.value?.limit).map(item => {
+const goodsPreviewRows = computed(() => goodsPreviewItems.value.map(item => {
   const quantity = formatGoodsPreviewValue(item.quantity)
   const unit = item.unit || ''
   const tax = getItemTaxAmount(item)

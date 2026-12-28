@@ -208,12 +208,13 @@
                   type="button"
                   class="attribute-summary-trigger"
                   :aria-label="`查看${item.productName}属性明细`"
-                  :aria-describedby="attributePreview?.data.id === item.id ? attributePreviewId : undefined"
+                  :aria-controls="attributePreview?.data.id === item.id ? attributePreviewId : undefined"
+                  :aria-expanded="attributePreview?.data.id === item.id"
                   aria-haspopup="dialog"
                   @pointerenter="openAttributePreview(item, $event)"
-                  @pointerleave="closeAttributePreview"
+                  @pointerleave="scheduleCloseAttributePreview"
                   @focus="openAttributePreview(item, $event)"
-                  @blur="closeAttributePreview"
+                  @blur="scheduleCloseAttributePreview"
                   @keydown.esc.stop="closeAttributePreview"
                   @click="openAttributeDetail(item)"
                 >
@@ -331,13 +332,14 @@
     />
     <GoodsHoverTable
       v-if="attributePreview"
+      :key="attributePreview.data.id"
       :id="attributePreviewId"
       :position="attributePreview.position"
       :title="`${attributePreview.data.productName} 属性明细`"
       :subtitle="`共 ${attributePreviewRows.length} 项`"
       :columns="attributePreviewColumns"
-      :rows="attributePreviewRows.slice(0, attributePreview.limit)"
-      :total-rows="attributePreviewRows.length"
+      :rows="attributePreviewRows"
+      :page-size="attributePreview.pageSize"
       empty-text="未设置属性"
     />
     <Teleport to="body">
@@ -749,8 +751,13 @@ const getAttributeRows = item => {
     }
   })
 }
-const { preview: attributePreview, previewId: attributePreviewId, openPreview, closePreview: closeAttributePreview } =
-  useTableHoverPreview({ width: 400 })
+const {
+  preview: attributePreview,
+  previewId: attributePreviewId,
+  openPreview,
+  closePreview: closeAttributePreview,
+  scheduleClosePreview: scheduleCloseAttributePreview
+} = useTableHoverPreview({ width: 400 })
 const attributePreviewColumns = [
   { key: 'name', label: '商品属性', width: '34%' },
   { key: 'retailPrice', label: '零售价格', width: '22%', numeric: true },

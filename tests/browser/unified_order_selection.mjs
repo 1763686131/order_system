@@ -179,25 +179,34 @@ const stockFixture = (productId, warehouseId, quantity, reservedQuantity) => ({
   productType: 'finished-product', productId, storeId: 1, warehouseId,
   quantity, reservedQuantity, availableQuantity: quantity - reservedQuantity
 })
+const extraHoverGoods = Array.from({ length: 11 }, (_, index) => ({
+  product_id: index + 3, goods_name: '分页商品 ' + (index + 3), unit: '件',
+  quantity: 1, packages: 1, price: 1, amount: 1, total_amount: 1
+}))
 if (goodsHoverCheck) {
-  orderData = orderData.map(order => ({
+  orderData = orderData.map((order, index) => ({
     ...order,
     order_goods: [
       { product_id: 1, goods_name: 'Blue tape', spec: 'BT-30', variant_name: '蓝色', unit: '卷',
         quantity: 3, packages: 2, price: 4.5, amount: 13.5, tax_rate: 13, total_amount: 15.26 },
       { product_id: 2, goods_name: 'Paper carton', spec: 'PC-10', unit: '件',
-        quantity: 1, packages: 1, price: 7, amount: 7, total_amount: 7 }
+        quantity: 1, packages: 1, price: 7, amount: 7, total_amount: 7 },
+      ...(index === 1 ? extraHoverGoods : [])
     ],
-    total_amount: 22.26
+    total_amount: index === 1 ? 33.26 : 22.26
   }))
 }
 const hoverStore = { id: 2, name: 'Other store', status: 'active' }
+const extraHoverAttributes = Array.from({ length: 11 }, (_, index) => ({
+  id: index + 3, name: '分页属性 ' + (index + 3), retailPrice: index + 3
+}))
 const hoverProduct = {
   id: 1, code: 'HOVER', name: 'Hover stock', warehouseId: 1, storeIds: [1, 2], unitId: 1,
   enableAttributes: true,
   attributeCombinations: [
     { id: 1, name: '蓝色', retailPrice: 12.5 },
-    { id: 2, name: '绿色', retailPrice: 0 }
+    { id: 2, name: '绿色', retailPrice: 0 },
+    ...extraHoverAttributes
   ]
 }
 const hoverBalance = (warehouseId, variantId, quantity, reservedQuantity, merged) => ({
@@ -483,6 +492,15 @@ const checkGoodsHover = async () => {
   const assertData = (actual, expected, message) => {
     assert(JSON.stringify(actual) === JSON.stringify(expected), message + ': ' + JSON.stringify(actual))
   }
+  const panelFor = table => table.closest('.goods-hover-table')
+  const pageButton = (table, label) => panelFor(table).querySelector('button[aria-label="' + label + '"]')
+  const move = (type, target, clientX, clientY, relatedTarget = null) => {
+    target.dispatchEvent(new PointerEvent(type, {
+      clientX, clientY, relatedTarget, pointerType: 'mouse',
+      bubbles: type === 'pointermove' || type === 'pointerdown'
+    }))
+  }
+  const hit = (clientX, clientY) => document.elementFromPoint(clientX, clientY)
   const hoverTable = async (target, anchor = target) => {
     assert(target && anchor, 'The hover trigger must render')
     target.scrollIntoView({ block: 'center', inline: 'center' })
@@ -490,35 +508,137 @@ const checkGoodsHover = async () => {
     const rect = target.getBoundingClientRect()
     const clientX = rect.left + rect.width / 2
     const clientY = rect.top + rect.height / 2
-    assert(target.contains(document.elementFromPoint(clientX, clientY)), 'The hover coordinates must hit ' + target.className)
-    anchor.dispatchEvent(new PointerEvent('pointerenter', { clientX, clientY, pointerType: 'mouse' }))
+    assert(target.contains(hit(clientX, clientY)), 'The hover coordinates must hit ' + target.className)
+    move('pointerenter', anchor, clientX, clientY)
     await settle()
-    const tooltip = document.getElementById(anchor.getAttribute('aria-describedby'))
-    assert(tooltip?.matches('.goods-hover-table[role="tooltip"]'), 'The trigger must describe the shared hover table')
+    const panel = document.getElementById(anchor.getAttribute('aria-controls'))
+    assert(panel?.matches('.goods-hover-table[role="region"]'),
+      'The trigger must expose the expanded shared hover panel')
     assert(document.querySelectorAll('.goods-hover-table').length === 1, 'Only the current hover table may be open')
-    const table = tooltip.querySelector('table')
+    const table = panel.querySelector('table')
     assert(table, 'The hover details must render as a table')
     return table
   }
   const assertClosed = async reason => {
     await settle()
+    for (let count = 0; count < 12 && document.querySelector('.goods-hover-table'); count++) await pause()
     assert(!document.querySelector('.goods-hover-table'), reason + ' must dismiss the hover table')
   }
-  const checkOrderPreview = async () => {
-    const summary = document.querySelector('.record-row .goods-summary')
+  const enterPanel = async (anchor, table) => {
+    const panel = panelFor(table)
+    const triggerRect = anchor.getBoundingClientRect()
+    const panelRect = panel.getBoundingClientRect()
+    const x = (Math.max(triggerRect.left, panelRect.left) + Math.min(triggerRect.right, panelRect.right)) / 2
+    const below = panelRect.top >= triggerRect.bottom
+    const panelEdge = below ? panelRect.top : panelRect.bottom
+    const gapY = (panelEdge + (below ? triggerRect.bottom : triggerRect.top)) / 2
+    const gapHit = hit(x, gapY)
+    move('pointerleave', anchor, x, gapY, gapHit)
+    move('pointermove', gapHit, x, gapY, anchor)
+    await frame()
+    const insideY = panelEdge + (below ? 8 : -8)
+    const insideHit = hit(x, insideY)
+    assert(panel.contains(insideHit), 'The floating panel must be hit-testable')
+    move('pointerenter', panel, x, insideY, gapHit)
+    move('pointermove', insideHit, x, insideY, gapHit)
+    for (let count = 0; count < 6; count++) await pause()
+    assert(panel.isConnected, 'Moving from a trigger across the gap and into its panel must keep it open')
+  }
+  const leavePanel = (table, origin = panelFor(table)) => {
+    const panel = panelFor(table)
+    const x = 2
+    const y = 2
+    const outside = hit(x, y)
+    assert(!panel.contains(outside), 'The test pointer must move outside the preview')
+    move('pointerleave', origin, x, y, outside)
+    move('pointermove', outside, x, y, origin)
+  }
+  const changePreviewPage = async (table, label) => {
+    const button = pageButton(table, label)
+    assert(button && !button.disabled, 'The hover footer must offer ' + label)
+    const rect = button.getBoundingClientRect()
+    const x = rect.left + rect.width / 2
+    const y = rect.top + rect.height / 2
+    const target = hit(x, y)
+    assert(button.contains(target), 'The hover footer pager must be clickable within the viewport')
+    move('pointermove', target, x, y)
+    move('pointerdown', target, x, y)
+    button.click()
+    await settle()
+    assert(table.isConnected, 'Clicking the pager must not dismiss the hover panel')
+  }
+  const checkPreviewPages = async (anchor, table, expected, message) => {
+    const panel = panelFor(table)
+    await enterPanel(anchor, table)
+    const firstPageSize = rows(table).length
+    assert(firstPageSize === 6, message + ' must show six rows per page in a roomy viewport')
+    const totals = table.tFoot?.textContent
+    const nextButton = pageButton(table, '下一页')
+    const nextButtonPosition = nextButton.getBoundingClientRect()
+    assert(nextButtonPosition.right > panel.getBoundingClientRect().right - 16, 'The next arrow must sit at the right edge of the footer')
+    assert(pageButton(table, '上一页').disabled, message + ' must start at page one')
+    for (let start = 0; start < expected.length; start += firstPageSize) {
+      const end = Math.min(start + firstPageSize, expected.length)
+      assertData(rows(table), expected.slice(start, end), message + ' at row ' + (start + 1))
+      const left = expected.length - end
+      if (left) {
+        assert(panel.textContent.includes('另有 ' + left + ' 项'), message + ' must show the remaining row count')
+        await changePreviewPage(table, '下一页')
+      }
+    }
+    assert(nextButton.disabled, message + ' must stop at the last page')
+    assert(Math.abs(nextButton.getBoundingClientRect().top - nextButtonPosition.top) < 1,
+      message + ' must keep the pager in place on a short final page')
+    assert(table.tFoot?.textContent === totals, message + ' must preserve full-table totals while paging')
+    await changePreviewPage(table, '上一页')
+    assertData(rows(table), expected.slice(firstPageSize, firstPageSize * 2), message + ' must page backward')
+    leavePanel(table)
+    await assertClosed('Leaving ' + message)
+  }
+  const checkKeyboardPreview = async anchor => {
+    const keydown = (target, key) => target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    anchor.focus({ preventScroll: true, focusVisible: true })
+    await settle()
+    const table = document.getElementById(anchor.getAttribute('aria-controls'))?.querySelector('table')
+    assert(table, 'Initial keyboard focus on a long order must open the preview')
+    const next = pageButton(table, '下一页')
+    keydown(anchor, 'Tab')
+    await settle()
+    assert(document.activeElement === next, 'Tab must enter the first available hover pager button')
+    next.click()
+    await settle()
+    assert(rows(table)[0][0] === '分页商品 7', 'The focused pager button must advance the goods page')
+    keydown(document.activeElement, 'Escape')
+    await assertClosed('Escape from the pager')
+    assert(document.activeElement === anchor, 'Escape must restore focus to the preview trigger')
+    anchor.blur()
+  }
+  const checkOrderPreview = async (checkKeyboard = false) => {
+    const summary = findOrderRow(1)?.querySelector('.goods-summary')
     for (const selector of ['.goods-summary-name', '.goods-count-badge']) {
       const table = await hoverTable(summary?.querySelector(selector), summary)
       assertData(headers(table), ['商品名称', '型号编码', '属性/规格', '数量', '件数', '单价', '未税金额', '税率 / 税额', '含税金额'], 'Order preview columns')
       assertData(rows(table)[0], ['Blue tape', 'BT-30', '蓝色', '3 卷', '2', '¥4.50', '¥13.50', '13% / ¥1.76', '¥15.26'], 'Order preview values')
       assert(rows(table).length === 2 && rows(table)[1][2] === '无' &&
         table.tFoot?.textContent.includes('合计'), 'Order preview must include each line and the totals')
-      if (selector === '.goods-summary-name') {
-        summary.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }))
-        await assertClosed('Moving outside the order summary')
-      }
+      assert(!pageButton(table, '下一页'), 'Short orders must not display pagination')
+      leavePanel(table, summary)
+      await assertClosed('Moving outside the order preview')
     }
+    const longSummary = findOrderRow(2)?.querySelector('.goods-summary')
+    const target = longSummary?.querySelector('.goods-summary-name')
+    const table = await hoverTable(target, longSummary)
+    const expected = [
+      ...rows(table).slice(0, 2),
+      ...extraHoverGoods.map(item => [item.goods_name, '-', '无', '1 件', '1', '¥1.00', '¥1.00', '—', '¥1.00'])
+    ]
+    assert(table.tFoot?.textContent.includes('¥33.26'), 'Sales totals must include rows after the first page')
+    await checkPreviewPages(longSummary, table, expected, 'the order goods preview')
+    if (checkKeyboard) await checkKeyboardPreview(longSummary)
+    const reopened = await hoverTable(target, longSummary)
+    assertData(rows(reopened), expected.slice(0, 6), 'Reopening order goods must reset to the first page')
   }
-  await checkOrderPreview()
+  await checkOrderPreview(true)
   await router.push('/logistics')
   await waitForOrders()
   await assertClosed('Switching to logistics')
@@ -534,11 +654,16 @@ const checkGoodsHover = async () => {
     ['蓝色', '12.50 元', blueQuantity + ' 件', blueAvailable + ' 件'],
     ['绿色', '0.00 元', greenQuantity + ' 件', greenAvailable + ' 件']
   ]
-  const checkAttributePreview = async (expected, message) => {
+  const withExtraAttributes = (base, quantity, available) => [
+    ...base, ...extraHoverAttributes.map(item => [item.name, item.retailPrice.toFixed(2) + ' 元', quantity + ' 件', available + ' 件'])
+  ]
+  const checkAttributePreview = async (expected, message, selector, paginate = false) => {
     for (let count = 0; count < 100 && !attributeTrigger(); count++) await pause()
-    const table = await hoverTable(attributeTrigger())
+    const trigger = attributeTrigger()
+    const table = await hoverTable(trigger?.querySelector(selector), trigger)
     assertData(headers(table), ['商品属性', '零售价格', '在库数量', '可用数量'], 'Inventory preview columns')
-    assertData(rows(table), expected, message)
+    assertData(rows(table), expected.slice(0, 6), message)
+    if (paginate) await checkPreviewPages(trigger, table, expected, message)
   }
   const checkAttributeDetail = async expected => {
     attributeTrigger().click()
@@ -551,27 +676,31 @@ const checkGoodsHover = async () => {
   }
 
   await router.push('/inventory')
-  await checkAttributePreview(expectedAttributes(100, 85, 100, 85), 'Finished attributes share merged stock')
+  const finished = withExtraAttributes(expectedAttributes(100, 85, 100, 85), 100, 85)
+  await checkAttributePreview(finished, 'Finished attributes share merged stock', '.attribute-summary-name', true)
+  await checkAttributePreview(finished, 'Reopening finished attributes must reset to the first page', '.attribute-summary-price')
   const warehouse = [...document.querySelectorAll('.inventory-list-page select')]
     .find(select => [...select.options].some(option => option.textContent === 'First warehouse'))
   warehouse.value = '1'
   warehouse.dispatchEvent(new Event('change', { bubbles: true }))
   await assertClosed('Changing the warehouse filter')
-  const filteredFinished = expectedAttributes(30, 25, 30, 25)
-  await checkAttributePreview(filteredFinished, 'Finished attributes share only the selected warehouse stock')
+  const filteredFinished = withExtraAttributes(expectedAttributes(30, 25, 30, 25), 30, 25)
+  await checkAttributePreview(filteredFinished, 'Finished attributes share only the selected warehouse stock', '.attribute-summary-price')
   await checkAttributeDetail(filteredFinished)
 
   await router.push('/materials')
-  await checkAttributePreview(expectedAttributes(18, 13, 19, 16), 'Raw material attributes hold independent stock')
+  const raw = withExtraAttributes(expectedAttributes(18, 13, 19, 16), 0, 0)
+  await checkAttributePreview(raw, 'Raw material attributes hold independent stock', '.attribute-summary-price', true)
+  await checkAttributePreview(raw, 'Reopening raw material prices must reset to the first page', '.attribute-summary-name')
   const otherStore = [...document.querySelectorAll('.inventory-list-page .store-tab')]
     .find(button => button.textContent.trim() === hoverStore.name)
   otherStore.click()
   await assertClosed('Changing the store filter')
-  const filteredRaw = expectedAttributes(11, 8, 16, 13)
-  await checkAttributePreview(filteredRaw, 'Raw material attributes hold only the selected store stock')
+  const filteredRaw = withExtraAttributes(expectedAttributes(11, 8, 16, 13), 0, 0)
+  await checkAttributePreview(filteredRaw, 'Raw material attributes hold only the selected store stock', '.attribute-summary-name')
   await checkAttributeDetail(filteredRaw)
   assert(!results.errors.length, 'Hover previews must not report runtime errors')
-  results.checks = ['sales and logistics name/count hover', 'scroll and navigation dismiss', 'merged and independent attributes with warehouse/store filters', 'click attribute detail']
+  results.checks = ['sales and logistics name/count hover', 'three-page goods, attribute and retail price previews', 'hover handoff and outside dismissal', 'Tab and Escape from the hover pager', 'scroll and navigation dismiss', 'merged and independent attributes with warehouse/store filters', 'click attribute detail']
 }
 const findOrderRow = id => [...document.querySelectorAll('.record-row')].find(row =>
   row.querySelector('[data-column-key="order-number"]')?.textContent.trim() === 'TEST-' + id
@@ -1632,7 +1761,9 @@ try {
     }
     console.log(scenario + ': ' + (result || stderr.slice(-3000)))
     if (!result || result === 'pending' || !JSON.parse(result).pass) process.exitCode = 1
-    await send('Browser.close')
+    // Chromium can close the page socket before replying to Browser.close.
+    socket.send(JSON.stringify({ id: ++nextId, method: 'Browser.close' }))
+    await Promise.race([closed, new Promise(resolve => setTimeout(resolve, 1500).unref())])
   } finally {
     socket?.close()
     if (child.exitCode === null) child.kill()
