@@ -1651,6 +1651,8 @@ def _ensure_stock_inbound_schema(conn):
                 purchase_order_id INTEGER,
                 document_source TEXT NOT NULL DEFAULT 'production',
                 source_material_outbound_id INTEGER,
+                source_material_outbound_no TEXT NOT NULL DEFAULT '',
+                needs_completion INTEGER NOT NULL DEFAULT 0,
                 workshop TEXT,
                 inspector TEXT,
                 quality_no TEXT,
@@ -1698,6 +1700,10 @@ def _ensure_stock_inbound_schema(conn):
                 )
         if 'source_material_outbound_id' not in inbound_columns:
             cursor.execute('ALTER TABLE stock_inbounds ADD COLUMN source_material_outbound_id INTEGER')
+        if 'source_material_outbound_no' not in inbound_columns:
+            cursor.execute("ALTER TABLE stock_inbounds ADD COLUMN source_material_outbound_no TEXT NOT NULL DEFAULT ''")
+        if 'needs_completion' not in inbound_columns:
+            cursor.execute('ALTER TABLE stock_inbounds ADD COLUMN needs_completion INTEGER NOT NULL DEFAULT 0')
         if 'procurement_audited_by' not in inbound_columns:
             cursor.execute('ALTER TABLE stock_inbounds ADD COLUMN procurement_audited_by TEXT')
         if 'procurement_audited_at' not in inbound_columns:
@@ -2242,6 +2248,7 @@ def _ensure_material_outbound_schema(conn):
                 finished_warehouse_name TEXT NOT NULL DEFAULT '',
                 finished_remark TEXT NOT NULL DEFAULT '',
                 finished_linked INTEGER NOT NULL DEFAULT 1,
+                legacy_finished_lines TEXT NOT NULL DEFAULT '[]',
                 delete_requested_by INTEGER,
                 delete_requested_at TEXT,
                 updated_at TEXT
@@ -2263,6 +2270,7 @@ def _ensure_material_outbound_schema(conn):
             "finished_warehouse_name": "TEXT NOT NULL DEFAULT ''",
             "finished_remark": "TEXT NOT NULL DEFAULT ''",
             "finished_linked": "INTEGER NOT NULL DEFAULT 1",
+            "legacy_finished_lines": "TEXT NOT NULL DEFAULT '[]'",
             "delete_requested_by": "INTEGER",
             "delete_requested_at": "TEXT",
         }
@@ -2307,6 +2315,21 @@ def _ensure_material_outbound_schema(conn):
                       FROM material_outbounds AS outbound
                       WHERE outbound.finished_inbound_id = stock_inbounds.id
                         AND outbound.finished_linked = 1
+                  )
+                """
+            )
+        if {"source_material_outbound_id", "source_material_outbound_no"}.issubset(inbound_columns):
+            cursor.execute(
+                """
+                UPDATE stock_inbounds
+                SET source_material_outbound_no = (
+                    SELECT outbound.document_no FROM material_outbounds AS outbound
+                    WHERE outbound.id = stock_inbounds.source_material_outbound_id
+                )
+                WHERE source_material_outbound_no = ''
+                  AND EXISTS (
+                      SELECT 1 FROM material_outbounds AS outbound
+                      WHERE outbound.id = stock_inbounds.source_material_outbound_id
                   )
                 """
             )

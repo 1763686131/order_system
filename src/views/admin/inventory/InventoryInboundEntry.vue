@@ -38,7 +38,7 @@ const entry = ref(null)
 const loading = ref(props.mode === 'edit')
 const loadError = ref('')
 const pageTitle = computed(() => props.mode === 'edit'
-  ? '修改成品入库单'
+  ? (entry.value?.data.needsCompletion ? '补齐成品入库单' : '修改成品入库单')
   : `新建${labels.get(props.type) || ''}入库单`)
 const entryKey = computed(() => props.mode === 'edit' ? `edit:${props.id}` : `new:${props.type}`)
 
@@ -60,17 +60,22 @@ async function loadEntry() {
       if (controller.signal.aborted) return
       if (!data || Number(data.id) !== id) throw new Error('未找到该入库单。')
 
-      const warehouseIds = Array.isArray(data.items) && data.items.length
-        ? data.items.map(item => item.warehouseId || data.warehouseId)
-        : [data.warehouseId]
-      if (!canAccessScope(userStore, 'store', data.storeId)
-          || warehouseIds.some(warehouseId => !canAccessScope(userStore, 'warehouse', warehouseId))) {
-        throw new Error('无权访问该入库单所属门店或仓库。')
-      }
       if (!['draft', 'pending', 'reviewing'].includes(data.status)
           || data.type !== 'finished-product' || data.documentSource !== 'production'
           || data.purchaseOrderId || data.procurementAuditedAt || Number(data.payableCount) > 0) {
         throw new Error('只有尚未审核且不关联采购订单的成品生产入库单可以在这里修改。')
+      }
+
+      const itemWarehouses = (Array.isArray(data.items) ? data.items : [])
+        .map(item => item.warehouseId || data.warehouseId)
+      const unassigned = data.needsCompletion === true && data.sourceMaterialOutboundId && !data.warehouseId
+      const warehouseIds = data.sourceMaterialOutboundId
+        ? [data.warehouseId, ...itemWarehouses].filter(Boolean)
+        : (itemWarehouses.length ? itemWarehouses : [data.warehouseId])
+      if (!canAccessScope(userStore, 'store', data.storeId)
+          || (!unassigned && !warehouseIds.length)
+          || warehouseIds.some(warehouseId => !canAccessScope(userStore, 'warehouse', warehouseId))) {
+        throw new Error('无权访问该入库单所属门店或仓库。')
       }
       entry.value = { type: data.type, mode: 'edit', data }
     }

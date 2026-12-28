@@ -35,7 +35,9 @@ def _serialize(row):
     return {
         "id": item["id"],
         "type": item["notification_type"],
-        "typeLabel": "单据审核" if item["notification_type"] == "audit" else "系统通知",
+        "typeLabel": "单据待补齐" if item["document_type"] == "production_inbound_completion" else (
+            "单据审核" if item["notification_type"] == "audit" else "系统通知"
+        ),
         "title": item["title"],
         "preview": item["content"],
         "documentType": item["document_type"],

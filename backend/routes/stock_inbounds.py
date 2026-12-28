@@ -35,6 +35,7 @@ stock_inbounds_bp = Blueprint(
 
 _write_lock = threading.Lock()
 _MONEY_QUANT = Decimal('0.01')
+_INBOUND_ENTRY_PERMISSION = ADMIN_ROUTE_BRANCH_PERMISSIONS['inventory']['stock_in']
 
 _SUPPLIER_READ_PERMISSIONS = (
     'admin.route.purchase.suppliers', 'admin.route.purchase.orders',
@@ -141,12 +142,57 @@ def _clean_text(value, max_length=None):
     return text[:max_length] if max_length else text
 
 
-def _check_inbound_scope(conn, row):
-    warehouse_ids = {
-        item['warehouse_id'] or row['warehouse_id']
-        for item in conn.execute('SELECT warehouse_id FROM stock_inbound_items WHERE inbound_id = ?', (row['id'],))
-    }
-    check_scope(row['store_id'], list(warehouse_ids or {row['warehouse_id']}))
+def _has_outbound_source(row):
+    return 'source_material_outbound_id' in row.keys() and row['source_material_outbound_id'] is not None
+
+
+def _inbound_warehouse_ids(conn, row, items=None):
+    if items is None:
+        items = conn.execute('SELECT warehouse_id FROM stock_inbound_items WHERE inbound_id = ?', (row['id'],))
+    header = row['warehouse_id']
+    warehouse_ids = {item['warehouse_id'] or header for item in items} or {header}
+    if _has_outbound_source(row):
+        if header is not None:
+            warehouse_ids.add(header)
+        elif row['status'] in ('draft', 'cancelled'):
+            # A freshly generated document has not been assigned to any warehouse yet.
+            warehouse_ids.discard(None)
+    return warehouse_ids
+
+
+def _check_inbound_scope(conn, row, items=None):
+    if _has_outbound_source(row) and not admin_permission_granted(_INBOUND_ENTRY_PERMISSION):
+        raise FinanceError('无权访问库存入库记录', 403)
+    check_scope(row['store_id'], _inbound_warehouse_ids(conn, row, items))
+
+
+def _require_reviewed_outbound(conn, row):
+    if not _has_outbound_source(row):
+        return
+    outbound = conn.execute(
+        'SELECT status, store_id, finished_linked, finished_inbound_id FROM material_outbounds WHERE id = ?',
+        (row['source_material_outbound_id'],),
+    ).fetchone()
+    if (not outbound or outbound['status'] != 'reviewed' or not outbound['finished_linked']
+            or outbound['store_id'] != row['store_id'] or outbound['finished_inbound_id'] != row['id']):
+        raise FinanceError('来源原材料出库单未审核或未选择关联成品入库，不能处理此单据', 409)
+
+
+def _finish_inbound_change(conn, row, response):
+    if _has_outbound_source(row):
+        # Refresh the linked outbound on open touch screens only after the write is visible.
+        from routes.material_outbounds import broadcast_material_outbound_event
+
+        conn.commit()
+        broadcast_material_outbound_event('finished-inbound-changed', outbound_id=row['source_material_outbound_id'])
+    return jsonify(response)
+
+
+def _active_warehouse_in_store(conn, warehouse_id, store_id):
+    return bool(conn.execute(
+        "SELECT 1 FROM warehouses WHERE id = ? AND store_id = ? AND COALESCE(status, 'active') = 'active'",
+        (warehouse_id, store_id),
+    ).fetchone())
 
 
 def _supplier_response(row, conn):
@@ -495,14 +541,36 @@ def _normalize_items(
     return normalized
 
 
-def _document_values(conn, data, existing=None, for_post=False):
+def inbound_needs_completion(conn, row, items=None):
+    if not _has_outbound_source(row) or row['status'] != 'draft':
+        return False
+    if 'needs_completion' in row.keys() and row['needs_completion']:
+        return True
+    # Older generated drafts did not have a separate stage. Keep their contents,
+    # but distinguish unfinished drafts from receipts that were already submitted.
+    if not row['document_date'] or not _active_warehouse_in_store(conn, row['warehouse_id'], row['store_id']):
+        return True
+    if items is None:
+        items = conn.execute('SELECT * FROM stock_inbound_items WHERE inbound_id = ?', (row['id'],)).fetchall()
+    try:
+        normalized = _normalize_items(
+            conn, 'finished-product', [dict(item) for item in items], require_valid=True,
+            default_warehouse_id=row['warehouse_id'],
+        )
+    except ValueError:
+        return True
+    return any(not _active_warehouse_in_store(conn, warehouse_id, row['store_id'])
+               for warehouse_id in {item['warehouse_id'] for item in normalized} - {row['warehouse_id']})
+
+
+def _document_values(conn, data, existing=None, for_post=False, require_complete=False):
     existing = existing or {}
     receipt_type = _type(data.get('type', data.get('receiptType', existing.get('receipt_type'))))
     previous_status = existing.get('status', 'draft')
     status = _status(data.get('status', 'draft' if previous_status == 'rejected' else previous_status))
     if for_post:
         status = 'reviewed'
-    require_valid = for_post or _is_audited(status)
+    require_valid = require_complete or for_post or _is_audited(status)
     document_date = _clean_text(data.get('documentDate', data.get('document_date', existing.get('document_date', ''))), 20)
     if not document_date:
         raise ValueError('请选择单据日期')
@@ -526,6 +594,8 @@ def _document_values(conn, data, existing=None, for_post=False):
     )
     if previous_source_outbound_id is not None and source_key_was_sent and source_material_outbound_id != previous_source_outbound_id:
         raise ValueError('自动生成的成品入库来源不可修改')
+    if previous_source_outbound_id is None and source_material_outbound_id is not None:
+        raise ValueError('关联成品入库单只能由原材料出库审核生成')
     source_value = data.get(
         'documentSource',
         data.get('document_source', existing.get('document_source')),
@@ -579,6 +649,8 @@ def _document_values(conn, data, existing=None, for_post=False):
         raise ValueError('目标仓库不存在')
     if warehouse['store_id'] != store_id:
         raise ValueError('目标仓库必须属于单据门店')
+    if source_material_outbound_id is not None and not _active_warehouse_in_store(conn, warehouse_id, store_id):
+        raise ValueError('目标仓库已停用，请重新选择入库仓库')
     check_scope(store_id, [warehouse_id])
     items = _normalize_items(
         conn,
@@ -605,6 +677,9 @@ def _document_values(conn, data, existing=None, for_post=False):
         warehouse = conn.execute('SELECT store_id FROM warehouses WHERE id = ?', (item['warehouse_id'],)).fetchone()
         if not warehouse or warehouse['store_id'] != store_id:
             raise ValueError('明细仓库必须属于单据门店')
+        if (source_material_outbound_id is not None and item['warehouse_id'] != warehouse_id
+                and not _active_warehouse_in_store(conn, item['warehouse_id'], store_id)):
+            raise ValueError('明细仓库已停用，请重新选择入库仓库')
     check_scope(store_id, [item['warehouse_id'] for item in items])
     if require_valid and not any(item['received_qty'] > 0 for item in items):
         raise ValueError('审核至少需要 1 条有效物料明细')
@@ -789,11 +864,13 @@ def _serialize_document(conn, row, include_items=True):
     document['purchaseOrderId'] = document.pop('purchase_order_id', None)
     source_outbound_id = document.pop('source_material_outbound_id', None)
     document['sourceMaterialOutboundId'] = source_outbound_id
+    source_outbound_no = document.pop('source_material_outbound_no', '')
     source_outbound = conn.execute(
         'SELECT document_no FROM material_outbounds WHERE id = ?',
         (source_outbound_id,),
-    ).fetchone() if source_outbound_id is not None else None
-    document['sourceMaterialOutboundNo'] = source_outbound['document_no'] if source_outbound else ''
+    ).fetchone() if source_outbound_id is not None and not source_outbound_no else None
+    document['sourceMaterialOutboundNo'] = source_outbound_no or (source_outbound['document_no'] if source_outbound else '')
+    document.pop('needs_completion', None)
     document['documentSource'] = document.pop('document_source', 'other')
     document['settlementType'] = document.pop('settlement_type', 'none')
     document['settlementRemark'] = document.pop('settlement_remark', '')
@@ -816,6 +893,7 @@ def _serialize_document(conn, row, include_items=True):
         document['attachments'] = json.loads(document.get('attachments') or '[]')
     except (TypeError, ValueError):
         document['attachments'] = []
+    items = None
     if include_items:
         items = conn.execute(
             'SELECT * FROM stock_inbound_items WHERE inbound_id = ? ORDER BY line_no, id',
@@ -851,6 +929,7 @@ def _serialize_document(conn, row, include_items=True):
             document['supplierName'] = '、'.join(dict.fromkeys(
                 item['supplierName'] for item in document['items'] if item['supplierName']
             ))
+    document['needsCompletion'] = inbound_needs_completion(conn, row, items)
     document['financialStatus'] = (
         'payable_confirmed' if document['payableCount'] else
         'not_required' if document['procurementAuditedAt'] and document['settlementType'] == 'none' else
@@ -869,6 +948,9 @@ def _post_saved_inbound(conn, row, values):
         raise FinanceError('只有待审核单据可以审核', 409)
     if is_independent_purchase(row):
         raise FinanceError('请在采购订单中审核独立入库单', 409)
+    _require_reviewed_outbound(conn, row)
+    if inbound_needs_completion(conn, row, values['_items']):
+        raise FinanceError('请先在入库记录补齐成品入库单并提交审核', 409)
     if _inbound_has_stock_movements(conn, row):
         raise FinanceError('该单据已有库存流水，请先检查数据状态', 409)
     checked = _document_values(conn, values, existing=values, for_post=True)
@@ -894,6 +976,8 @@ def _post_saved_inbound(conn, row, values):
         post_inbound_payables(conn, audited, items)
     _update_purchase_receipts(conn, audited['purchase_order_id'], items, direction=1)
     complete_audit_notifications(conn, 'stock_inbound', inbound_id)
+    if audited['receipt_type'] == 'finished-product' and audited['document_source'] == 'production':
+        complete_audit_notifications(conn, 'production_inbound', inbound_id)
     return audited
 
 
@@ -918,13 +1002,15 @@ def _notify_inbound_audit(conn, row, warehouse_ids, event_version='submitted'):
     procurement = is_independent_purchase(row)
     production = row['receipt_type'] == 'finished-product' and row['document_source'] == 'production'
     recipient_scope = [('store', row['store_id'])]
+    if production and row['warehouse_id'] is not None:
+        warehouse_ids = set(warehouse_ids) | {row['warehouse_id']}
     recipient_scope.extend(('warehouse', warehouse_id) for warehouse_id in warehouse_ids)
     create_audit_notifications(
         conn,
         'purchase_inbound' if procurement else ('production_inbound' if production else 'stock_inbound'),
         row['id'], row['document_no'],
         event_version=event_version,
-        recipient_scope=recipient_scope if procurement else None,
+        recipient_scope=recipient_scope if procurement or production else None,
     )
 
 
@@ -932,6 +1018,7 @@ def _complete_inbound_audit_notifications(conn, inbound_id):
     complete_audit_notifications(conn, 'purchase_inbound_correction', inbound_id)
     complete_audit_notifications(conn, 'stock_inbound', inbound_id)
     complete_audit_notifications(conn, 'production_inbound', inbound_id)
+    complete_audit_notifications(conn, 'production_inbound_completion', inbound_id)
     complete_audit_notifications(conn, 'purchase_inbound', inbound_id)
 
 
@@ -1244,9 +1331,15 @@ def list_stock_inbounds():
         if status:
             sql += ' AND status = ?'
             params.append('rejected' if status == 'rejected' else _status(status))
+        if not admin_permission_granted(_INBOUND_ENTRY_PERMISSION):
+            sql += ' AND source_material_outbound_id IS NULL'
         sql += ' ORDER BY id DESC'
         rows = conn.execute(sql, params).fetchall()
-        return jsonify([_serialize_document(conn, row) for row in rows])
+        user = get_current_user()
+        return jsonify([
+            _serialize_document(conn, row) for row in rows if not _has_outbound_source(row)
+            or all(can_access_scope(user, 'warehouse', warehouse_id) for warehouse_id in _inbound_warehouse_ids(conn, row))
+        ])
 
 
 @stock_inbounds_bp.route('/stock-inbounds/<int:inbound_id>', methods=['GET'])
@@ -1324,7 +1417,14 @@ def update_stock_inbound(inbound_id):
                 old_row, old_values = _existing_values(conn, inbound_id)
                 if not old_row:
                     return jsonify({'success': False, 'message': '入库单不存在'}), 404
-                check_scope(old_row['store_id'], [item['warehouse_id'] for item in old_values['_items']])
+                linked_production = _has_outbound_source(old_row)
+                if linked_production:
+                    _check_inbound_scope(conn, old_row, old_values['_items'])
+                    _require_reviewed_outbound(conn, old_row)
+                    if old_row['status'] != 'draft' or (requested_status and requested_status != 'draft'):
+                        raise FinanceError('只能提交待补齐或待审核的关联成品入库单', 409)
+                else:
+                    check_scope(old_row['store_id'], [item['warehouse_id'] for item in old_values['_items']])
                 _check_purchase_execution_permission(old_row)
                 replay, token = idempotent_result(conn, f'inbound:{inbound_id}:update', data)
                 if replay:
@@ -1335,7 +1435,7 @@ def update_stock_inbound(inbound_id):
                 if _is_audited(old_row['status']):
                     return jsonify({'success': False, 'message': '已审核单据不可修改'}), 409
                 check_version(data, old_row)
-                values = _document_values(conn, data, existing=old_values)
+                values = _document_values(conn, data, existing=old_values, require_complete=linked_production)
                 _check_purchase_execution_permission(values)
                 if values.get('purchase_order_id') != old_row['purchase_order_id']:
                     raise ValueError('不能修改入库批次关联的采购订单')
@@ -1344,6 +1444,8 @@ def update_stock_inbound(inbound_id):
                 should_post = values['status'] == 'draft' and bool(values['purchase_order_id'])
                 reason = _check_receipt_difference(conn, values, data) if should_post else None
                 now = _now()
+                if linked_production and values['document_no'] != old_row['document_no']:
+                    raise ValueError('关联成品入库单编号不可修改')
                 document_no = old_row['document_no'] if old_row['purchase_order_id'] or old_row['purchase_review'] else values['document_no'] or old_row['document_no']
                 _validate_document_number(conn, document_no, values.get('purchase_order_id'), inbound_id)
                 conn.execute(
@@ -1369,17 +1471,19 @@ def update_stock_inbound(inbound_id):
                     "UPDATE stock_inbounds SET settlement_type = ?, settlement_remark = ?, over_receipt_reason = ?, version = version + 1 WHERE id = ?",
                     (values['settlement_type'], values['settlement_remark'], reason, inbound_id),
                 )
+                if linked_production:
+                    conn.execute('UPDATE stock_inbounds SET needs_completion = 0 WHERE id = ?', (inbound_id,))
                 _insert_items(conn, inbound_id, values['receipt_type'], values['items'])
                 row = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
                 if should_post:
                     row, saved_values = _existing_values(conn, inbound_id)
                     row = _post_saved_inbound(conn, row, saved_values)
-                elif is_independent_purchase(row):
+                elif linked_production or is_independent_purchase(row):
                     _complete_inbound_audit_notifications(conn, inbound_id)
                     if row['status'] == 'draft':
                         _notify_inbound_audit(conn, row, {item['warehouse_id'] for item in values['items']},
                                               event_version=f"edit:{row['version']}")
-                return jsonify(save_operation(conn, token, {
+                return _finish_inbound_change(conn, row, save_operation(conn, token, {
                     'success': True,
                     'message': '进货单保存成功，实收数量已入库' if should_post else '入库单更新成功',
                     'stockIn': _serialize_document(conn, row),
@@ -1404,6 +1508,8 @@ def cancel_stock_inbound(inbound_id):
                 if not row:
                     return jsonify({'success': False, 'message': '入库单不存在'}), 404
                 _check_inbound_scope(conn, row)
+                if _has_outbound_source(row):
+                    raise FinanceError('关联成品入库单不能单独作废或删除；请在原材料出库反审核后重审调整', 409)
                 check_version(data, row)
                 if _is_audited(row['status']):
                     return jsonify({'success': False, 'message': '已审核单据不能直接删除，请先反审核'}), 409
@@ -1566,16 +1672,11 @@ def restart_stock_inbound(inbound_id):
                 if not row:
                     return jsonify({'success': False, 'message': '入库单不存在'}), 404
                 _check_inbound_scope(conn, row)
+                if _has_outbound_source(row):
+                    raise FinanceError('关联成品入库单不能单独重新启用；请重新审核来源原材料出库单', 409)
                 check_version(data, row)
                 if row['status'] != 'cancelled':
                     return jsonify({'success': False, 'message': '只有已红冲单据可以重新启用'}), 409
-                source_outbound_id = row['source_material_outbound_id'] if 'source_material_outbound_id' in row.keys() else None
-                if source_outbound_id:
-                    source_outbound = conn.execute(
-                        'SELECT status FROM material_outbounds WHERE id = ?', (source_outbound_id,),
-                    ).fetchone()
-                    if not source_outbound or source_outbound['status'] != 'reviewed':
-                        raise ValueError('来源原材料出库单尚未审核，不能单独重新启用成品入库单')
                 now = _now()
                 conn.execute(
                     "UPDATE stock_inbounds SET status = 'draft', version = version + 1, updated_at = ? WHERE id = ?",
@@ -1619,6 +1720,10 @@ def audit_stock_inbound(inbound_id):
                     raise FinanceError('关联采购订单的入库已在保存时自动入账，无需重复审核', 409)
                 if is_independent_purchase(row):
                     raise FinanceError('请在采购订单中审核独立入库单', 409)
+                if _has_outbound_source(row) and not _is_audited(row['status']):
+                    _require_reviewed_outbound(conn, row)
+                    if inbound_needs_completion(conn, row, values['_items']):
+                        raise FinanceError('请先在入库记录补齐成品入库单并提交审核', 409)
                 replay, token = idempotent_result(conn, f'inbound:{inbound_id}:audit', data)
                 if replay:
                     return jsonify(replay)
@@ -1626,7 +1731,7 @@ def audit_stock_inbound(inbound_id):
                     return jsonify(save_operation(conn, token, {'success': True, 'stockIn': _serialize_document(conn, row)}))
                 check_version(data, row)
                 audited_row = _post_saved_inbound(conn, row, values)
-                return jsonify(save_operation(conn, token, {
+                return _finish_inbound_change(conn, audited_row, save_operation(conn, token, {
                     'success': True,
                     'message': '入库单审核成功，库存已更新',
                     'stockIn': _serialize_document(conn, audited_row),
@@ -1687,9 +1792,9 @@ def reverse_audit_stock_inbound(inbound_id):
                 _complete_inbound_audit_notifications(conn, inbound_id)
                 _notify_inbound_audit(
                     conn, updated, {item['warehouse_id'] or row['warehouse_id'] for item in item_rows},
-                    event_version=f"reverse:{now}",
+                    event_version=f"reverse:v{updated['version']}" if _has_outbound_source(updated) else f"reverse:{now}",
                 )
-                return jsonify(save_operation(conn, token, {
+                return _finish_inbound_change(conn, updated, save_operation(conn, token, {
                     'success': True,
                     'message': '入库单已反审核，库存已回退',
                     'stockIn': _serialize_document(conn, updated),

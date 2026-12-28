@@ -4,7 +4,7 @@
       <div class="stock-in-heading">
         <PackagePlus :size="19" aria-hidden="true" />
         <h2 :id="modalTitleId">{{ isEdit ? '编辑入库单' : '新建入库单' }}</h2>
-        <span :class="['status-pill', `status-${form.status}`]">{{ statusLabel }}</span>
+        <span :class="['status-pill', `status-${completionPending ? 'incomplete' : form.status}`]">{{ statusLabel }}</span>
       </div>
       <button class="btn icon-button" type="button" aria-label="关闭入库单" title="关闭入库单" :disabled="saving" @click="requestClose">
         <X :size="18" aria-hidden="true" />
@@ -15,7 +15,8 @@
       <div class="field-stack">
         <label class="form-field" :class="{ invalid: errors.storeId }">
           <span>门店 <em>*</em></span>
-          <select v-model="form.storeId" :disabled="saving || loadingOptions || (isEdit && selectedStoreUnavailable)" @change="handleStoreChange">
+          <input v-if="isLinkedInbound" :value="selectedStoreName || `门店 ${form.storeId}`" readonly />
+          <select v-else v-model="form.storeId" :disabled="saving || loadingOptions || (isEdit && selectedStoreUnavailable)" @change="handleStoreChange">
             <option value="">请选择门店</option>
             <option v-if="isEdit && selectedStoreUnavailable" :value="form.storeId" disabled>{{ selectedStoreName || `门店 ${form.storeId}` }}（当前单据门店）</option>
             <option v-for="store in activeStores" :key="store.id" :value="store.id">{{ store.name }}</option>
@@ -59,12 +60,17 @@
           <option v-for="workshop in workshops" :key="workshop" :value="workshop">{{ workshop }}</option>
         </select>
       </label>
-      <label v-if="sourceMaterialOutboundNo" class="form-field">
-        <span>原材料出库来源</span><input :value="sourceMaterialOutboundNo" type="text" readonly />
+      <label v-if="isLinkedInbound || sourceMaterialOutboundNo" class="form-field">
+        <span>原材料出库来源</span><input :value="sourceMaterialOutboundNo || `#${sourceMaterialOutboundId}`" type="text" readonly />
       </label>
     </div>
 
     <p v-if="loadingOptions" class="stock-in-notice" role="status">正在加载入库资料…</p>
+    <p v-else-if="isLinkedInbound && !filteredWarehouses.length" class="stock-in-notice notice-error" role="status">
+      当前门店没有可选择的入库仓库，请检查仓库状态或权限。
+    </p>
+    <p v-else-if="completionPending" class="stock-in-notice" role="status">请核对目标仓库和成品明细，补齐后提交审核。</p>
+    <p v-if="showLineWarehouseColumn" class="stock-in-notice">单独指定的明细仓库保持不变；其余明细使用单据的目标仓库。</p>
     <p v-if="notice.visible" :class="['stock-in-notice', `notice-${notice.type}`]" :role="notice.type === 'error' ? 'alert' : 'status'">{{ notice.message }}</p>
 
     <div class="stock-in-detail">
@@ -78,7 +84,7 @@
           <colgroup>
             <col class="check-col" /><col class="index-col" /><col class="action-col" /><col class="material-col" /><col class="model-col" />
             <col v-if="showAttributeColumn" class="variant-col" /><col class="unit-col" /><col class="number-col" /><col class="number-col" />
-            <col class="bin-col" /><col class="batch-col" /><col class="number-col" /><col class="tax-col" /><col class="money-col" /><col class="remark-col" />
+            <col v-if="showLineWarehouseColumn" class="line-warehouse-col" /><col class="bin-col" /><col class="batch-col" /><col class="number-col" /><col class="tax-col" /><col class="money-col" /><col class="remark-col" />
           </colgroup>
           <thead>
             <tr>
@@ -87,7 +93,7 @@
               <th scope="col">{{ isRawMaterial ? '物料信息' : '商品信息' }} <em>*</em></th><th scope="col">型号编码</th>
               <th v-if="showAttributeColumn" scope="col">属性规格</th><th scope="col">单位</th>
               <th scope="col" class="numeric">应收数量</th><th scope="col" class="numeric">实收数量 <em>*</em></th>
-              <th scope="col">货位编码</th><th scope="col">批次号 <em>*</em></th><th scope="col" class="numeric">单价</th>
+              <th v-if="showLineWarehouseColumn" scope="col">明细仓库</th><th scope="col">货位编码</th><th scope="col">批次号 <em>*</em></th><th scope="col" class="numeric">单价</th>
               <th scope="col">税率</th><th scope="col" class="numeric">价税合计</th><th scope="col">行备注</th>
             </tr>
           </thead>
@@ -134,6 +140,17 @@
                   :class="{ invalid: rowErrors[index]?.includes('实收') }" @input="normalizeQuantity(row)" />
                 <small v-if="rowErrors[index]?.includes('实收')" :id="`${row._key}-error`" class="row-error" role="alert">{{ rowErrors[index] }}</small>
               </td>
+              <td v-if="showLineWarehouseColumn">
+                <select v-if="row.productId" v-model="row.warehouseOverrideId" :aria-label="`第 ${index + 1} 行明细仓库`"
+                  :disabled="saving || loadingOptions" :class="{ invalid: rowErrors[index]?.includes('仓库') }"
+                  :aria-invalid="Boolean(rowErrors[index]?.includes('仓库'))" :aria-describedby="rowErrors[index]?.includes('仓库') ? `${row._key}-error` : undefined"
+                  @change="clearRowWarehouseError(index)">
+                  <option value="">随目标仓库</option>
+                  <option v-if="row.warehouseOverrideId && !warehouseAvailable(row.warehouseOverrideId)" :value="row.warehouseOverrideId" disabled>仓库 {{ row.warehouseOverrideId }}（不可用）</option>
+                  <option v-for="warehouse in filteredWarehouses" :key="warehouse.id" :value="String(warehouse.id)">{{ warehouse.name }}</option>
+                </select>
+                <small v-if="rowErrors[index]?.includes('仓库')" :id="`${row._key}-error`" class="row-error" role="alert">{{ rowErrors[index] }}</small>
+              </td>
               <td><input v-model.trim="row.binCode" type="text" :placeholder="row.productId ? '货位' : ''" :aria-label="`第 ${index + 1} 行货位编码`" :disabled="saving" /></td>
               <td>
                 <input v-model.trim="row.batchNo" type="text" :placeholder="row.productId ? '必填' : ''" :aria-label="`第 ${index + 1} 行批次号`"
@@ -149,12 +166,12 @@
               <td class="numeric">{{ row.productId ? formatMoney(rowTotal(row)) : '' }}</td>
               <td><input v-model.trim="row.remark" type="text" maxlength="500" :aria-label="`第 ${index + 1} 行备注`" :title="row.remark" :disabled="saving" /></td>
             </tr>
-            <tr v-if="!form.items.length"><td :colspan="14 + Number(showAttributeColumn)" class="empty-detail">暂无入库明细，点击「添加明细行」开始录入。</td></tr>
+            <tr v-if="!form.items.length"><td :colspan="14 + Number(showAttributeColumn) + Number(showLineWarehouseColumn)" class="empty-detail">暂无入库明细，点击「添加明细行」开始录入。</td></tr>
           </tbody>
           <tfoot>
             <tr>
               <th scope="row" :colspan="7 + Number(showAttributeColumn)">合计 <small>已录入 {{ enteredRowCount }} 行</small></th>
-              <td class="numeric">{{ formatQuantity(summary.totalQuantity) }}</td><td colspan="3"></td>
+              <td class="numeric">{{ formatQuantity(summary.totalQuantity) }}</td><td :colspan="3 + Number(showLineWarehouseColumn)"></td>
               <td class="numeric" :aria-label="`总税额 ¥${formatMoney(summary.totalTax)}`"><small class="tax-total-label">总税额</small>¥{{ formatMoney(summary.totalTax) }}</td>
               <td class="numeric">¥{{ formatMoney(summary.totalAmount) }}</td><td></td>
             </tr>
@@ -172,8 +189,16 @@
         <label class="form-field"><span>检验员</span><input v-model.trim="form.inspector" type="text" placeholder="选填" :disabled="saving" /></label>
         <label class="form-field"><span>质检单号</span><input v-model.trim="form.qualityNo" type="text" placeholder="选填" :disabled="saving" /></label>
         <div class="field-stack">
-          <label class="form-field attachment-field"><span>附件</span><input type="file" multiple accept="image/*,.pdf" :disabled="saving" @change="handleFiles" /></label>
-          <small v-if="form.attachments.length" class="attachment-list">{{ form.attachments.map(file => file.name).join('、') }}</small>
+          <label class="form-field attachment-field"><span>{{ isLinkedInbound ? '添加附件' : '附件' }}</span><input type="file" multiple accept="image/*,.pdf" :disabled="saving" @change="handleFiles" /></label>
+          <ul v-if="isLinkedInbound && form.attachments.length" class="attachment-list attachment-items">
+            <li v-for="(file, index) in form.attachments" :key="index">
+              <span>{{ attachmentName(file) }}</span>
+              <button type="button" class="btn attachment-remove" :aria-label="`移除附件 ${attachmentName(file)}`" :disabled="saving" @click="form.attachments.splice(index, 1)">
+                <X :size="12" aria-hidden="true" />
+              </button>
+            </li>
+          </ul>
+          <small v-else-if="form.attachments.length" class="attachment-list">{{ form.attachments.map(attachmentName).join('、') }}</small>
         </div>
       </div>
     </div>
@@ -236,6 +261,7 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ChevronDown, PackagePlus, Plus, Search, Trash2, X } from '@lucide/vue'
 import request from '@/api/request'
 import { useInventoryProductPickerPosition } from '@/composables/useInventoryProductPickerPosition'
+import { canAccessScope } from '@/utils/accessControl'
 import { filterActiveStores } from '@/utils/storeHelper'
 import { useStockDraftStore } from '@/stores/stockDraft'
 import { useUserStore } from '@/stores/user'
@@ -266,6 +292,7 @@ const rawProducts = ref([])
 const suppliers = ref([])
 const units = ref([])
 const notice = reactive({ visible: false, type: 'success', message: '' })
+const completionPending = ref(false)
 const reviewSubmitted = ref(false)
 const errors = reactive({ storeId: '', documentDate: '', warehouseId: '', supplierId: '', items: '' })
 const rowErrors = ref([])
@@ -299,6 +326,7 @@ const blankRow = () => ({
   unit: '',
   expectedQty: null,
   receivedQty: null,
+  warehouseOverrideId: '',
   binCode: '',
   batchNo: '',
   unitPrice: null,
@@ -343,7 +371,7 @@ const isEdit = computed(() => activeMode.value === 'edit' || Boolean(activeIniti
 const creatorName = computed(() => {
   if (!isEdit.value) return userStore.name || userStore.username || '—'
   const source = activeInitialData.value || {}
-  return source.creatorName || source.creator || source.createdBy || source.created_by || '—'
+  return source.creatorName || source.creator || source.createdBy || source.created_by || (isLinkedInbound.value ? '系统生成' : '—')
 })
 const draftEntry = computed(() => {
   const entry = isEdit.value ? `edit:${activeInitialData.value?.id}` : `new:${normalizedType(activeType.value)}`
@@ -355,6 +383,8 @@ const sourceMaterialOutboundId = computed(() => activeInitialData.value?.sourceM
   ?? activeInitialData.value?.materialOutboundId
   ?? activeInitialData.value?.material_outbound_id
   ?? null)
+const isLinkedInbound = computed(() => Boolean(sourceMaterialOutboundId.value))
+const sourceStoreId = computed(() => activeInitialData.value?.storeId ?? activeInitialData.value?.store_id ?? '')
 const sourceMaterialOutboundNo = computed(() => String(
   activeInitialData.value?.sourceMaterialOutboundNo
   ?? activeInitialData.value?.source_material_outbound_no
@@ -362,6 +392,16 @@ const sourceMaterialOutboundNo = computed(() => String(
   ?? activeInitialData.value?.material_outbound_no
   ?? ''
 ))
+const lineWarehouseOverride = (item) => {
+  if (!isLinkedInbound.value) return ''
+  if (item.warehouseOverrideId != null) return String(item.warehouseOverrideId)
+  const itemWarehouse = item.warehouseId ?? item.warehouse_id
+  const sourceWarehouse = activeInitialData.value?.warehouseId ?? activeInitialData.value?.warehouse_id
+  return itemWarehouse && String(itemWarehouse) !== String(sourceWarehouse) ? String(itemWarehouse) : ''
+}
+const showLineWarehouseColumn = computed(() => isLinkedInbound.value
+  && ((activeInitialData.value?.items || []).some(item => lineWarehouseOverride(item))
+    || form.items.some(row => row.warehouseOverrideId)))
 const productSource = computed(() => isRawMaterial.value ? rawProducts.value : products.value)
 const showAttributeColumn = computed(() => productSource.value.some(item => item.attributeStockMerged === false)
   || form.items.some(row => row.variantId || row.variantName))
@@ -401,10 +441,13 @@ const filteredSuppliers = computed(() => {
   return suppliers.value.filter(item => belongsToStore(item, form.storeId))
 })
 const filteredWarehouses = computed(() => {
-  if (!form.storeId) return warehouses.value
-  return warehouses.value.filter(item => String(item.storeId ?? item.store_id) === String(form.storeId))
+  return warehouses.value.filter(item => {
+    if (form.storeId && String(item.storeId ?? item.store_id) !== String(form.storeId)) return false
+    return !isLinkedInbound.value || ((item.status || 'active') === 'active' && canAccessScope(userStore, 'warehouse', item.id))
+  })
 })
-const statusLabel = computed(() => reviewSubmitted.value ? '待审核' : ({
+const warehouseAvailable = id => filteredWarehouses.value.some(warehouse => String(warehouse.id) === String(id))
+const statusLabel = computed(() => completionPending.value ? '待补齐' : reviewSubmitted.value ? '待审核' : ({
   draft: '草稿',
   posted: '已过账',
   cancelled: '已作废'
@@ -448,11 +491,14 @@ const fillBlankRows = () => {
   while (form.items.length < minimumRows) form.items.push(blankRow())
 }
 
+const attachmentName = file => file?.name || file?.fileName || (typeof file === 'string' ? file : '附件')
+const copyAttachment = file => typeof file === 'object' ? { ...file } : file
+
 const setForm = (data = null) => {
   const base = defaultForm()
   const source = data || {}
   Object.assign(form, base, {
-    storeId: source.storeId ?? source.store_id ?? '',
+    storeId: isLinkedInbound.value ? sourceStoreId.value : (source.storeId ?? source.store_id ?? ''),
     documentNo: source.documentNo || source.document_no || base.documentNo,
     documentDate: String(source.documentDate || source.document_date || base.documentDate).slice(0, 10),
     warehouseId: source.warehouseId ?? source.warehouse_id ?? '',
@@ -461,15 +507,14 @@ const setForm = (data = null) => {
     inspector: source.inspector || '',
     qualityNo: source.qualityNo || source.quality_no || '',
     remark: source.remark || '',
-    attachments: Array.isArray(source.attachments) ? source.attachments.filter(Boolean).map(file => ({
-      name: file.name || String(file), size: file.size, type: file.type
-    })) : [],
+    attachments: Array.isArray(source.attachments) ? source.attachments.filter(Boolean).map(copyAttachment) : [],
     status: source.status || 'draft',
     items: Array.isArray(source.items) ? source.items.map(itemValue => normalizeRow(itemValue)) : []
   })
   fillBlankRows()
   qualityOpen.value = Boolean(form.inspector || form.qualityNo || form.attachments.length)
-  reviewSubmitted.value = isEdit.value
+  completionPending.value = isLinkedInbound.value && activeInitialData.value?.needsCompletion === true
+  reviewSubmitted.value = isEdit.value && !completionPending.value
     && ['draft', 'pending', 'reviewing'].includes(String(activeInitialData.value?.status || '').toLowerCase())
   selectedRows.value = []
   clearErrors()
@@ -488,6 +533,7 @@ const normalizeRow = (value = {}) => ({
   unit: value.unit || value.unitName || '',
   expectedQty: value.expectedQty ?? value.expected_qty ?? value.receivableQty ?? null,
   receivedQty: value.receivedQty ?? value.received_qty ?? value.quantity ?? null,
+  warehouseOverrideId: lineWarehouseOverride(value),
   binCode: value.binCode || value.bin_code || '',
   batchNo: value.batchNo ?? value.batch_no ?? (value.productId || value.product_id ? today() : ''),
   unitPrice: value.unitPrice ?? value.unit_price ?? value.price ?? null,
@@ -509,7 +555,7 @@ const serializableForm = () => ({
   qualityNo: form.qualityNo,
   remark: form.remark,
   status: form.status,
-  attachments: form.attachments.map(file => ({ name: file.name, size: file.size, type: file.type })),
+  attachments: form.attachments.map(copyAttachment),
   items: form.items.filter(rowHasContent).map(row => ({ ...row, totalAmount: rowTotal(row), taxAmount: rowTax(row) }))
 })
 
@@ -540,6 +586,11 @@ const loadData = async () => {
   units.value = Array.isArray(valueAt(3)) ? valueAt(3) : (valueAt(3)?.measurements || [])
   suppliers.value = Array.isArray(valueAt(4)) ? valueAt(4) : []
   const pristine = !isDirty.value
+  if (isLinkedInbound.value && results[1].status === 'fulfilled' && Array.isArray(results[1].value)
+    && form.warehouseId && !warehouseAvailable(form.warehouseId)) {
+    form.warehouseId = ''
+    showNotice('原目标仓库已不可用，请重新选择入库仓库。', 'error')
+  }
   hydrateRows()
   if (pristine) snapshot.value = JSON.stringify(serializableForm())
 }
@@ -551,6 +602,7 @@ const hydrateRows = () => {
 }
 
 const handleStoreChange = () => {
+  if (isLinkedInbound.value) return
   closePicker()
   const valid = filteredWarehouses.value.some(item => String(item.id) === String(form.warehouseId))
   if (!valid) form.warehouseId = ''
@@ -581,6 +633,9 @@ const handleStoreChange = () => {
   }).catch(() => {})
 }
 const handleWarehouseChange = () => { if (errors.warehouseId) errors.warehouseId = '' }
+const clearRowWarehouseError = index => {
+  if (rowErrors.value[index]?.includes('仓库')) rowErrors.value[index] = ''
+}
 
 const handleProductChange = (row, resetValues = true) => {
   const product = availableProducts.value.find(item => String(item.id) === String(row.productId))
@@ -740,7 +795,13 @@ const normalizePrice = row => { if (row.unitPrice !== null && row.unitPrice !== 
 
 const handleFiles = event => {
   const files = Array.from(event.target.files || [])
-  form.attachments = files.map(file => ({ name: file.name, size: file.size, type: file.type }))
+  const attachments = files.map(file => ({ name: file.name, size: file.size, type: file.type }))
+  if (isLinkedInbound.value) {
+    form.attachments.push(...attachments)
+    event.target.value = ''
+  } else {
+    form.attachments = attachments
+  }
 }
 
 const validate = (submit = false) => {
@@ -751,7 +812,10 @@ const validate = (submit = false) => {
     valid = false
   }
   if (!form.documentDate) { errors.documentDate = '请选择单据日期'; valid = false }
-  if (!form.warehouseId) { errors.warehouseId = '请选择目标仓库'; valid = false }
+  if (!form.warehouseId || (isLinkedInbound.value && !warehouseAvailable(form.warehouseId))) {
+    errors.warehouseId = '请选择目标仓库'
+    valid = false
+  }
   if (submit && isRawMaterial.value && !form.supplierId) { errors.supplierId = '请选择供应商'; valid = false }
   const validRows = form.items.filter(row => row.productId && toNumber(row.receivedQty) > 0)
   if (submit && validRows.length === 0) { errors.items = '提交审核至少需要 1 条有效物料明细'; valid = false }
@@ -761,6 +825,7 @@ const validate = (submit = false) => {
       if (!row.productId) return '请选择物料'
       if (toNumber(row.receivedQty) <= 0) return '实收数量必须大于 0'
       if (variantRequired(row) && !row.variantId) return '请选择商品属性'
+      if (row.warehouseOverrideId && !warehouseAvailable(row.warehouseOverrideId)) return '明细仓库不可用，请重新选择'
       if (!String(row.batchNo || '').trim()) return '批次号不能为空'
       return ''
     })
@@ -772,7 +837,7 @@ const validate = (submit = false) => {
 const payload = status => ({
   id: activeInitialData.value?.id,
   ...(activeInitialData.value?.version != null ? { version: activeInitialData.value.version } : {}),
-  storeId: form.storeId || null,
+  storeId: (isLinkedInbound.value ? sourceStoreId.value : form.storeId) || null,
   documentNo: form.documentNo,
   documentDate: form.documentDate,
   type: normalizedType(activeType.value),
@@ -796,6 +861,7 @@ const payload = status => ({
     unit: row.unit,
     expectedQty: row.expectedQty === '' ? null : row.expectedQty,
     receivedQty: row.receivedQty === '' ? null : row.receivedQty,
+    ...(isLinkedInbound.value && row.warehouseOverrideId ? { warehouseId: Number(row.warehouseOverrideId) } : {}),
     binCode: row.binCode,
     batchNo: row.batchNo,
     unitPrice: row.unitPrice === '' ? null : row.unitPrice,
@@ -837,6 +903,7 @@ const submitReview = async () => {
     })
     const saved = response?.stockIn || response?.stockInbound || response?.receipt || response
     form.status = 'draft'
+    completionPending.value = false
     reviewSubmitted.value = true
     stockDraftStore.clearInboundDraft(draftEntry.value)
     form.documentNo = saved?.documentNo || form.documentNo
@@ -972,6 +1039,7 @@ defineExpose({ open, confirmLeave })
 .stock-in-heading h2 { margin: 0; color: var(--inbound-ink); font-size: 17px; }
 .status-pill { padding: 3px 8px; border-radius: 20px; color: #526372; background: #eff2f5; font-size: 11px; font-weight: 650; }
 .status-draft { color: #8b570b; background: #fff2dc; }
+.status-incomplete { color: #735400; background: #fff1b7; }
 .status-posted { color: #16694d; background: #e7f6ee; }
 .status-cancelled { color: #a72e24; background: #fff0ef; }
 .stock-in-fields, .stock-in-quality-body {
@@ -1036,13 +1104,16 @@ defineExpose({ open, confirmLeave })
   border-radius: 4px;
 }
 .detail-table {
+  --detail-min-width: 1160px;
+  --detail-warehouse-width: 0px;
   width: 100%;
-  min-width: 1160px;
+  min-width: calc(var(--detail-min-width) + var(--detail-warehouse-width));
   table-layout: fixed;
   border-spacing: 0;
   font-size: 12px;
 }
-.detail-table:has(.variant-col) { min-width: 1250px; }
+.detail-table:has(.variant-col) { --detail-min-width: 1250px; }
+.detail-table:has(.line-warehouse-col) { --detail-warehouse-width: 126px; }
 .check-col { width: 32px; }
 .index-col { width: 38px; }
 .action-col { width: 56px; }
@@ -1051,6 +1122,7 @@ defineExpose({ open, confirmLeave })
 .variant-col { width: 104px; }
 .unit-col { width: 45px; }
 .number-col { width: 77px; }
+.line-warehouse-col { width: 126px; }
 .bin-col { width: 79px; }
 .batch-col { width: 95px; }
 .tax-col { width: 66px; }
@@ -1169,6 +1241,9 @@ defineExpose({ open, confirmLeave })
 .quality-toggle small, .attachment-list { color: var(--inbound-muted); font-size: 11px; }
 .attachment-field input[type="file"] { padding: 4px 7px; }
 .attachment-list { overflow-wrap: anywhere; }
+.attachment-items { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0; padding: 0; list-style: none; }
+.attachment-items li { display: inline-flex; align-items: center; gap: 4px; }
+.attachment-items .attachment-remove { min-height: 22px; padding: 2px 3px; }
 .stock-in-footer { flex-wrap: wrap; padding: 10px 14px 12px; }
 .clerk-field { flex: 0 1 200px; }
 .remark-field { flex: 1 1 210px; }

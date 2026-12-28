@@ -19,15 +19,39 @@ if (!browserPath) throw new Error('Set CHROME_BIN to an installed Chromium brows
 const html = `<!doctype html><html><head><meta charset="utf-8"></head><body>
 <div id="app"></div><pre id="result">pending</pre><script type="module">
 import { createApp, nextTick } from 'vue'
+import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import MaterialDisplay from '/src/views/front/MaterialDisplay.vue'
+import UploadMaterialModal from '/src/components/front/UploadMaterialModal.vue'
+import MaterialOutboundList from '/src/views/admin/products/MaterialOutboundList.vue'
+import { useUserStore } from '/src/stores/user.js'
 import request from '/src/api/request.js'
 
 const result = { errors: [], checks: [] }
 window.addEventListener('error', event => result.errors.push(event.message))
 window.addEventListener('unhandledrejection', event => result.errors.push(String(event.reason)))
-window.EventSource = class { addEventListener() {} close() {} }
+let materialEvents
+window.EventSource = class extends EventTarget {
+  constructor() { super(); materialEvents = this }
+  close() {}
+}
 const assert = (condition, message) => { if (!condition) throw new Error(message) }
 const pause = () => new Promise(resolve => setTimeout(resolve, 50))
+const waitFor = async (read, message) => {
+  for (let count = 0; count < 100; count++) {
+    const value = read()
+    if (value) return value
+    await pause()
+  }
+  throw new Error(message)
+}
+const button = (text, root = document) => [...root.querySelectorAll('button')]
+  .find(element => element.textContent.trim() === text && !element.disabled)
+const setValue = async (element, value, event = 'input') => {
+  element.value = value
+  element.dispatchEvent(new Event(event, { bubbles: true }))
+  await nextTick()
+}
 const item = (quantity, stockBefore, stockAfter, lineNo = 1) => ({
   productId: 1, productCode: 'M1', productName: 'Test material', unit: 'kg',
   quantity, stockBefore, stockAfter, lineNo
@@ -38,8 +62,10 @@ const record = (id, documentNo, status, items) => ({
   totalQuantity: items.reduce((sum, row) => sum + row.quantity, 0), items
 })
 let recordData = [
-  record(1, 'HISTORY', 'reviewed', [item(20, 100, 80, 1), item(30, 80, 50, 2)]),
-  record(2, 'ZERO', 'posted', [item(100, 100, 0)]),
+  { ...record(1, 'HISTORY', 'reviewed', [item(20, 100, 80, 1), item(30, 80, 50, 2)]),
+    finishedInboundId: 10, finishedInboundNo: 'RK10', finishedInboundStatus: 'draft', finishedInboundNeedsCompletion: true,
+    finishedProductName: 'Legacy produced product', producedQuantity: 800 },
+  { ...record(2, 'ZERO', 'posted', [item(100, 100, 0)]), finishedLinked: false },
   record(3, 'LEGACY', 'reviewed', [item(20, null, null)]),
   record(4, 'EMPTY-SNAPSHOT', 'reviewed', [item(20, '', '')]),
   record(5, 'DRAFT-OLDER', 'draft', [item(10)]),
@@ -47,17 +73,50 @@ let recordData = [
 ]
 let liveStock = 500
 let failStock = false
+let touchPayload, adminPayload, editPayload
+const auditPayloads = []
+const settings = {
+  configured: true, defaultStoreId: 1, defaultWarehouseId: 1, defaultProductId: 1,
+  stores: [{ id: 1, name: '材料门店' }, { id: 2, name: '其他门店' }],
+  warehouses: [{ id: 1, storeId: 1, name: '原料仓' }],
+  products: [{ id: 1, name: 'Test material', code: 'M1', unit: 'kg', currentStock: 500 }],
+  allowedProductIds: [1], remarkTags: []
+}
 request.defaults.adapter = async config => {
   let data
+  const payload = () => typeof config.data === 'string' ? JSON.parse(config.data) : config.data
   if (config.url === '/health') data = { serverDate: '2026-11-13' }
-  else if (config.url === '/material-outbounds') data = recordData
+  else if (config.url === '/material-outbounds' && config.method === 'post') {
+    touchPayload = payload()
+    data = { materialOutbound: record(40, 'TOUCH', 'draft', [item(touchPayload.quantity)]) }
+  } else if (config.url === '/material-outbounds') data = recordData
+  else if (config.url === '/material-outbounds/admin') {
+    adminPayload = payload()
+    data = { materialOutbound: record(41, 'ADMIN-NEW', 'draft', [item(adminPayload.quantity)]) }
+  } else if (config.url === '/material-outbounds/42' && config.method === 'put') {
+    editPayload = payload()
+    data = { materialOutbound: recordData.find(row => row.id === 42) }
+  } else if (config.url.endsWith('/audit')) {
+    const id = Number(config.url.split('/').at(-2))
+    const body = payload()
+    auditPayloads.push(body)
+    recordData = recordData.map(row => row.id === id ? {
+      ...row, status: 'reviewed', finishedLinked: body.finishedLinked,
+      ...(body.finishedLinked ? {
+        finishedInboundId: 51, finishedInboundNo: 'RK00051', finishedInboundStatus: 'draft', finishedInboundNeedsCompletion: true
+      } : {})
+    } : row)
+    data = { materialOutbound: recordData.find(row => row.id === id) }
+  } else if (config.url === '/stores') data = settings.stores
+  else if (config.url === '/warehouses') data = settings.warehouses
+  else if (config.url === '/products/units/measurements') data = []
   else if (config.url === '/stock-balances') {
     if (failStock) throw new Error('Simulated stock service failure')
     data = [
       { productId: 1, warehouseId: 1, storeId: 1, productType: 'raw-material', quantity: liveStock },
       { productId: 1, warehouseId: 2, storeId: 1, productType: 'raw-material', quantity: 9999 }
     ]
-  } else if (config.url === '/material-outbound-settings') data = { allowedProductIds: [1] }
+  } else if (config.url === '/material-outbound-settings') data = settings
   else throw new Error('Unexpected request: ' + config.url)
   return { data, status: 200, statusText: 'OK', headers: {}, config }
 }
@@ -86,6 +145,15 @@ const assertHistory = () => {
 try {
   await mount()
   assertHistory()
+  assert(card('HISTORY-01').textContent.includes('成品单待补齐') && card('HISTORY-01').textContent.includes('RK10'), 'Touch list shows only the linked receipt progress and number')
+  assert(!card('HISTORY-01').textContent.includes('Legacy produced product') && !card('HISTORY-01').textContent.includes('800'), 'Touch list does not mistake legacy declarations for received inventory')
+  assert(card('ZERO').textContent.includes('仅原料出库'), 'An unlinked reviewed document shows raw-only progress')
+  recordData = recordData.map(row => row.id === 1 ? { ...row, finishedInboundNeedsCompletion: false } : row)
+  materialEvents.dispatchEvent(new Event('material-outbound-change'))
+  await waitFor(() => card('HISTORY-01').textContent.includes('成品单待审核'), 'Realtime events show when the finished receipt is ready for audit')
+  recordData = recordData.map(row => row.id === 1 ? { ...row, finishedInboundStatus: 'reviewed' } : row)
+  materialEvents.dispatchEvent(new Event('material-outbound-change'))
+  await waitFor(() => card('HISTORY-01').textContent.includes('成品入库已审核'), 'Realtime events show when the finished receipt has been audited')
   assert(balance('DRAFT-NEWER') === '485' && balance('DRAFT-OLDER') === '475', 'Draft balances must still use live stock and pending deductions')
   liveStock = 750
   await refresh()
@@ -114,8 +182,94 @@ try {
   liveStock = 900
   await refresh()
   assert(balance('HISTORY-01') === '730' && balance('HISTORY-02') === '700', 'Historical balances must not depend on other visible records or current stock')
+  app.unmount()
+  app = createApp(UploadMaterialModal)
+  app.config.errorHandler = error => result.errors.push(String(error.stack || error))
+  app.mount('#app')
+  window.dispatchEvent(new CustomEvent('open-upload-material-modal'))
+  const touch = await waitFor(() => document.querySelector('#materialInputUse'), 'Touch raw form opens')
+  assert(!document.querySelector('#materialInputProduct') && !touch.closest('section').textContent.includes('成品数量'), 'The touch raw form has no finished fields')
+  button('2', touch.closest('.material-modal')).click()
+  const submitTouch = button('提交待审核草稿')
+  submitTouch.click()
+  await waitFor(() => touchPayload, 'Touch issue posts a raw payload')
+  assert(touchPayload.quantity === 2 && !('producedQuantity' in touchPayload) && !('finishedLinked' in touchPayload), 'The touch payload has raw data only')
+  app.unmount()
+  const raw = { ...item(20, null, null), id: 420 }
+  recordData = [
+    { ...record(42, 'ADMIN-REVERSE', 'draft', [raw]), primaryItem: raw, hasFinishedInbound: true, finishedLinked: true,
+      finishedInboundId: 51, finishedInboundNo: 'RK00051', finishedInboundStatus: 'cancelled', finishedProductName: 'Legacy', producedQuantity: 3 },
+    { ...record(43, 'ADMIN-RAW-ONLY', 'draft', [item(5)]), primaryItem: item(5), finishedLinked: false }
+  ]
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { name: 'admin-inventory-material-outbounds', path: '/outbound', component: MaterialOutboundList },
+    { name: 'admin-stock-in', path: '/inbound', component: { template: '<div>Inbound</div>' } }
+  ] })
+  await router.push('/outbound')
+  const pinia = createPinia()
+  app = createApp(MaterialOutboundList).use(pinia).use(router)
+  app.config.errorHandler = error => result.errors.push(String(error.stack || error))
+  const userStore = useUserStore(pinia)
+  userStore.setUser({ id: 7, username: 'operator', canAccessAdmin: true, permissions: [
+    'admin.inventory.material_outbound.create', 'admin.inventory.material_outbound.edit', 'admin.inventory.material_outbound.audit', 'admin.route.inventory.stock_in'
+  ] })
+  app.mount('#app')
+  await waitFor(() => button('ADMIN-REVERSE'), 'Admin outbound list loads')
+  button('录入出库单').click()
+  const outboundForm = await waitFor(() => document.querySelector('.material-edit-form .products-table'), 'Admin raw form opens')
+  const form = outboundForm.closest('form')
+  assert(!form.querySelector('[aria-label="成品商品"]') && !form.querySelector('[aria-label="入库仓库"]'), 'Admin create contains no finished product or warehouse fields')
+  await setValue(form.querySelector('[aria-label="门店"]'), 1, 'change')
+  await setValue(form.querySelector('[aria-label="出库仓库"]'), 1, 'change')
+  form.querySelector('[aria-label="原材料商品"]').focus()
+  const candidate = await waitFor(() => form.querySelector('.picker-options button'), 'Raw product picker populates')
+  candidate.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  await nextTick()
+  await setValue(form.querySelector('[aria-label="出库数量"]'), 25)
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  await waitFor(() => adminPayload, 'Admin issue posts a raw payload')
+  assert(adminPayload.items[0].quantity === 25 && !Object.keys(adminPayload).some(key => /finished|produced/i.test(key)), 'Admin create does not send completion information')
+  await waitFor(() => document.querySelector('.detail-modal'), 'Admin create returns to detail')
+  button('关闭', document.querySelector('.detail-modal')).click()
+  await nextTick()
+  button('ADMIN-REVERSE').click()
+  await nextTick()
+  button('修改', document.querySelector('.detail-modal')).click()
+  const locked = await waitFor(() => document.querySelector('.material-edit-form [aria-label="门店"]'), 'Historical outbound opens editor')
+  assert(locked.disabled, 'The original store is locked when a finished receipt has been linked')
+  locked.closest('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  await waitFor(() => editPayload, 'Admin edits only raw data')
+  assert(editPayload.items[0].id === 420 && !Object.keys(editPayload.items[0]).some(key => /finished|produced/i.test(key)), 'Edits retain the raw line id without sending finished fields')
+  for (const [name, linked] of [['ADMIN-REVERSE', true], ['ADMIN-RAW-ONLY', false]]) {
+    const detail = await waitFor(() => document.querySelector('.detail-modal'), 'Admin detail returns after edit/audit')
+    if (!detail.textContent.includes(name)) {
+      button('关闭', detail).click()
+      await nextTick()
+      button(name).click()
+      await nextTick()
+    }
+    button('审核并扣减库存', document.querySelector('.detail-modal')).click()
+    const selection = await waitFor(() => document.querySelector('.audit-choice input:checked'), 'Audit asks for the linked/raw-only choice')
+    assert(selection.closest('label').textContent.includes(linked ? '生成成品待补齐单' : '仅原料出库'), 'Audit preserves the preselected branch')
+    const range = document.querySelector('.audit-slide-input')
+    await setValue(range, '100', 'input')
+    range.dispatchEvent(new Event('change', { bubbles: true }))
+    await waitFor(() => document.querySelector('.detail-modal').textContent.includes(linked ? '成品单待补齐' : '仅原料出库')
+      && !document.querySelector('.audit-choice'), 'Audit completes without any finished lines')
+  }
+  assert(auditPayloads.length === 2 && auditPayloads.every((payload, index) =>
+    Object.keys(payload).length === 1 && payload.finishedLinked === (index === 0)), 'Audit sends only the approved branch choices')
+  button('关闭', document.querySelector('.detail-modal')).click()
+  await nextTick()
+  button('ADMIN-REVERSE').click()
+  await nextTick()
+  const receiptLink = document.querySelector('.detail-modal .inbound-record-link')
+  assert(receiptLink?.getAttribute('href') === '/inbound?documentId=51', 'Authorized users can open the linked receipt by id')
+  userStore.permissions = userStore.permissions.filter(perm => perm !== 'admin.route.inventory.stock_in')
+  await nextTick()
+  assert(!document.querySelector('.detail-modal .inbound-record-link') && document.querySelector('.detail-modal').textContent.includes('RK00051'), 'Outbound-only users see the receipt number without an inbound navigation link')
   assert(result.errors.length === 0, 'Rendering and refresh must not report runtime errors')
-  result.checks = ['per-line snapshots', 'zero balance', 'missing legacy history', 'live draft estimates', 'stock changes', 'remount', 'live stock unavailable', 'reverse and re-audit', 'filtered history']
+  result.checks = ['per-line snapshots', 'zero balance', 'missing legacy history', 'live draft estimates', 'stock changes', 'remount', 'live stock unavailable', 'reverse and re-audit', 'filtered history', 'read-only finished receipt progress', 'live receipt progress', 'touch raw-only payload', 'admin raw-only create and edit', 'locked source store', 'both outbound audit branches', 'permission-gated receipt link']
   result.pass = true
 } catch (error) {
   result.errors.push(String(error.stack || error))

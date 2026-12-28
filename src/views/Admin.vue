@@ -767,7 +767,7 @@ const handleStockRecordCreate = ({ mode, type } = {}) => {
 }
 
 const handleStockRecordEdit = record => {
-  if (!record?.id || record.status !== 'pending') return
+  if (!record?.id || !['pending', 'incomplete'].includes(record.status)) return
   return router.push({ name: 'admin-stock-in-edit', params: { id: record.id } })
 }
 

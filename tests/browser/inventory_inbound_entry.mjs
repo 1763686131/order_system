@@ -88,7 +88,12 @@ const openNew = async type => {
 }
 
 const stores = [{ id: 1, name: '测试门店', status: 'active' }, { id: 2, name: '外部门店', status: 'active' }]
-const warehouses = [{ id: 11, storeId: 1, name: '一号仓', status: 'active' }, { id: 22, storeId: 2, name: '外部仓', status: 'active' }]
+const warehouses = [{ id: 11, storeId: 1, name: '一号仓', status: 'active' },
+  { id: 12, storeId: 1, name: '停用仓', status: 'inactive' },
+  { id: 13, storeId: 1, name: '无权仓', status: 'active' },
+  { id: 14, storeId: 1, name: '旧明细仓', status: 'active' },
+  { id: 15, storeId: 1, name: '新目标仓', status: 'active' },
+  { id: 22, storeId: 2, name: '外部仓', status: 'active' }]
 const suppliers = [{ id: 31, storeId: 1, name: '测试供应商', status: 'active' }]
 const rawMaterials = [
   { id: 20, storeId: 1, code: 'RM-20', name: '测试树脂', specification: 'R-100', unitName: '公斤', costPrice: 12 },
@@ -103,21 +108,45 @@ const draft = {
   inspector: '原检验员', qualityNo: 'QC-91', attachments: [{ name: 'report.pdf' }],
   items: [{ productId: 10, name: products[0].name, unit: '件', receivedQty: 4, batchNo: 'B-91', unitPrice: 2, remark: '原明细备注' }]
 }
+const completionDraft = {
+  id: 95, documentNo: 'RK20261228000095', documentDate: '2026-12-28', status: 'draft', type: 'finished-product',
+  documentSource: 'production', sourceMaterialOutboundId: 315, sourceMaterialOutboundNo: 'CLCK20261228000315',
+  needsCompletion: true, storeId: 1, warehouseId: null, version: 1, items: []
+}
+const withdrawn = { ...completionDraft, id: 97, documentNo: 'RK20261228000097', sourceMaterialOutboundId: 317,
+  sourceMaterialOutboundNo: 'CLCK20261228000317', status: 'cancelled', needsCompletion: false }
+const reopened = {
+  ...completionDraft, id: 98, documentNo: 'RK20261228000098', sourceMaterialOutboundId: 318,
+  sourceMaterialOutboundNo: 'CLCK20261228000318', warehouseId: 11, version: 6,
+  remark: '保留原单据备注', inspector: '历史检验员', qualityNo: 'QC-98',
+  attachments: [{ name: 'legacy.pdf', url: '/mock/legacy.pdf', type: 'application/pdf' }, '旧附件名称'],
+  items: [11, 14, 14, 12].map((warehouseId, index) => ({
+    ...draft.items[0], warehouseId, batchNo: 'B-98-' + index, binCode: '位-' + index,
+    expectedQty: 5, remark: '保留明细-' + index
+  }))
+}
 const newDocumentNo = 'RK20261228000099'
 const inboundDocs = [draft,
   { ...draft, id: 92, documentNo: 'RK20261228000092', remark: '另一张单', qualityNo: '', inspector: '', attachments: [] },
   { ...draft, id: 93, documentNo: 'RK20261228000093', status: 'posted' },
-  { ...draft, id: 94, documentNo: 'RK20261228000094', documentSource: 'purchase' }
+  { ...draft, id: 94, documentNo: 'RK20261228000094', documentSource: 'purchase' },
+  completionDraft, withdrawn, reopened
 ]
-const originalPermissions = ['admin.route.inventory.stock_in', 'admin.inventory.stock_inbound.create', 'admin.inventory.stock_inbound.edit']
+const originalPermissions = ['admin.route.inventory.stock_in', 'admin.inventory.stock_inbound.create', 'admin.inventory.stock_inbound.edit',
+  'admin.inventory.stock_inbound.audit', 'admin.inventory.stock_inbound.cancel', 'admin.inventory.stock_inbound.restart',
+  'admin.inventory.stock_inbound.delete', 'admin.inventory.stock_inbound.reverse_audit']
 const calls = []
-let createPayload, editPayload
+let createPayload, editPayload, completionPayload, reopenedPayload
 let rejectCreateOnce = true
 request.defaults.adapter = async config => {
   const { method, url } = config
   calls.push({ method, url })
   let data
   if (method === 'get' && url === '/stock-inbounds') data = inboundDocs
+  else if (method === 'get' && url === '/stock-inbounds/96') {
+    const problem = { message: '无权访问该仓库数据' }
+    throw Object.assign(new Error(problem.message), { response: { status: 403, data: problem } })
+  }
   else if (method === 'get' && url.startsWith('/stock-inbounds/')) data = inboundDocs.find(doc => String(doc.id) === url.split('/').at(-1))
   else if (url === '/stores') data = stores
   else if (url === '/warehouses') data = warehouses
@@ -140,6 +169,14 @@ request.defaults.adapter = async config => {
   } else if (method === 'put' && url === '/stock-inbounds/91') {
     editPayload = JSON.parse(config.data)
     data = { stockIn: { ...draft, ...editPayload, version: 3 } }
+  } else if (method === 'put' && url === '/stock-inbounds/95') {
+    completionPayload = JSON.parse(config.data)
+    data = { stockIn: { ...completionDraft, ...completionPayload, needsCompletion: false, version: 2 } }
+    inboundDocs.splice(inboundDocs.findIndex(doc => doc.id === 95), 1, data.stockIn)
+  } else if (method === 'put' && url === '/stock-inbounds/98') {
+    reopenedPayload = JSON.parse(config.data)
+    data = { stockIn: { ...reopened, ...reopenedPayload, needsCompletion: false, version: 7 } }
+    inboundDocs.splice(inboundDocs.findIndex(doc => doc.id === 98), 1, data.stockIn)
   } else {
     result.errors.push('Unexpected request to mock: ' + method + ' ' + url)
     throw new Error(result.errors.at(-1))
@@ -153,8 +190,8 @@ app.directive('table-layout', tableLayout)
 app.directive('resizable-columns', tableLayout)
 app.config.errorHandler = error => result.errors.push(String(error.stack || error))
 const user = useUserStore(pinia)
-const setPermissions = permissions => user.setUser({ id: 2, username: 'fixture', displayName: '测试库管',
-  canAccessAdmin: true, allStores: true, allWarehouses: true, permissions })
+const setPermissions = (permissions, scopes = {}) => user.setUser({ id: 2, username: 'fixture', displayName: '测试库管',
+  canAccessAdmin: true, allStores: true, allWarehouses: true, permissions, ...scopes })
 setPermissions(originalPermissions)
 
 try {
@@ -281,6 +318,97 @@ try {
     assert(!sheet(), 'Posted or non-production documents must not open an editor')
     await router.push({ name: 'admin-stock-in' })
   }
+
+  setPermissions(originalPermissions, { allStores: false, storeIds: [1], allWarehouses: false, warehouseIds: [11, 12] })
+  const completionRow = (await waitFor(() => button(completionDraft.documentNo), 'Generated blank receipt must appear in inventory')).closest('tr')
+  assert(completionRow.textContent.includes('待补齐') && !completionRow.textContent.includes('待审核'),
+    'Generated blank receipt must have its own UI status')
+  const incompleteTab = [...document.querySelectorAll('.status-tabs [role="tab"]')].find(tab => tab.textContent.includes('待补齐'))
+  incompleteTab.click()
+  await nextTick()
+  assert(button(completionDraft.documentNo) && !button(draft.documentNo), 'The completion tab must only show incomplete receipts')
+  const drawer = () => document.querySelector('.detail-drawer')
+  await router.push({ name: 'admin-stock-in', query: { documentId: '95' } })
+  await waitFor(() => drawer()?.textContent.includes(completionDraft.documentNo), 'Completion notification must open the scoped receipt by ID')
+  assert(calls.some(call => call.method === 'get' && call.url === '/stock-inbounds/95') &&
+    !button('审核', drawer()) && !button('红冲 / 作废', drawer()), 'The unopened shell must be fetched and cannot be audited or independently voided')
+  await click('补齐成品入库', drawer())
+  await waitFor(sheet, 'Store-scoped user must be able to edit the unassigned shell')
+  await waitFor(() => button('提交审核', sheet())?.disabled === false, 'The incomplete sheet must finish loading')
+  assert(sheet().querySelector('.status-pill').textContent === '待补齐' && field('门店')?.readOnly,
+    'Incomplete editor must keep source store locked and show its distinct status')
+  same([field('门店').value, field('制单人').value, field('原材料出库来源').value],
+    ['测试门店', '系统生成', completionDraft.sourceMaterialOutboundNo], 'Generated source data must be populated read-only')
+  same([...field('目标仓库', 'select').options].map(option => option.value), ['', '11'],
+    'Only active same-store warehouses available to the user are offered')
+  await click('提交审核', sheet())
+  assert(!completionPayload && sheet().textContent.includes('请选择目标仓库'), 'Completing requires both a target warehouse and product details')
+  await enter(field('目标仓库', 'select'), '11')
+  await selectProduct(0, '测试成品胶', 'fp-10', '外部成品')
+  await enter(cellInput(0, '实收数量'), '5')
+  await enter(cellInput(0, '批次号'), 'B-95')
+  await click('提交审核', sheet())
+  await waitList()
+  same([completionPayload.id, completionPayload.storeId, completionPayload.warehouseId, completionPayload.status, completionPayload.items.length],
+    [95, 1, 11, 'draft', 1], 'Completion PUT must update the same pending receipt without posting stock')
+  assert(!calls.some(call => call.url.endsWith('/audit')), 'Completion does not automatically audit')
+  await router.push({ name: 'admin-stock-in', query: { documentId: '95' } })
+  await waitFor(() => drawer()?.textContent.includes(completionDraft.documentNo), 'Audit notification must open the now-submitted receipt')
+  assert(button('审核', drawer()) && !button('补齐成品入库', drawer()), 'Only the submitted receipt offers audit')
+  await router.push({ name: 'admin-stock-in', query: { documentId: '96' } })
+  await waitFor(() => document.querySelector('.load-message[role="alert"]')?.textContent.includes('无权'), 'A notification must not bypass warehouse authorization')
+  assert(!drawer() || !drawer().textContent.includes(completionDraft.documentNo) || !document.querySelector('.drawer-layer:not(.drawer-leave-active)'),
+    'Previous notification details must not remain open after a denied target')
+  await router.push({ name: 'admin-stock-in', query: { documentId: '97' } })
+  await waitFor(() => drawer()?.textContent.includes(withdrawn.documentNo), 'Withdrawn linked history must still be readable')
+  assert(drawer().textContent.includes(withdrawn.sourceMaterialOutboundNo) && drawer().textContent.includes('已撤回') &&
+    !button('重新启用', drawer()) && !button('删除', drawer()), 'Withdrawn receipts preserve source and cannot independently restart or be deleted')
+  await click('关闭', drawer())
+  await waitFor(() => !router.currentRoute.value.query.documentId, 'Closing notification details clears the consumed link')
+  result.checks.push('production completion filter, scoped unassigned deep link, locked source store and warehouse options, completion PUT then audit action, denied notification and withdrawn history')
+
+  setPermissions(originalPermissions, { allStores: false, storeIds: [1], allWarehouses: false, warehouseIds: [11, 12, 14, 15] })
+  const openReopened = async () => {
+    await router.push({ name: 'admin-stock-in-edit', params: { id: 98 } })
+    await waitFor(() => sheet() && button('提交审核', sheet())?.disabled === false, 'Reopened receipt must be editable')
+  }
+  const lineWarehouses = () => reopened.items.map((_item, index) => cellInput(index, '明细仓库').value)
+  await openReopened()
+  same(lineWarehouses(), ['', '14', '14', '12'], 'Distinct inherited warehouse assignments are visible, even if one became unavailable')
+  assert(sheet().textContent.includes('单独指定的明细仓库保持不变'), 'The sheet explains how the target warehouse affects lines')
+  same([...cellInput(1, '明细仓库').options].map(option => option.value), ['', '11', '14', '15'],
+    'Line warehouse options exclude other stores, disabled warehouses and out-of-scope warehouses')
+  await enter(field('目标仓库', 'select'), '15')
+  same(lineWarehouses(), ['', '14', '14', '12'], 'Changing the target must keep separate line choices intact')
+  await enter(cellInput(2, '明细仓库'), '')
+  await click('提交审核', sheet())
+  assert(!reopenedPayload && sheet().textContent.includes('明细仓库不可用，请重新选择'), 'An unavailable line warehouse requires explicit reassignment')
+  await enter(cellInput(3, '明细仓库'), '11')
+  const selectedFiles = new DataTransfer()
+  selectedFiles.items.add(new File(['new'], 'new.pdf', { type: 'application/pdf' }))
+  selectedFiles.items.add(new File(['discard'], 'discard.pdf', { type: 'application/pdf' }))
+  const attachmentInput = field('添加附件', 'input')
+  attachmentInput.files = selectedFiles.files
+  attachmentInput.dispatchEvent(new Event('change', { bubbles: true }))
+  await nextTick()
+  await click('移除附件 discard.pdf', sheet())
+  await click('暂存草稿', sheet())
+  await waitList()
+  await openReopened()
+  same(lineWarehouses(), ['', '14', '', '11'], 'Local drafts retain the reassigned and inherited warehouse choices')
+  assert(sheet().textContent.includes('legacy.pdf') && sheet().textContent.includes('new.pdf'), 'Adding an attachment retains legacy attachments across draft restore')
+  await click('提交审核', sheet())
+  await waitList()
+  same([reopenedPayload.warehouseId, ...reopenedPayload.items.map(item => item.warehouseId ?? reopenedPayload.warehouseId)],
+    [15, 15, 14, 15, 11], 'Only rows following the header move automatically; explicit warehouse assignments round-trip')
+  same([reopenedPayload.remark, reopenedPayload.inspector, reopenedPayload.qualityNo], [reopened.remark, reopened.inspector, reopened.qualityNo],
+    'Resubmitting a reopened receipt preserves document remarks and quality data')
+  same(reopenedPayload.items.map(({ remark, binCode, batchNo, expectedQty }) => [remark, binCode, batchNo, expectedQty]),
+    reopened.items.map(({ remark, binCode, batchNo, expectedQty }) => [remark, binCode, batchNo, expectedQty]), 'Legacy line fields round-trip')
+  same(reopenedPayload.attachments, [...reopened.attachments, { name: 'new.pdf', size: 3, type: 'application/pdf' }],
+    'Resubmitting a reopened receipt preserves attachment metadata and only removes explicitly removed attachments')
+  result.checks.push('reopened multi-warehouse receipt preserves or explicitly reassigns line warehouses, remarks and attachments across draft save and submit')
+
   setPermissions(originalPermissions.slice(0, 1))
   await router.push({ name: 'admin-stock-in-edit', params: { id: 92 } })
   assert(router.currentRoute.value.name === 'admin-stock-in' && !sheet(), 'A user without edit permission must not open a direct edit URL')

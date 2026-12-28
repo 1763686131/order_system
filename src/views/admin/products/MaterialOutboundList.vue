@@ -4,7 +4,7 @@
       <article>
         <span>全部出库单</span>
         <strong>{{ records.length }}</strong>
-        <small>员工触屏端提交记录</small>
+        <small>触屏端与后台录入</small>
       </article>
       <article>
         <span>待审核</span>
@@ -17,9 +17,9 @@
         <small>已写入库存出库流水</small>
       </article>
       <article>
-        <span>已审核成品入库量</span>
-        <strong>{{ formatNumber(reviewedProducedQuantity) }}</strong>
-        <small>只统计已审核的成品入库单（kg）</small>
+        <span>待补齐成品单</span>
+        <strong>{{ awaitingCompletionCount }}</strong>
+        <small>在入库记录中处理</small>
       </article>
     </section>
 
@@ -34,7 +34,7 @@
               type="search"
               autocomplete="off"
               aria-label="搜索原材料出库单"
-              placeholder="搜索单号、原材料、备注或录入人"
+              placeholder="搜索出库单号、成品单号、原材料或备注"
             />
             <button v-if="filters.keyword" type="button" class="clear-search" aria-label="清除搜索" @click="clearSearch">
               <X :size="15" aria-hidden="true" />
@@ -141,7 +141,7 @@
               <th>原材料</th>
               <th>门店 / 仓库</th>
               <th class="number">出库数量</th>
-              <th class="number">成品数量</th>
+              <th>成品入库进度</th>
               <th>备注</th>
               <th>录入人</th>
               <th>状态</th>
@@ -198,23 +198,13 @@
                 {{ formatNumber(record.totalQuantity) }}
                 <small>{{ record.primaryItem?.unit || '' }}</small>
               </td>
-              <td class="number">
+              <td>
                 <div class="finished-cell">
-                  <strong>
-                    {{ formatNumber(displayedProducedQuantity(record)) }}
-                    {{ record.finishedProductUnit || 'kg' }}
-                  </strong>
-                  <small>
-                    {{ record.finishedProductName || '待审核补充成品' }}
-                    <template v-if="record.finishedLinked !== false">
-                      （{{ ['reviewed', 'posted'].includes(record.finishedInboundStatus)
-                        ? '已入库'
-                        : (record.finishedInboundStatus === 'cancelled' ? '入库已撤回，原申报量' : '待入库预估') }}）
-                    </template>
-                  </small>
+                  <strong>{{ finishedInboundProgress(record) }}</strong>
+                  <small v-if="relatedFinishedInboundNo(record)">{{ relatedFinishedInboundNo(record) }}</small>
                 </div>
               </td>
-              <td class="remark-cell" :title="record.remark">{{ record.remark || '-' }}</td>
+              <td class="remark-cell" :title="outboundRemarks(record)">{{ outboundRemarks(record) }}</td>
               <td>{{ record.createdBy || '-' }}</td>
               <td>
                 <span :class="['status-badge', `status-${displayStatus(record)}`]">
@@ -449,10 +439,8 @@
                 {{ statusLabel(displayStatus(detailRecord)) }}
               </span>
               <span v-if="detailRecord.deleteRequestedAt">等待管理员审批，库存尚未回退</span>
-              <span v-else-if="detailRecord?.finishedLinked === false">原材料出库审核后扣减原料库存，不关联成品入库。</span>
-              <span v-else-if="['reviewed', 'posted'].includes(detailRecord?.finishedInboundStatus)">原材料出库与关联成品入库均已审核。</span>
-              <span v-else-if="detailRecord?.finishedInboundStatus === 'cancelled'">原材料出库已审核；关联成品入库已作废。</span>
-              <span v-else>原材料出库审核后扣减原料库存，并生成待审核成品入库单。</span>
+              <span v-else-if="detailRecord.status === 'draft'">审核时只扣减原料库存，并选择是否生成成品单。</span>
+              <span v-else-if="detailRecord.status === 'reviewed'">原材料库存已扣减，成品单在入库记录中处理。</span>
             </div>
             <dl class="detail-grid">
               <div><dt>门店</dt><dd>{{ detailRecord.storeName || '-' }}</dd></div>
@@ -463,13 +451,19 @@
                 <dt>出库数量</dt>
                 <dd>{{ formatNumber(detailRecord.totalQuantity) }} {{ detailRecord.primaryItem?.unit }}</dd>
               </div>
-              <div>
-                <dt>成品数量</dt>
-                <dd>{{ finishedQuantitySummary(detailRecord) }}</dd>
+              <div><dt>成品入库进度</dt><dd>{{ finishedInboundProgress(detailRecord) }}</dd></div>
+              <div v-if="relatedFinishedInboundNo(detailRecord)">
+                <dt>关联成品入库单号</dt>
+                <dd>
+                  <RouterLink
+                    v-if="canReadInbound && detailRecord.finishedInboundId"
+                    class="inbound-record-link"
+                    :to="{ name: 'admin-stock-in', query: { documentId: String(detailRecord.finishedInboundId) } }"
+                  >{{ relatedFinishedInboundNo(detailRecord) }}</RouterLink>
+                  <template v-else>{{ relatedFinishedInboundNo(detailRecord) }}</template>
+                </dd>
               </div>
-              <div><dt>成品商品</dt><dd>{{ finishedProductSummary(detailRecord) }}</dd></div>
-              <div><dt>成品仓库</dt><dd>{{ finishedWarehouseSummary(detailRecord) }}</dd></div>
-              <div class="wide"><dt>备注标签</dt><dd>{{ detailRecord.remark || '无' }}</dd></div>
+              <div class="wide"><dt>出库备注</dt><dd>{{ outboundRemarks(detailRecord, '无') }}</dd></div>
               <div class="wide">
                 <dt>审核信息</dt>
                 <dd>
@@ -479,10 +473,22 @@
                 </dd>
               </div>
             </dl>
+            <fieldset v-if="auditSlideVisible" ref="auditChoicePanel" class="audit-choice" :disabled="auditLoading"
+              @keydown.esc.prevent="closeAuditSlider">
+              <legend>本次出库是否关联成品入库？</legend>
+              <label>
+                <input v-model="auditFinishedLinked" type="radio" name="finished-inbound-link" :value="true" />
+                <span>生成成品待补齐单<small>审核只扣原料，成品资料在入库记录中补齐。</small></span>
+              </label>
+              <label>
+                <input v-model="auditFinishedLinked" type="radio" name="finished-inbound-link" :value="false" />
+                <span>仅原料出库<small>只扣原料库存，不生成成品入库单。</small></span>
+              </label>
+            </fieldset>
           </div>
           <footer class="modal-footer detail-footer">
             <button
-              v-if="detailRecord.status === 'draft' && canCancel"
+              v-if="detailRecord.status === 'draft' && canCancel && !auditSlideVisible"
               type="button"
               class="button danger"
               @click="requestAction('cancel', detailRecord)"
@@ -492,7 +498,7 @@
             <div class="modal-footer-actions">
               <button type="button" class="button secondary" @click="closeDetail">关闭</button>
               <button
-                v-if="detailRecord.status === 'draft' && canEdit"
+                v-if="detailRecord.status === 'draft' && canEdit && !auditSlideVisible"
                 type="button"
                 class="button secondary"
                 @click="requestAction('edit', detailRecord)"
@@ -517,20 +523,20 @@
                   >
                     <div class="audit-slide-progress" aria-hidden="true"></div>
                     <span class="audit-slide-label">
-                      {{ auditLoading ? '审核中...' : '滑动以审核' }}
+                      {{ auditLoading ? '审核中...' : '滑动以审核出库' }}
                     </span>
                     <input
-                      ref="auditSlideInput"
                       v-model.number="auditSlideValue"
                       class="audit-slide-input"
                       type="range"
                       min="0"
                       max="100"
                       step="1"
-                      aria-label="向右滑动确认审核"
+                      aria-label="向右滑动或按回车确认审核"
                       :aria-valuetext="`${auditSlideValue}%`"
                       :disabled="auditLoading"
                       @change="handleAuditSlideRelease"
+                      @keydown.enter.prevent="confirmAuditByKeyboard"
                       @keydown.esc.prevent="closeAuditSlider"
                     />
                   </div>
@@ -613,6 +619,7 @@ import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
 import MaterialOutboundAuditModal from '@/components/admin/MaterialOutboundAuditModal.vue'
 import { useUserStore } from '@/stores/user'
+import { finishedInboundProgress, relatedFinishedInboundNo } from '@/utils/materialOutboundStatus'
 
 const route = useRoute()
 const router = useRouter()
@@ -662,7 +669,8 @@ const actionNotice = ref('')
 const selectedIds = ref([])
 const auditSlideVisible = ref(false)
 const auditSlideValue = ref(0)
-const auditSlideInput = ref(null)
+const auditChoicePanel = ref(null)
+const auditFinishedLinked = ref(true)
 const auditLoading = ref(false)
 const detailActionError = ref('')
 
@@ -675,6 +683,7 @@ const canCancel = computed(() => userStore.hasPerm('admin.inventory.material_out
 const canRestart = computed(() => userStore.hasPerm('admin.inventory.material_outbound.restart'))
 const canReverse = computed(() => userStore.hasPerm('admin.inventory.material_outbound.reverse_audit'))
 const canSettings = computed(() => userStore.hasPerm('admin.inventory.material_outbound.settings'))
+const canReadInbound = computed(() => userStore.hasPerm('admin.route.inventory.stock_in'))
 const actionAllowed = type => userStore.hasPerm(`admin.inventory.material_outbound.${({ reverse: 'reverse_audit', 'withdraw-deletion': 'delete', 'approve-deletion': 'delete_approve' })[type] || type}`)
 const displayStatus = record => record.deleteRequestedAt ? 'delete-pending' : record.status
 const isSelectable = record => record.deleteRequestedAt
@@ -693,9 +702,10 @@ const statusCount = computed(() => ({
   cancelled: recordsForSelectedStore.value.filter(item => item.status === 'cancelled').length
 }))
 
-const reviewedProducedQuantity = computed(() => records.value
-  .filter(item => item.status === 'reviewed' && item.finishedLinked !== false)
-  .reduce((sum, item) => sum + Number(item.actualProducedQuantity ?? item.producedQuantity ?? 0), 0))
+const awaitingCompletionCount = computed(() => records.value.filter(record => (
+  record.status === 'reviewed' && record.finishedLinked !== false
+  && record.finishedInboundStatus === 'draft' && record.finishedInboundNeedsCompletion
+)).length)
 
 const statusTabs = computed(() => [
   { value: 'all', label: '全部', count: recordsForSelectedStore.value.length },
@@ -725,12 +735,14 @@ const filteredRecords = computed(() => {
     const matchesEnd = !filters.endDate || record.documentDate <= filters.endDate
     const matchesKeyword = !keyword || [
       record.documentNo,
+      relatedFinishedInboundNo(record),
       record.primaryItem?.productName,
       record.primaryItem?.productCode,
       record.remark,
       record.createdBy,
       record.storeName,
-      record.warehouseName
+      record.warehouseName,
+      ...detailItems(record).map(item => item.remark)
     ].some(value => String(value || '').toLowerCase().includes(keyword))
     return matchesStatus && matchesStart && matchesEnd && matchesKeyword
   })
@@ -785,7 +797,7 @@ const actionCopy = computed(() => {
     },
     reverse: {
       title: '确认反审核？',
-      message: '系统会按照原出库流水，将数量回补到此前扣减的批次与库位。',
+      message: '原材料库存将按原流水回补；关联的未过账成品单将撤回。已审核的成品单须先在入库记录反审核。',
       confirm: '确认反审核'
     },
     cancel: {
@@ -803,7 +815,7 @@ const actionCopy = computed(() => {
     },
     'approve-deletion': {
       title: '同意删除所选单据？',
-      message: `将回补 ${targets.length} 张单据的原材料库存，并撤回关联的成品入库，然后删除单据。若任一单据无法回退，整批都不会删除。`,
+      message: `将回补 ${targets.length} 张单据的原材料库存。关联成品单撤回并保留历史；已审核的成品单须先反审核。任一单据无法回退时，整批都不会删除。`,
       confirm: '同意删除'
     },
     'withdraw-deletion': {
@@ -835,22 +847,20 @@ const statusLabel = status => ({
   cancelled: '已作废'
 }[status] || status)
 
-const detailItems = record => (
-  Array.isArray(record?.items)
+function detailItems(record) {
+  return Array.isArray(record?.items)
     ? record.items.filter(item => item?.productId || item?.productName)
     : []
-)
-
-const detailFinishedItems = record => detailItems(record).filter(item => (
-  item.finishedProductId
-  || item.finishedProductName
-  || Number(item.finishedQuantity || 0) > 0
-))
+}
 
 const detailSummary = (values, fallback = '-') => {
   const uniqueValues = [...new Set(values.map(value => String(value || '').trim()).filter(Boolean))]
   return uniqueValues.length ? uniqueValues.join('、') : fallback
 }
+
+const outboundRemarks = (record, fallback = '-') => detailSummary(
+  [record?.remark, ...detailItems(record).map(item => item.remark)], fallback
+)
 
 const materialSummary = record => detailSummary(
   detailItems(record).map(item => item.productName),
@@ -860,42 +870,6 @@ const materialSummary = record => detailSummary(
 const materialSpecificationSummary = record => detailSummary(
   detailItems(record).map(item => item.specification),
   record?.primaryItem?.specification || '-'
-)
-
-const finishedProductSummary = record => detailSummary(
-  detailFinishedItems(record).map(item => (
-    item.finishedVariantName
-      ? `${item.finishedProductName}（${item.finishedVariantName}）`
-      : item.finishedProductName
-  )),
-  record?.finishedProductName || '尚未补充'
-)
-
-const finishedWarehouseSummary = record => detailSummary(
-  detailFinishedItems(record).map(item => item.finishedWarehouseName),
-  record?.finishedWarehouseName || '尚未补充'
-)
-
-const finishedQuantitySummary = record => {
-  if (record?.finishedLinked === false) return '未关联成品入库'
-  if (['reviewed', 'posted'].includes(record?.finishedInboundStatus)) {
-    return `${formatNumber(record.actualProducedQuantity ?? record.producedQuantity)} ${record?.finishedProductUnit || 'kg'}（已入库）`
-  }
-  const declaredQuantity = record?.declaredProducedQuantity ?? record?.producedQuantity ?? 0
-  const items = detailFinishedItems(record)
-  const label = record?.finishedInboundStatus === 'cancelled' ? '（入库已撤回，原申报量）' : '（待入库预估）'
-  if (!items.length) {
-    return `${formatNumber(declaredQuantity)} ${record?.finishedProductUnit || 'kg'}${label}`
-  }
-  return items.map(item => (
-    `${formatNumber(item.finishedQuantity)} ${item.finishedProductUnit || ''}`.trim()
-  )).join('、') + label
-}
-
-const displayedProducedQuantity = record => (
-  ['reviewed', 'posted'].includes(record?.finishedInboundStatus)
-    ? (record.actualProducedQuantity ?? record.producedQuantity)
-    : (record.declaredProducedQuantity ?? record.producedQuantity)
 )
 
 const resetFilters = () => {
@@ -1057,13 +1031,12 @@ const handleEditSuccess = async response => {
 }
 
 const handleAuditOrder = () => {
-  if (!detailRecord.value || auditLoading.value) return
+  if (detailRecord.value?.status !== 'draft' || !canAuditOutbound.value || auditLoading.value) return
   detailActionError.value = ''
+  auditFinishedLinked.value = detailRecord.value.finishedLinked !== false
   auditSlideValue.value = 0
   auditSlideVisible.value = true
-  nextTick(() => {
-    auditSlideInput.value?.focus()
-  })
+  nextTick(() => auditChoicePanel.value?.querySelector('input:checked')?.focus())
 }
 
 const closeAuditSlider = () => {
@@ -1073,6 +1046,7 @@ const closeAuditSlider = () => {
 }
 
 const handleAuditSlideRelease = async () => {
+  if (auditLoading.value || !canAuditOutbound.value) return
   if (auditSlideValue.value < 95) {
     auditSlideValue.value = 0
     return
@@ -1080,46 +1054,9 @@ const handleAuditSlideRelease = async () => {
 
   auditSlideValue.value = 100
   const record = detailRecord.value
-  if (!record) {
+  if (record?.status !== 'draft') {
     closeAuditSlider()
     return
-  }
-  const rawItems = detailItems(record)
-  const finishedLinked = record.finishedLinked !== false
-  let itemPayload
-  if (finishedLinked) {
-    const hasPerRowFinished = rawItems.some(item => (
-      item.finishedProductId
-      || item.finishedWarehouseId
-      || Number(item.finishedQuantity || 0) > 0
-    ))
-    const legacyFinishedReady = (
-      record.finishedWarehouseId
-      && record.finishedProductId
-      && Number(record.producedQuantity || 0) > 0
-    )
-    if (hasPerRowFinished) {
-      const incompleteIndex = rawItems.findIndex(item => (
-        !item.finishedWarehouseId
-        || !item.finishedProductId
-        || Number(item.finishedQuantity || 0) <= 0
-      ))
-      if (incompleteIndex >= 0) {
-        auditSlideValue.value = 0
-        detailActionError.value = `请先点击“修改”补充第 ${incompleteIndex + 1} 行的成品商品、入库仓库和入库数量。`
-        return
-      }
-      itemPayload = rawItems.map(item => ({
-        finishedProductId: item.finishedProductId,
-        finishedWarehouseId: item.finishedWarehouseId,
-        finishedQuantity: item.finishedQuantity,
-        finishedRemark: item.finishedRemark || item.remark || record.finishedRemark || record.remark || ''
-      }))
-    } else if (!legacyFinishedReady || rawItems.length > 1) {
-      auditSlideValue.value = 0
-      detailActionError.value = '请先点击“修改”补充每一行的成品商品、入库仓库和入库数量。'
-      return
-    }
   }
 
   auditLoading.value = true
@@ -1128,14 +1065,7 @@ const handleAuditSlideRelease = async () => {
     const response = await request({
       url: `/material-outbounds/${record.id}/audit`,
       method: 'POST',
-      data: {
-        finishedLinked,
-        ...(itemPayload ? { items: itemPayload } : {}),
-        finishedWarehouseId: record.finishedWarehouseId,
-        finishedProductId: record.finishedProductId,
-        finishedQuantity: record.producedQuantity,
-        finishedRemark: record.finishedRemark || record.remark || ''
-      }
+      data: { finishedLinked: auditFinishedLinked.value }
     })
     await loadData()
     const updatedRecord = response?.materialOutbound || response
@@ -1144,13 +1074,19 @@ const handleAuditSlideRelease = async () => {
     ) || updatedRecord
     auditSlideVisible.value = false
     auditSlideValue.value = 0
+    actionNotice.value = response?.message || '原材料出库审核完成。'
     window.dispatchEvent(new CustomEvent('refresh-material-outbounds'))
   } catch (error) {
     auditSlideValue.value = 0
-    detailActionError.value = error?.response?.data?.message || '审核失败，请检查库存和成品入库信息。'
+    detailActionError.value = error?.response?.data?.message || '审核失败，请检查原材料库存后重试。'
   } finally {
     auditLoading.value = false
   }
+}
+
+const confirmAuditByKeyboard = () => {
+  auditSlideValue.value = 100
+  return handleAuditSlideRelease()
 }
 
 const executeAction = async () => {
@@ -1692,8 +1628,8 @@ th:nth-child(2) { width: 145px; }
 th:nth-child(3) { width: 140px; }
 th:nth-child(4) { width: 145px; }
 th:nth-child(5) { width: 126px; }
-th:nth-child(6),
-th:nth-child(7) { width: 87px; }
+th:nth-child(6) { width: 87px; }
+th:nth-child(7) { width: 144px; }
 th:nth-child(9) { width: 76px; }
 th:nth-child(10) { width: 95px; }
 th:nth-child(11) { width: 132px; }
@@ -1748,7 +1684,6 @@ th.actions-column { width: 154px; }
 .finished-cell small {
   color: #7a8698;
   font-size: 11px;
-  text-align: right;
 }
 
 .muted,
@@ -2278,7 +2213,7 @@ th.actions-column { width: 154px; }
   border-radius: 7px;
 }
 
-.detail-status-line > span:last-child {
+.detail-status-line > span:not(.status-badge) {
   color: #7a8698;
   font-size: 12px;
 }
@@ -2321,6 +2256,50 @@ th.actions-column { width: 154px; }
   font-size: 13px;
   font-weight: 650;
 }
+
+.inbound-record-link {
+  color: var(--accent-dark);
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+
+.audit-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 0;
+  padding: 9px;
+  border: 1px solid #dfe5ec;
+  border-radius: 7px;
+}
+
+.audit-choice legend {
+  padding: 0 5px;
+  color: #283548;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.audit-choice label {
+  display: flex;
+  flex: 1 1 225px;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px;
+  color: #283548;
+  background: #fff;
+  border: 1px solid #dfe5ec;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.audit-choice label:has(:checked) {
+  background: #e9f8f3;
+  border-color: #95c8b8;
+}
+
+.audit-choice input { accent-color: var(--accent-dark); }
+.audit-choice small { display: block; margin-top: 3px; color: #526372; }
 
 .detail-footer {
   justify-content: space-between;

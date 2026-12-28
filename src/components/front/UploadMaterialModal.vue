@@ -6,7 +6,7 @@
           <div>
             <span>原材料出库</span>
             <h2 id="materialModalTitle">录入生产领料数据</h2>
-            <p>提交后生成待审核草稿，管理员审核后才扣减库存</p>
+            <p>这里只录入原材料；提交后由管理员审核出库。</p>
           </div>
           <button type="button" aria-label="关闭" @click="handleClose">×</button>
         </header>
@@ -73,21 +73,7 @@
                   readonly
                   inputmode="none"
                   placeholder="点击右侧数字键盘输入"
-                  :class="{ active: activeTarget === 'used' }"
-                  @click="setActiveTarget('used')"
-                />
-              </label>
-
-              <label class="touch-field produced-field">
-                <span>成品数量（kg，可选）</span>
-                <input
-                  id="materialInputProduct"
-                  v-model="producedValue"
-                  readonly
-                  inputmode="none"
-                  placeholder="点击右侧数字键盘输入"
-                  :class="{ active: activeTarget === 'produced' }"
-                  @click="setActiveTarget('produced')"
+                  class="active"
                 />
               </label>
             </div>
@@ -117,7 +103,7 @@
           <div class="upload-keyboard-area">
             <div class="active-hint">
               正在输入：
-              <strong>{{ activeTarget === 'used' ? '原材料出库数量' : '成品数量' }}</strong>
+              <strong>原材料出库数量</strong>
             </div>
             <div class="touch-keyboard-panel">
               <button v-for="n in 9" :key="n" type="button" @click="pressKey(String(n))">{{ n }}</button>
@@ -169,11 +155,9 @@ const showSuccess = ref(false)
 const successMessage = ref('')
 
 const usedValue = ref('')
-const producedValue = ref('')
 const remarkValue = ref('')
 const variantId = ref('')
 const stockBalances = ref([])
-const activeTarget = ref('used')
 const settings = ref({
   configured: false,
   defaultStoreId: null,
@@ -219,22 +203,17 @@ const formatNumber = value => Number(value || 0).toLocaleString('zh-CN', {
   maximumFractionDigits: 3
 })
 
-const setActiveTarget = target => {
-  activeTarget.value = target
-}
-
 const pressKey = key => {
-  const targetRef = activeTarget.value === 'used' ? usedValue : producedValue
-  const currentValue = targetRef.value
+  const currentValue = usedValue.value
 
   if (key === 'clear') {
-    targetRef.value = ''
+    usedValue.value = ''
   } else if (key === 'backspace') {
-    targetRef.value = currentValue.slice(0, -1)
+    usedValue.value = currentValue.slice(0, -1)
   } else if (key === '.') {
-    if (!currentValue.includes('.')) targetRef.value = `${currentValue || '0'}.`
+    if (!currentValue.includes('.')) usedValue.value = `${currentValue || '0'}.`
   } else if (currentValue !== '0' || key !== '0') {
-    targetRef.value = `${currentValue}${key}`
+    usedValue.value = `${currentValue}${key}`
   }
 }
 
@@ -270,11 +249,9 @@ const fetchConfig = async () => {
 
 const open = () => {
   usedValue.value = ''
-  producedValue.value = ''
   remarkValue.value = ''
   variantId.value = ''
   stockBalances.value = []
-  activeTarget.value = 'used'
   submitError.value = ''
   visible.value = true
   fetchConfig()
@@ -287,7 +264,6 @@ const handleClose = () => {
 
 const handleSubmit = async () => {
   const used = Number(usedValue.value)
-  const produced = Number(producedValue.value)
   submitError.value = ''
 
   if (!settings.value.configured) {
@@ -296,19 +272,12 @@ const handleSubmit = async () => {
   }
   if (!Number.isFinite(used) || used <= 0) {
     submitError.value = '请输入大于 0 的原材料出库数量。'
-    setActiveTarget('used')
     return
   }
   if (variantRequired.value && !variantId.value) {
     submitError.value = '请选择原材料属性。'
     return
   }
-  if (producedValue.value !== '' && (!Number.isFinite(produced) || produced < 0)) {
-    submitError.value = '成品数量必须是有效的非负数字。'
-    setActiveTarget('produced')
-    return
-  }
-
   loading.value = true
   try {
     const response = await request({
@@ -319,7 +288,6 @@ const handleSubmit = async () => {
         variantId: Number(variantId.value || 0),
         variantName: selectedVariant.value?.name || '',
         quantity: used,
-        producedQuantity: producedValue.value === '' ? null : produced,
         remark: remarkValue.value.trim()
       }
     })
@@ -329,7 +297,6 @@ const handleSubmit = async () => {
       `原材料：${currentProduct.value?.name || '-'}`,
       `属性/规格：${selectedVariant.value?.name || '无'}`,
       `出库数量：${formatNumber(used)} ${currentProduct.value?.unit || ''}`,
-      producedValue.value === '' ? '成品数量：待后台审核补充' : `成品数量：${formatNumber(produced)} kg`,
       '当前状态：待审核（尚未扣减库存）'
     ].filter(Boolean).join('\n')
     showSuccess.value = true
@@ -501,9 +468,6 @@ defineExpose({ open })
 }
 
 .number-fields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 13px;
   margin-top: 16px;
 }
 
@@ -540,11 +504,6 @@ defineExpose({ open })
 .touch-field input.active {
   border-color: #0f9f78;
   box-shadow: 0 0 0 3px rgba(15, 159, 120, 0.12);
-}
-
-.produced-field input.active {
-  border-color: #2563eb;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
 }
 
 .remark-area {

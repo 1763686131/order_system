@@ -29,8 +29,9 @@
                 <span>门店</span>
                 <select
                   v-model="form.storeId"
-                  :disabled="!editing || saving || selectedStoreUnavailable"
+                  :disabled="!editing || saving || selectedStoreUnavailable || storeLocked"
                   aria-label="门店"
+                  :title="storeLocked ? '已生成过关联成品单，不能变更来源门店' : undefined"
                   @change="syncStore"
                 >
                   <option value="">请选择门店</option>
@@ -127,29 +128,23 @@
               <button type="button" class="inline-button" @click="loadOptions">重新加载</button>
             </template>
           </div>
-          <p v-if="finishedLinked && !optionsLoading && !optionsError" class="table-state">
-            原材料出库审核只扣减原料库存；成品信息可先留空，系统会生成待审核的成品入库单，审核成品单后才增加成品库存。
+          <p v-if="!optionsLoading && !optionsError" class="table-state">
+            出库审核时选择是否生成成品单；成品资料统一在入库记录中填写。
           </p>
 
           <div v-if="!optionsLoading && !optionsError" class="products-table-wrapper">
             <table class="products-table">
               <colgroup>
-                <col style="width: 4%" />
-                <col style="width: 3%" />
-                <col :style="{ width: showAttributeColumn ? '12%' : '15%' }" />
-                <col style="width: 4.5%" />
-                <col style="width: 6.5%" />
-                <col v-if="showAttributeColumn" style="width: 5%" />
-                <col style="width: 8%" />
-                <col style="width: 7%" />
-                <col style="width: 7%" />
-                <col style="width: 2.5%" />
-                <col :style="{ width: showAttributeColumn ? '10.5%' : '15.5%' }" />
+                <col style="width: 6%" />
                 <col style="width: 5%" />
-                <col v-if="showAttributeColumn" style="width: 3%" />
-                <col style="width: 8%" />
-                <col style="width: 7%" />
-                <col style="width: 7%" />
+                <col :style="{ width: showAttributeColumn ? '18%' : '20%' }" />
+                <col :style="{ width: showAttributeColumn ? '9%' : '10%' }" />
+                <col :style="{ width: showAttributeColumn ? '12%' : '15%' }" />
+                <col v-if="showAttributeColumn" style="width: 8%" />
+                <col :style="{ width: showAttributeColumn ? '11%' : '12%' }" />
+                <col style="width: 10%" />
+                <col :style="{ width: showAttributeColumn ? '9%' : '10%' }" />
+                <col style="width: 12%" />
               </colgroup>
               <thead>
                 <tr>
@@ -162,26 +157,7 @@
                   <th>出库仓库</th>
                   <th>仓库原材料数量</th>
                   <th>出库数量</th>
-                  <th class="module-divider-header">
-                    <button
-                      type="button"
-                      class="link-toggle"
-                      :class="{ disconnected: !finishedLinked }"
-                      :disabled="!editing || saving"
-                      :aria-label="finishedLinked ? '断开成品入库关联' : '恢复成品入库关联'"
-                      :title="finishedLinked ? '点击断开成品入库关联' : '点击恢复成品入库关联'"
-                      @click="toggleFinishedLink"
-                    >
-                      <Link2 v-if="finishedLinked" :size="15" :stroke-width="1.8" aria-hidden="true" />
-                      <Unlink2 v-else :size="15" :stroke-width="1.8" aria-hidden="true" />
-                    </button>
-                  </th>
-                  <th>成品商品</th>
-                  <th>型号编码</th>
-                  <th v-if="showAttributeColumn">属性/规格</th>
-                  <th>入库仓库</th>
-                  <th>入库数量</th>
-                  <th>备注信息</th>
+                  <th>行备注</th>
                 </tr>
               </thead>
               <tbody>
@@ -319,132 +295,6 @@
                       </small>
                     </template>
                   </td>
-                  <td class="module-divider-cell">
-                    <Link2
-                      v-if="hasMaterial(row) && finishedLinked"
-                      :size="15"
-                      :stroke-width="1.8"
-                      aria-hidden="true"
-                    />
-                    <Unlink2
-                      v-if="hasMaterial(row) && !finishedLinked"
-                      :size="15"
-                      :stroke-width="1.8"
-                      class="disconnected"
-                      aria-hidden="true"
-                    />
-                  </td>
-                  <td>
-                    <template v-if="hasMaterial(row)">
-                      <div class="product-picker">
-                        <input
-                          v-model="row.finishedProductQuery"
-                          class="table-input"
-                          :class="{ invalid: rowErrors[index]?.finishedProductId }"
-                          :disabled="!editing || saving || !finishedLinked"
-                          type="text"
-                          autocomplete="off"
-                          aria-label="成品商品"
-                          @focus="openPicker(`finished-${index}`)"
-                          @input="openPicker(`finished-${index}`)"
-                        />
-                        <div
-                          v-if="activePicker === `finished-${index}` && editing && finishedLinked"
-                          class="picker-options"
-                        >
-                          <button
-                            v-for="product in filteredFinishedProducts(row.finishedProductQuery, row)"
-                            :key="product.id"
-                            type="button"
-                            @mousedown.prevent="selectFinishedProduct(product, index)"
-                          >
-                            <strong>{{ product.name }}</strong>
-                            <small>{{ product.code || '无编码' }} · {{ product.specification || '无型号编码' }}</small>
-                          </button>
-                          <span
-                            v-if="filteredFinishedProducts(row.finishedProductQuery, row).length === 0"
-                            class="picker-empty"
-                          >
-                            没有匹配的成品商品
-                          </span>
-                        </div>
-                      </div>
-                      <small v-if="rowErrors[index]?.finishedProductId" class="cell-error">
-                        {{ rowErrors[index].finishedProductId }}
-                      </small>
-                    </template>
-                  </td>
-                  <td>
-                    <div v-if="hasMaterial(row) && row.finishedProductId" class="combined-spec finished-spec">
-                      {{ row.finishedSpecification || '-' }}
-                    </div>
-                  </td>
-                  <td v-if="showAttributeColumn">
-                    <template v-if="hasMaterial(row) && finishedVariantsFor(row.finishedProductId, row.finishedVariantId).length">
-                      <select
-                        v-model="row.finishedVariantId"
-                        class="table-input"
-                        :class="{ invalid: rowErrors[index]?.finishedVariantId }"
-                        :disabled="!editing || saving || !finishedLinked"
-                        aria-label="成品属性"
-                        @change="selectFinishedVariant(row)"
-                      >
-                        <option value="">请选择属性</option>
-                        <option
-                          v-for="variant in finishedVariantsFor(row.finishedProductId, row.finishedVariantId)"
-                          :key="variant.id"
-                          :value="String(variant.id)"
-                        >
-                          {{ variant.name }}{{ variant.enabled === false ? '（已停用）' : '' }}
-                        </option>
-                      </select>
-                      <small v-if="rowErrors[index]?.finishedVariantId" class="cell-error">
-                        {{ rowErrors[index].finishedVariantId }}
-                      </small>
-                    </template>
-                    <span v-else-if="hasMaterial(row) && row.finishedProductId" class="table-cell-value">无</span>
-                  </td>
-                  <td>
-                    <template v-if="hasMaterial(row)">
-                      <select
-                        v-model="row.finishedWarehouseId"
-                        class="table-input"
-                        :class="{ invalid: rowErrors[index]?.finishedWarehouseId }"
-                        :disabled="!editing || saving || !finishedLinked"
-                        aria-label="入库仓库"
-                      >
-                        <option value="">请选择仓库</option>
-                        <option
-                          v-for="warehouse in availableWarehouses"
-                          :key="warehouse.id"
-                          :value="String(warehouse.id)"
-                        >
-                          {{ warehouse.name }}
-                        </option>
-                      </select>
-                      <small v-if="rowErrors[index]?.finishedWarehouseId" class="cell-error">
-                        {{ rowErrors[index].finishedWarehouseId }}
-                      </small>
-                    </template>
-                  </td>
-                  <td class="right">
-                    <template v-if="hasMaterial(row)">
-                      <input
-                        v-model="row.finishedQuantity"
-                        class="table-input number-input"
-                        :class="{ invalid: rowErrors[index]?.finishedQuantity }"
-                        :disabled="!editing || saving || !finishedLinked"
-                        type="number"
-                        min="0"
-                        step="0.0001"
-                        placeholder="入库数量"
-                        aria-label="入库数量"
-                      />
-                      <small v-if="rowErrors[index]?.finishedQuantity" class="cell-error">
-                        {{ rowErrors[index].finishedQuantity }}
-                      </small>
-                    </template>
-                  </td>
                   <td>
                     <input
                       v-if="hasMaterial(row)"
@@ -453,8 +303,8 @@
                       :readonly="!editing || saving"
                       type="text"
                       maxlength="200"
-                      placeholder="默认继承触屏备注"
-                      aria-label="备注信息"
+                      placeholder="选填"
+                      aria-label="原材料行备注"
                     />
                   </td>
                 </tr>
@@ -466,14 +316,6 @@
                   </td>
                   <td class="right">
                     <span v-if="hasActiveProducts">{{ formatNumber(totalQuantity) }}</span>
-                  </td>
-                  <td class="module-divider-cell"></td>
-                  <td></td>
-                  <td></td>
-                  <td v-if="showAttributeColumn"></td>
-                  <td></td>
-                  <td class="right">
-                    <span v-if="hasActiveProducts">{{ formatNumber(totalFinishedQuantity) }}</span>
                   </td>
                   <td></td>
                 </tr>
@@ -494,11 +336,9 @@
                 <input :value="createdAtDisplay" type="text" readonly />
               </label>
               <label class="info-group wide remark-field">
-                <span>备注信息</span>
-                <input v-if="finishedLinked" :value="primaryRemark" type="text" readonly />
+                <span>单据备注</span>
                 <input
-                  v-else
-                  v-model.trim="form.finishedRemark"
+                  v-model.trim="form.remark"
                   type="text"
                   maxlength="200"
                   placeholder="请输入单据备注"
@@ -543,7 +383,6 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import request from '@/api/request'
-import { Link2, Unlink2 } from '@lucide/vue'
 import { useUserStore } from '@/stores/user'
 import { filterActiveStores } from '@/utils/storeHelper'
 
@@ -560,10 +399,8 @@ const minVisibleRows = 5
 const stores = ref([])
 const warehouses = ref([])
 const rawProducts = ref([])
-const finishedProducts = ref([])
 const stockBalances = ref([])
 const units = ref([])
-const allowedProductIds = ref([])
 const rows = ref([])
 const activePicker = ref('')
 const rawProductQuery = ref('')
@@ -574,14 +411,13 @@ const saving = ref(false)
 const editing = ref(false)
 const formError = ref('')
 const initializedRecordId = ref(null)
-const finishedLinked = ref(true)
 
 const form = reactive({
   storeId: '',
   warehouseId: '',
   warehouseName: '',
   documentDate: '',
-  finishedRemark: ''
+  remark: ''
 })
 
 const errors = reactive({
@@ -590,14 +426,12 @@ const errors = reactive({
 const rowErrors = ref([])
 
 const currentUserName = computed(() => userStore.name || userStore.username || '当前操作员')
-const showAttributeColumn = computed(() => (
-  [...rawProducts.value, ...finishedProducts.value]
-    .some(product => product?.attributeStockMerged === false)
-))
+const showAttributeColumn = computed(() => rawProducts.value.some(product => product?.attributeStockMerged === false))
 const isCreateMode = computed(() => props.mode === 'create')
+const storeLocked = computed(() => !isCreateMode.value && Boolean(props.record?.hasFinishedInbound || props.record?.finishedInboundId))
 const canSave = computed(() => userStore.hasPerm(`admin.inventory.material_outbound.${isCreateMode.value ? 'create' : 'edit'}`))
 const sourceLabel = computed(() => {
-  if (isCreateMode.value) return '新增订单来源'
+  if (isCreateMode.value) return '后台录入'
   return props.record?.source === 'touch'
     ? '触屏端辅助输入'
     : (props.record?.source || '-')
@@ -608,48 +442,18 @@ const createdByDisplay = computed(() => (
 const createdAtDisplay = computed(() => (
   isCreateMode.value ? '-' : (props.record?.createdAt || '-')
 ))
-const recordFinishedLinked = record => {
-  if (!record) return true
-  if (typeof record.finishedLinked === 'boolean') return record.finishedLinked
-  if (record.source !== 'admin') return true
-  const items = Array.isArray(record.items) ? record.items : []
-  return Boolean(
-    record.finishedInboundId
-    || record.finishedProductId
-    || record.finishedWarehouseId
-    || Number(record.producedQuantity || 0) > 0
-    || items.some(item => (
-      item.finishedProductId
-      || item.finishedWarehouseId
-      || Number(item.finishedQuantity || 0) > 0
-    ))
-  )
-}
 const filledRows = computed(() => rows.value.filter(row => (
   row.productId
   || row.productQuery
   || row.quantity !== ''
   || row.remark
-  || row.finishedProductId
-  || row.finishedProductQuery
-  || row.finishedWarehouseId
-  || row.finishedQuantity !== ''
 )))
 const hasMaterial = row => Boolean(
   row.productId || String(row.productQuery || '').trim()
 )
 const hasActiveProducts = computed(() => rows.value.some(hasMaterial))
-const primaryRemark = computed(() => (
-  finishedLinked.value
-    ? (filledRows.value[0]?.remark || form.finishedRemark || '')
-    : (form.finishedRemark || '')
-))
 const totalQuantity = computed(() => rows.value.reduce(
   (sum, row) => sum + Number(row.quantity || 0),
-  0
-))
-const totalFinishedQuantity = computed(() => rows.value.reduce(
-  (sum, row) => sum + Number(row.finishedQuantity || 0),
   0
 ))
 const availableStores = computed(() => filterActiveStores(stores.value))
@@ -684,52 +488,22 @@ const productUnit = product => product?.unit
   || units.value.find(unit => String(unit.id) === String(product?.unitId ?? product?.unit_id))?.name
   || ''
 
-const makeRow = (item, index = 0) => {
-  const legacyFinished = item && index === 0
-    ? {
-        finishedProductId: props.record?.finishedProductId,
-        finishedProductName: props.record?.finishedProductName,
-        finishedProductCode: props.record?.finishedProductCode,
-        finishedProductSpecification: props.record?.finishedProductSpecification,
-        finishedProductUnit: props.record?.finishedProductUnit,
-        finishedWarehouseId: props.record?.finishedWarehouseId,
-        finishedWarehouseName: props.record?.finishedWarehouseName,
-        finishedQuantity: props.record?.producedQuantity,
-        finishedRemark: props.record?.finishedRemark
-      }
-    : {}
-  const source = { ...legacyFinished, ...(item || {}) }
-  const itemFinishedQuantity = Number(item?.finishedQuantity || 0)
-  const fallbackFinishedQuantity = Number(legacyFinished.finishedQuantity || 0)
-  return {
-    id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    productId: item?.productId ? String(item.productId) : '',
-    productQuery: item?.productName || '',
-    productCode: item?.productCode || '',
-    productName: item?.productName || '',
-    specification: item?.specification || '',
-    unit: item?.unit || '',
-    variantId: item?.variantId ? String(item.variantId) : item?.variant_id ? String(item.variant_id) : '',
-    variantName: item?.variantName || item?.variant_name || '',
-    warehouseId: form.warehouseId,
-    quantity: item?.quantity != null ? String(item.quantity) : '',
-    currentStock: 0,
-    remark: item ? (item.remark || props.record?.remark || '') : '',
-    finishedProductId: source.finishedProductId ? String(source.finishedProductId) : '',
-    finishedProductQuery: source.finishedProductName || '',
-    finishedProductCode: source.finishedProductCode || '',
-    finishedSpecification: source.finishedProductSpecification || '',
-    finishedVariantId: source.finishedVariantId ? String(source.finishedVariantId) : '',
-    finishedVariantName: source.finishedVariantName || '',
-    finishedUnit: source.finishedProductUnit || '',
-    finishedWarehouseId: source.finishedWarehouseId ? String(source.finishedWarehouseId) : '',
-    finishedWarehouseName: source.finishedWarehouseName || '',
-    finishedQuantity: itemFinishedQuantity > 0
-      ? String(item.finishedQuantity)
-      : (fallbackFinishedQuantity > 0 ? String(legacyFinished.finishedQuantity) : ''),
-    finishedRemark: source.finishedRemark || (item ? (item.remark || props.record?.remark || '') : '')
-  }
-}
+const makeRow = item => ({
+  id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  existingItemId: item?.id,
+  productId: item?.productId ? String(item.productId) : '',
+  productQuery: item?.productName || '',
+  productCode: item?.productCode || '',
+  productName: item?.productName || '',
+  specification: item?.specification || '',
+  unit: item?.unit || '',
+  variantId: item?.variantId ? String(item.variantId) : item?.variant_id ? String(item.variant_id) : '',
+  variantName: item?.variantName || item?.variant_name || '',
+  warehouseId: form.warehouseId,
+  quantity: item?.quantity != null ? String(item.quantity) : '',
+  currentStock: 0,
+  remark: item?.remark || ''
+})
 
 const ensureMinimumRows = () => {
   while (rows.value.length < minVisibleRows) {
@@ -752,13 +526,12 @@ const localDate = () => {
 const resetForm = ({ editable = isCreateMode.value } = {}) => {
   clearErrors()
   if (isCreateMode.value) {
-    finishedLinked.value = true
     editing.value = canSave.value
     form.storeId = ''
     form.warehouseId = ''
     form.warehouseName = ''
     form.documentDate = localDate()
-    form.finishedRemark = ''
+    form.remark = ''
     rows.value = [makeRow()]
     ensureMinimumRows()
     rawProductQuery.value = ''
@@ -766,16 +539,15 @@ const resetForm = ({ editable = isCreateMode.value } = {}) => {
   }
 
   editing.value = editable && canSave.value
-  finishedLinked.value = recordFinishedLinked(props.record)
   form.storeId = props.record?.storeId ? String(props.record.storeId) : ''
   form.warehouseId = props.record?.warehouseId ? String(props.record.warehouseId) : ''
   form.warehouseName = props.record?.warehouseName || ''
   form.documentDate = props.record?.documentDate || ''
-  form.finishedRemark = props.record?.finishedRemark || props.record?.remark || ''
+  form.remark = props.record?.remark || ''
   const sourceRows = Array.isArray(props.record?.items) && props.record.items.length
     ? props.record.items
     : [props.record?.primaryItem]
-  rows.value = sourceRows.filter(Boolean).map((item, index) => makeRow(item, index))
+  rows.value = sourceRows.filter(Boolean).map(makeRow)
   if (rows.value.length === 0) rows.value = [makeRow()]
   ensureMinimumRows()
   rawProductQuery.value = rows.value[0]?.productQuery || ''
@@ -793,46 +565,6 @@ const filteredRawProducts = query => {
     return [product.name, product.code, product.specification]
       .some(value => String(value || '').toLowerCase().includes(text))
   })
-}
-
-const filteredFinishedProducts = (query, row) => {
-  const text = String(query || '').trim().toLowerCase()
-  return finishedProducts.value.filter(product => {
-    if (product.enabled === false) return false
-    const storeIds = parseIds(product.storeIds ?? product.store_ids)
-    if (storeIds.length && form.storeId && !storeIds.some(id => String(id) === String(form.storeId))) {
-      return false
-    }
-    const warehouseId = product.warehouseId ?? product.warehouse_id
-    if (
-      warehouseId
-      && row?.finishedWarehouseId
-      && String(warehouseId) !== String(row.finishedWarehouseId)
-    ) {
-      return false
-    }
-    if (!text) return true
-    return [product.name, product.code, product.specification]
-      .some(value => String(value || '').toLowerCase().includes(text))
-  })
-}
-
-const finishedVariantsFor = (productId, selectedVariantId = '') => {
-  const product = finishedProducts.value.find(item => String(item.id) === String(productId))
-  if (!product?.enableAttributes) return []
-  const variants = Array.isArray(product?.attributeCombinations) ? product.attributeCombinations : []
-  return variants.filter(variant => (
-    variant.enabled !== false || String(variant.id) === String(selectedVariantId)
-  ))
-}
-
-const needsFinishedVariant = row => {
-  const product = finishedProducts.value.find(item => String(item.id) === String(row.finishedProductId))
-  return Boolean(
-    product?.attributeStockMerged === false
-    && product.enableAttributes
-    && (product.attributeCombinations || []).some(variant => variant.enabled !== false)
-  )
 }
 
 const rawVariantsFor = (productId, selectedVariantId = '') => {
@@ -884,20 +616,17 @@ const loadOptions = async () => {
       request({ url: '/stores', method: 'GET' }),
       request({ url: '/warehouses', method: 'GET' }),
       request({ url: '/material-outbound-settings', method: 'GET' }),
-      request({ url: '/products', method: 'GET' }),
       request({ url: '/stock-balances', method: 'GET', params: { type: 'raw-material' } }),
       request({ url: '/products/units/measurements', method: 'GET' })
     ])
     stores.value = Array.isArray(results[0]) ? results[0] : []
     warehouses.value = Array.isArray(results[1]) ? results[1] : []
     const settings = results[2] || {}
-    allowedProductIds.value = parseIds(settings.allowedProductIds)
     rawProducts.value = Array.isArray(settings.products)
       ? settings.products
       : (Array.isArray(settings.allowedProducts) ? settings.allowedProducts : [])
-    finishedProducts.value = Array.isArray(results[3]) ? results[3] : []
-    stockBalances.value = Array.isArray(results[4]) ? results[4] : []
-    units.value = Array.isArray(results[5]) ? results[5] : (results[5]?.measurements || [])
+    stockBalances.value = Array.isArray(results[3]) ? results[3] : []
+    units.value = Array.isArray(results[4]) ? results[4] : (results[4]?.measurements || [])
     const currentRaw = props.record?.primaryItem
     if (
       currentRaw?.productId
@@ -921,19 +650,6 @@ const loadOptions = async () => {
         row.productCode = product.code || ''
         row.specification = product.specification || ''
         row.unit = productUnit(product)
-      }
-      const finishedProduct = finishedProducts.value.find(
-        item => String(item.id) === String(row.finishedProductId)
-      )
-      if (finishedProduct) {
-        row.finishedProductQuery = finishedProduct.name || ''
-        row.finishedProductCode = finishedProduct.code || ''
-        row.finishedSpecification = finishedProduct.specification || ''
-        row.finishedUnit = productUnit(finishedProduct)
-        const selectedVariant = (finishedProduct.attributeCombinations || []).find(
-          variant => String(variant.id) === String(row.finishedVariantId)
-        )
-        if (selectedVariant) row.finishedVariantName = selectedVariant.name || row.finishedVariantName
       }
     })
     refreshAllStock()
@@ -961,12 +677,7 @@ const initialize = async () => {
 }
 
 const openPicker = key => {
-  if (
-    editing.value
-    && (!String(key).startsWith('finished-') || finishedLinked.value)
-  ) {
-    activePicker.value = key
-  }
+  if (editing.value) activePicker.value = key
 }
 
 const selectRawProduct = (product, index) => {
@@ -999,59 +710,6 @@ const selectRawVariant = row => {
   refreshRowStock(row)
   const index = rows.value.indexOf(row)
   if (rowErrors.value[index]) rowErrors.value[index].variantId = ''
-}
-
-const selectFinishedProduct = (product, index) => {
-  if (!finishedLinked.value) return
-  const row = rows.value[index]
-  if (!row) return
-  row.finishedProductId = String(product.id)
-  row.finishedProductQuery = product.name || ''
-  row.finishedProductCode = product.code || ''
-  row.finishedSpecification = product.specification || ''
-  row.finishedVariantId = ''
-  row.finishedVariantName = ''
-  row.finishedUnit = productUnit(product)
-  row.finishedWarehouseName = availableWarehouses.value.find(
-    item => String(item.id) === String(row.finishedWarehouseId)
-  )?.name || ''
-  rowErrors.value[index] = {
-    ...(rowErrors.value[index] || {}),
-    finishedProductId: '',
-    finishedVariantId: ''
-  }
-  activePicker.value = ''
-}
-
-const selectFinishedVariant = row => {
-  const variant = finishedVariantsFor(row.finishedProductId, row.finishedVariantId)
-    .find(item => String(item.id) === String(row.finishedVariantId))
-  row.finishedVariantName = variant?.name || ''
-  if (rowErrors.value[rows.value.indexOf(row)]) {
-    rowErrors.value[rows.value.indexOf(row)].finishedVariantId = ''
-  }
-}
-
-const toggleFinishedLink = () => {
-  if (!editing.value || saving.value) return
-  finishedLinked.value = !finishedLinked.value
-  activePicker.value = ''
-  clearErrors()
-  if (!finishedLinked.value) {
-    rows.value.forEach(row => {
-      row.finishedProductId = ''
-      row.finishedProductQuery = ''
-      row.finishedProductCode = ''
-      row.finishedSpecification = ''
-      row.finishedVariantId = ''
-      row.finishedVariantName = ''
-      row.finishedUnit = ''
-      row.finishedWarehouseId = ''
-      row.finishedWarehouseName = ''
-      row.finishedQuantity = ''
-      row.finishedRemark = ''
-    })
-  }
 }
 
 const syncStore = () => {
@@ -1122,7 +780,6 @@ const validate = () => {
     formError.value = formError.value || '至少保留一条原材料明细。'
     valid = false
   }
-  const requestedByStock = new Map()
   rowErrors.value = rows.value.map(() => ({}))
   activeRows.forEach(row => {
     const index = rows.value.indexOf(row)
@@ -1140,30 +797,11 @@ const validate = () => {
       valid = false
     }
     const quantity = Number(row.quantity)
-    const product = rawProducts.value.find(item => String(item.id) === String(row.productId))
-    const stockVariantId = product?.attributeStockMerged === false ? row.variantId : 0
-    const key = `${row.productId}:${stockVariantId}:${form.warehouseId}`
-    requestedByStock.set(key, (requestedByStock.get(key) || 0) + (Number.isFinite(quantity) ? quantity : 0))
     if (!Number.isFinite(quantity) || quantity <= 0) {
       rowError.quantity = '数量必须大于 0'
       valid = false
     }
-    // 成品信息可以在原材料出库审核后补齐。若填写了部分信息，也先保留到
-    // 待审核成品入库草稿，由成品入库审核按通用规则做最终校验。
     rowErrors.value[index] = rowError
-  })
-  activeRows.forEach(row => {
-    const index = rows.value.indexOf(row)
-    const product = rawProducts.value.find(item => String(item.id) === String(row.productId))
-    const stockVariantId = product?.attributeStockMerged === false ? row.variantId : 0
-    const key = `${row.productId}:${stockVariantId}:${form.warehouseId}`
-    if (
-      row.productId
-      && requestedByStock.get(key) > Number(row.currentStock || 0) + 0.0000001
-    ) {
-      rowErrors.value[index].quantity = `不能超过库存 ${formatNumber(row.currentStock)}`
-      valid = false
-    }
   })
   return valid
 }
@@ -1182,53 +820,23 @@ const submitChanges = async () => {
   if (!validate()) return
   saving.value = true
   try {
-    const optionalNumber = value => (
-      value === '' || value === null || value === undefined || Number.isNaN(Number(value))
-        ? null
-        : Number(value)
-    )
     const activeRows = filledRows.value
     const firstRow = activeRows[0]
-    const finishedPayload = finishedLinked.value
-      ? {
-          finishedProductId: optionalNumber(firstRow?.finishedProductId),
-          finishedVariantId: optionalNumber(firstRow?.finishedVariantId),
-          finishedWarehouseId: optionalNumber(firstRow?.finishedWarehouseId),
-          finishedQuantity: optionalNumber(firstRow?.finishedQuantity),
-          finishedRemark: firstRow?.finishedRemark || firstRow?.remark || primaryRemark.value
-        }
-      : {
-          finishedProductId: null,
-          finishedVariantId: null,
-          finishedWarehouseId: null,
-          finishedQuantity: null,
-          finishedRemark: ''
-        }
     const payload = {
       documentDate: form.documentDate,
       storeId: Number(form.storeId),
       warehouseId: Number(form.warehouseId),
       quantity: Number(firstRow?.quantity || 0),
       productId: Number(firstRow?.productId || 0),
-      remark: primaryRemark.value,
-      finishedLinked: finishedLinked.value,
+      remark: form.remark,
       items: activeRows.map(row => ({
+        ...(row.existingItemId != null ? { id: row.existingItemId } : {}),
         productId: Number(row.productId),
         variantId: Number(row.variantId || 0),
         variantName: row.variantName || '',
         quantity: Number(row.quantity),
-        remark: row.remark || (finishedLinked.value ? primaryRemark.value : ''),
-        ...(finishedLinked.value
-          ? {
-              finishedProductId: optionalNumber(row.finishedProductId),
-              finishedVariantId: optionalNumber(row.finishedVariantId),
-              finishedWarehouseId: optionalNumber(row.finishedWarehouseId),
-              finishedQuantity: optionalNumber(row.finishedQuantity),
-              finishedRemark: row.finishedRemark || row.remark || primaryRemark.value
-            }
-          : {})
-      })),
-      ...finishedPayload
+        remark: row.remark
+      }))
     }
     const response = await request({
       url: isCreateMode.value
@@ -1536,7 +1144,7 @@ button:disabled {
 
 .products-table {
   width: 100%;
-  min-width: 0;
+  min-width: 780px;
   table-layout: fixed;
   border-collapse: collapse;
 }
@@ -1720,10 +1328,6 @@ button:disabled {
   white-space: nowrap;
 }
 
-.finished-spec {
-  max-width: 100%;
-}
-
 .cell-subtext,
 .cell-error {
   display: block;
@@ -1761,52 +1365,6 @@ button:disabled {
 
 .center {
   text-align: center !important;
-}
-
-.module-divider-header,
-.module-divider-cell {
-  padding-right: 2px !important;
-  padding-left: 2px !important;
-  color: var(--accent-dark) !important;
-  background: #f1f8f6 !important;
-  border-right: 1px solid #c7e0d9 !important;
-  border-left: 1px solid #c7e0d9 !important;
-  text-align: center !important;
-  vertical-align: middle;
-}
-
-.module-divider-header svg,
-.module-divider-cell svg {
-  display: inline-block;
-  vertical-align: middle;
-}
-
-.link-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 3px;
-  color: inherit;
-  background: transparent;
-  border: 0;
-  border-radius: 3px;
-  cursor: pointer;
-}
-
-.link-toggle:hover:not(:disabled),
-.link-toggle:focus-visible {
-  background: rgba(21, 154, 124, .12);
-  outline: none;
-}
-
-.link-toggle.disconnected,
-.module-divider-cell .disconnected {
-  color: #c33d47;
-}
-
-.link-toggle:disabled {
-  cursor: default;
-  opacity: .65;
 }
 
 .total-row td {

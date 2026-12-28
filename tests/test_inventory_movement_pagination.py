@@ -164,6 +164,24 @@ class InventoryMovementPaginationTests(unittest.TestCase):
                 VALUES (?, 1, ?, ?, ?)
             """, (product_type, store, store, count * 10))
 
+    def seed_production_inbound(self, conn, outbound_id, quantity, status='reviewed'):
+        inbound_id = conn.execute("""
+            INSERT INTO stock_inbounds (
+                document_no, document_date, receipt_type, document_source, store_id, warehouse_id,
+                status, source_material_outbound_id, total_quantity
+            )
+            SELECT 'PROD-' || document_no, document_date, 'finished-product', 'production',
+                store_id, warehouse_id, ?, id, ? FROM material_outbounds WHERE id = ?
+        """, (status, quantity, outbound_id)).lastrowid
+        conn.execute("""
+            INSERT INTO stock_inbound_items (
+                inbound_id, line_no, product_type, product_id, product_name, received_qty, batch_no
+            ) VALUES (?, 1, 'finished-product', 1, '成品', ?, 'PN-01')
+        """, (inbound_id, quantity))
+        conn.execute("UPDATE material_outbounds SET status = 'reviewed', finished_inbound_id = ? WHERE id = ?",
+                     (inbound_id, outbound_id))
+        return inbound_id
+
     def seed_usage_history(self, product_type, count=65):
         opening = 125.5
         received = 2000
@@ -192,10 +210,11 @@ class InventoryMovementPaginationTests(unittest.TestCase):
                     conn.execute("""
                         INSERT INTO material_outbounds (
                             id, document_no, document_date, store_id, warehouse_id,
-                            total_quantity, produced_quantity, created_at
-                        ) VALUES (?, ?, ?, 1, 1, ?, ?, ?)
-                    """, (source_id, document_no, document_date, quantity,
-                          12 if index % 3 == 0 else 0, created_at))
+                            total_quantity, produced_quantity, status, created_at
+                        ) VALUES (?, ?, ?, 1, 1, ?, 99, 'reviewed', ?)
+                    """, (source_id, document_no, document_date, quantity, created_at))
+                    if index % 3 == 0:
+                        self.seed_production_inbound(conn, source_id, 12)
                 else:
                     source_type = 'sales_shipment'
                     conn.execute("""
@@ -248,8 +267,9 @@ class InventoryMovementPaginationTests(unittest.TestCase):
                     for row in result['records']:
                         self.assertEqual(row['balanceAfter'], expected_balances[row['documentNo']])
                 if product_type == 'raw-material':
-                    produced = self.query(movementType='produced')
-                    self.assertTrue(produced['records'])
+                    produced = self.query(movementType='produced', pageSize=50)
+                    self.assertEqual(produced['pagination']['total'], 21)
+                    self.assertEqual(produced['summary']['producedQuantity'], 21 * 12)
                     for row in produced['records']:
                         self.assertEqual(row['balanceAfter'], expected_balances[row['documentNo']])
                 with db.get_db() as conn:
@@ -424,7 +444,7 @@ class InventoryMovementPaginationTests(unittest.TestCase):
             conn.executescript("""
                 INSERT INTO material_outbounds
                     (id, document_no, document_date, store_id, warehouse_id, produced_quantity, remark)
-                VALUES (1, 'USE-1', '2026-11-02', 1, 1, 12, '生产用途');
+                VALUES (1, 'USE-1', '2026-11-02', 1, 1, 99, '生产用途');
                 INSERT INTO orders (id, order_number, date, created_at, remark)
                 VALUES (1, 'SALE-1', '2026-11-01', '2026-10-31', '销售备注'),
                        (2, 'SALE-2', '', datetime('2026-10-30 10:00:00', 'utc'), '缺少订单日期');
@@ -451,12 +471,18 @@ class InventoryMovementPaginationTests(unittest.TestCase):
                     product_type, product_id, warehouse_id, store_id, quantity, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, 1, 10, '2026-12-15 08:00:00')
             """, sources)
+            inbound_id = self.seed_production_inbound(conn, 1, 12, status='draft')
         raw = self.query()
         dates = {r['documentNo']: r['documentDate'] for r in raw['records']}
         self.assertEqual(dates, {'PURCHASE-RETURN-1': '2026-11-04', 'USE-1': '2026-11-02'})
+        self.assertEqual(self.query(movementType='produced')['pagination']['total'], 0)
+        with db.get_db() as conn:
+            conn.execute("UPDATE stock_inbounds SET status = 'reviewed', posted_at = '2026-12-28' WHERE id = ?",
+                         (inbound_id,))
         produced = self.query(movementType='produced')
         self.assertEqual(produced['pagination']['total'], 1)
         self.assertEqual(produced['records'][0]['documentNo'], 'USE-1')
+        self.assertEqual(produced['records'][0]['documentDate'], '2026-11-02')
         self.assertEqual(produced['summary']['producedQuantity'], 12)
         self.assertEqual(self.query(keyword='生产用途')['pagination']['total'], 1)
         finished = self.query(type='finished-product')

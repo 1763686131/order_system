@@ -39,6 +39,8 @@
             <div class="material-name">
               <span class="column-label">{{ record.displayItem?.productCode || '原材料' }}</span>
               <strong>{{ record.displayItem?.productName || '-' }}</strong>
+              <small v-if="record.displayItem?.remark || record.remark" class="raw-remark"
+                :title="record.displayItem?.remark || record.remark">{{ record.displayItem?.remark || record.remark }}</small>
             </div>
 
             <div class="quantity-block used">
@@ -49,17 +51,10 @@
               </strong>
             </div>
 
-            <div class="finished-name">
-              <span class="column-label">成品名称</span>
-              <strong>{{ record.displayFinishedName || '-' }}</strong>
-            </div>
-
-            <div class="quantity-block produced">
-              <span class="column-label">{{ producedQuantityLabel(record) }}</span>
-              <strong>
-                {{ formatNumber(record.displayProducedQuantity) }}
-                <small>{{ record.displayItem?.finishedProductUnit || 'kg' }}</small>
-              </strong>
+            <div class="inbound-progress">
+              <span class="column-label">成品入库进度</span>
+              <strong>{{ finishedInboundProgress(record) }}</strong>
+              <small v-if="relatedFinishedInboundNo(record)">{{ relatedFinishedInboundNo(record) }}</small>
             </div>
 
             <div class="record-creator">
@@ -87,6 +82,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import request from '@/api/request'
+import { finishedInboundProgress, relatedFinishedInboundNo } from '@/utils/materialOutboundStatus'
 
 const loading = ref(false)
 const loadError = ref('')
@@ -128,14 +124,6 @@ const stockLabel = status => (
   statusClass(status) === 'draft' ? '预计剩余库存' : '审核后剩余库存'
 )
 
-const producedQuantityLabel = record => {
-  if (record.finishedLinked === false) return '未关联成品入库'
-  if (record.finishedInboundStatus === 'reviewed' || record.finishedInboundStatus === 'posted') return '已入库成品量'
-  if (record.finishedInboundStatus === 'draft') return '待入库预估量'
-  if (record.finishedInboundStatus === 'cancelled') return '已撤回，原申报量'
-  return statusClass(record.status) === 'draft' ? '申报成品量' : '待入库申报量'
-}
-
 const statusLabel = status => ({
   draft: '未审核',
   reviewed: '已审核',
@@ -166,33 +154,6 @@ const isAllowedProduct = productId => (
   || allowedProductIds.value.has(String(productId ?? ''))
 )
 
-const displayProducedQuantity = (record, item) => {
-  if (record.finishedLinked === false) return 0
-  if (record.finishedInboundStatus === 'reviewed' || record.finishedInboundStatus === 'posted') {
-    if (record.actualProducedQuantity !== undefined && record.actualProducedQuantity !== null) {
-      return record.actualProducedQuantity
-    }
-    const legacyQuantity = Number(item?.finishedQuantity)
-    return Number.isFinite(legacyQuantity) && legacyQuantity > 0 ? legacyQuantity : record.producedQuantity
-  }
-  if (record.finishedInboundStatus === 'draft' || statusClass(record.status) === 'draft') {
-    return record.declaredProducedQuantity ?? record.producedQuantity
-  }
-  if (record.finishedInboundStatus === 'cancelled') {
-    return record.declaredProducedQuantity ?? record.producedQuantity
-  }
-  if (record.actualProducedQuantity !== undefined && record.actualProducedQuantity !== null) {
-    return record.actualProducedQuantity
-  }
-  // Older reviewed outbound records had no separate inbound status or actual quantity.
-  if (record.finishedInboundStatus === undefined && statusClass(record.status) !== 'draft') {
-    const legacyQuantity = Number(item?.finishedQuantity)
-    return Number.isFinite(legacyQuantity) && legacyQuantity > 0 ? legacyQuantity : record.producedQuantity
-  }
-
-  return 0
-}
-
 const materialDisplayRecords = computed(() => records.value
   .filter(record => statusClass(record.status) !== 'cancelled')
   .flatMap(record => {
@@ -218,12 +179,6 @@ const materialDisplayRecords = computed(() => records.value
       parentDocumentNo,
       displayItem: item,
       displayQuantity: item?.quantity ?? record.totalQuantity,
-      displayProducedQuantity: displayProducedQuantity(record, item),
-      displayFinishedName: (
-        item?.finishedProductName
-        || record.finishedProductName
-        || record.remark
-      ),
       lineNo,
       itemCount: allItems.length,
       isMultiItem
@@ -693,7 +648,7 @@ defineExpose({ refresh: fetchRecords })
 
 .card-main {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.9fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.8fr) minmax(0, 1.35fr) minmax(0, 0.9fr) minmax(0, 1fr);
   min-height: 160px;
   align-items: center;
   padding: 38px 24px;
@@ -731,14 +686,17 @@ defineExpose({ refresh: fetchRecords })
   overflow-wrap: anywhere;
 }
 
+.raw-remark {
+  overflow: hidden;
+  color: #667085;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .quantity-block strong {
   color: #e5487b;
   font-size: 22px;
   overflow-wrap: anywhere;
-}
-
-.quantity-block.produced strong {
-  color: #16a36a;
 }
 
 .stock-balance strong {
@@ -764,9 +722,14 @@ defineExpose({ refresh: fetchRecords })
   font-size: 12px;
 }
 
-.finished-name strong {
+.inbound-progress strong {
   color: #344054;
   font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.inbound-progress small {
+  color: #667085;
   overflow-wrap: anywhere;
 }
 

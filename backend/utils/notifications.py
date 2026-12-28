@@ -53,7 +53,14 @@ AUDIT_NOTIFICATION_CONFIG = {
     },
     "production_inbound": {
         "permission": ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["stock_inbound"],
+        "entry_permission": ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stock_in"],
         "title": "生产完工入库单待审核",
+        "route": "admin-stock-in",
+    },
+    "production_inbound_completion": {
+        "permission": "admin.inventory.stock_inbound.edit",
+        "entry_permission": ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stock_in"],
+        "title": "生产完工入库单待补齐",
         "route": "admin-stock-in",
     },
     "material_outbound": {

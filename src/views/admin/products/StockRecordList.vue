@@ -105,6 +105,7 @@
       <span>{{ loadMessage }}</span>
       <button type="button" @click="loadRecords">重新加载</button>
     </div>
+    <div v-if="notificationLoadError" class="load-message" role="alert">{{ notificationLoadError }}</div>
 
     <section class="records-panel">
       <header class="records-toolbar">
@@ -261,7 +262,7 @@
               <td>
                 <span :class="['status-tag', `status-${record.status}`]">
                   <i aria-hidden="true"></i>
-                  {{ statusLabel(record.status) }}
+                  {{ recordStatusLabel(record) }}
                 </span>
               </td>
               <td class="operation-column" @click.stop>
@@ -273,7 +274,7 @@
                     </svg>
                   </button>
                   <button
-                    v-if="!isOutbound && canCancel"
+                    v-if="!isOutbound && canCancel && !record.sourceMaterialOutboundId"
                     class="danger-action"
                     type="button"
                     title="红冲或作废"
@@ -370,7 +371,7 @@
                 <div class="overview-head">
                   <span :class="['status-tag', `status-${selectedRecord.status}`]">
                     <i aria-hidden="true"></i>
-                    {{ statusLabel(selectedRecord.status) }}
+                    {{ recordStatusLabel(selectedRecord) }}
                   </span>
                   <span>{{ selectedRecord.businessType }}</span>
                 </div>
@@ -437,7 +438,7 @@
                         <td class="batch-cell">{{ item.batchNo || '-' }}</td>
                       </tr>
                       <tr v-if="selectedRecord.items.length === 0">
-                        <td colspan="7" class="drawer-empty">暂无物料明细</td>
+                        <td colspan="7" class="drawer-empty">{{ selectedRecord.status === 'incomplete' ? '待补齐成品入库明细' : '暂无物料明细' }}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -448,14 +449,13 @@
             <footer :class="['drawer-footer', { 'drawer-footer-readonly': isOutbound }]">
               <div v-if="!isOutbound" class="drawer-state-actions">
                 <button
-                  v-if="canEdit && selectedRecord.status === 'pending' && !selectedRecord.purchaseOrderId
-                    && selectedRecord.materialType === 'finished-product' && selectedRecord.source.documentSource === 'production'"
+                  v-if="canEditProductionRecord(selectedRecord)"
                   class="button button-secondary"
                   type="button"
                   :disabled="documentAction.pending"
                   @click="handleEdit(selectedRecord)"
                 >
-                  修改草稿
+                  {{ selectedRecord.status === 'incomplete' ? '补齐成品入库' : '修改草稿' }}
                 </button>
                 <button
                   v-if="canAudit && selectedRecord.status === 'pending' && !selectedRecord.purchaseOrderId && !selectedRecord.requiresProcurementAudit"
@@ -481,7 +481,7 @@
                   {{ isDocumentAction(selectedRecord, 'reverse-audit') ? '正在反审核...' : '反审核' }}
                 </button>
                 <button
-                  v-if="canRestart && selectedRecord.status === 'cancelled'"
+                  v-if="canRestart && selectedRecord.status === 'cancelled' && !selectedRecord.sourceMaterialOutboundId"
                   class="button button-secondary"
                   type="button"
                   :disabled="documentAction.pending"
@@ -490,7 +490,7 @@
                   重新启用
                 </button>
                 <button
-                  v-if="canDelete && selectedRecord.status === 'cancelled'"
+                  v-if="canDelete && selectedRecord.status === 'cancelled' && !selectedRecord.sourceMaterialOutboundId"
                   class="button button-danger-light"
                   type="button"
                   :disabled="documentAction.pending"
@@ -500,7 +500,7 @@
                 </button>
               </div>
               <button
-                v-if="!isOutbound && canCancel"
+                v-if="!isOutbound && canCancel && !selectedRecord.sourceMaterialOutboundId"
                 class="button button-danger-light"
                 type="button"
                 :disabled="selectedRecord.status !== 'pending' || documentAction.pending"
@@ -529,6 +529,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import * as XLSX from 'xlsx'
 import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
@@ -649,6 +650,8 @@ const mockOutboundRecords = [
 ]
 
 const isOutbound = computed(() => props.mode === 'OUTBOUND')
+const route = useRoute()
+const router = useRouter()
 const userStore = useUserStore()
 const permissionPrefix = computed(() => isOutbound.value ? 'admin.inventory.stock_outbound' : 'admin.inventory.stock_inbound')
 const canExport = computed(() => userStore.hasPerm(`${permissionPrefix.value}.export`))
@@ -667,6 +670,7 @@ const drawerTitleId = `stock-record-drawer-${Math.random().toString(36).slice(2,
 
 const loading = ref(false)
 const loadMessage = ref('')
+const notificationLoadError = ref('')
 const internalRecords = ref([])
 const warehouseMap = ref(new Map())
 const supplierMap = ref(new Map())
@@ -681,6 +685,7 @@ const hiddenRecordIds = ref(new Set())
 const documentAction = reactive({ pending: false, id: '', type: '' })
 let loadToken = 0
 let detailToken = 0
+let linkedDetailId = null
 
 const emptySearch = () => ({
   documentNo: '',
@@ -711,6 +716,7 @@ const normalizeStatus = record => {
   }
   if (['reviewed', 'review', 'approved', 'audited', 'audit-passed', 'audit_passed'].includes(rawStatus)) return 'reviewed'
   if (['posted', 'completed'].includes(rawStatus)) return 'posted'
+  if (record.needsCompletion === true && record.sourceMaterialOutboundId && record.documentSource === 'production') return 'incomplete'
   return 'pending'
 }
 
@@ -843,23 +849,21 @@ const normalizeRecord = record => {
 
   const id = firstValue(record.id, record.documentId, record.document_id, record.documentNo, record.order_number)
   const baseStatus = normalizeStatus(record)
-  const status = localStatusOverrides.value.get(String(id)) || baseStatus
+  const status = (Array.isArray(props.dataList) && localStatusOverrides.value.get(String(id))) || baseStatus
+  const sourceMaterialOutboundId = firstValue(
+    record.sourceMaterialOutboundId, record.source_material_outbound_id,
+    record.materialOutboundId, record.material_outbound_id, null
+  )
+  const sourceMaterialOutboundNo = String(firstValue(
+    record.sourceMaterialOutboundNo, record.source_material_outbound_no,
+    record.materialOutboundNo, record.material_outbound_no,
+    sourceMaterialOutboundId ? `#${sourceMaterialOutboundId}` : null
+  ) ?? '')
   return {
     source: record,
     id,
-    sourceMaterialOutboundId: firstValue(
-      record.sourceMaterialOutboundId,
-      record.source_material_outbound_id,
-      record.materialOutboundId,
-      record.material_outbound_id
-    ),
-    sourceMaterialOutboundNo: String(firstValue(
-      record.sourceMaterialOutboundNo,
-      record.source_material_outbound_no,
-      record.materialOutboundNo,
-      record.material_outbound_no,
-      ''
-    )),
+    sourceMaterialOutboundId,
+    sourceMaterialOutboundNo,
     purchaseOrderId: record.purchaseOrderId ?? record.purchase_order_id ?? null,
     requiresProcurementAudit: record.documentSource === 'other' && record.settlementType === 'pending_supplier'
       && !record.purchaseOrderId && !record.procurementAuditedAt,
@@ -889,7 +893,7 @@ const normalizeRecord = record => {
       record.product_name,
       record.goodsName,
       record.goods_name,
-      '未命名物料'
+      status === 'incomplete' ? '待录入成品' : '未命名物料'
     )),
     varietyCount: Math.max(
       toNumber(firstValue(record.varietyCount, record.totalVarieties, record.total_varieties, 0)),
@@ -897,7 +901,8 @@ const normalizeRecord = record => {
     ),
     totalQuantity,
     totalAmount,
-    creator: String(firstValue(record.creatorName, record.creator, record.createdBy, record.created_by, '-')),
+    creator: String(firstValue(record.creatorName, record.creator, record.createdBy, record.created_by,
+      sourceMaterialOutboundId ? '系统生成' : '-')),
     status,
     items
   }
@@ -927,10 +932,13 @@ const statusLabels = computed(() => isOutbound.value ? {
 } : {
   posted: '已过账',
   reviewed: '已审核',
+  incomplete: '待补齐',
   pending: '待审核',
   cancelled: '已红冲'
 })
 const statusLabel = status => statusLabels.value[status] || statusLabels.value.pending
+const recordStatusLabel = record => record.sourceMaterialOutboundId && record.status === 'cancelled'
+  ? '已撤回' : statusLabel(record.status)
 
 const materialTypeTabs = [
   { value: 'all', label: '全部' },
@@ -1000,7 +1008,7 @@ const statusValueFromText = value => {
   if (match) return match[0]
   if (!isOutbound.value && ['approved', 'audited'].includes(query)) return 'reviewed'
   if (['draft', 'unapproved'].includes(query)) return 'pending'
-  if (['已作废', 'canceled'].includes(query)) return 'cancelled'
+  if (['已作废', '已撤回', 'canceled'].includes(query)) return 'cancelled'
   return ''
 }
 
@@ -1140,25 +1148,28 @@ const handleCreate = type => {
   emit('create', { mode: props.mode, type: type || 'raw-material' })
 }
 
+const canEditProductionRecord = record => !isOutbound.value && canEdit.value
+  && ['pending', 'incomplete'].includes(record?.status)
+  && record?.materialType === 'finished-product' && record.source?.documentSource === 'production'
+  && !record.purchaseOrderId && !record.source?.procurementAuditedAt && !(Number(record.source?.payableCount) > 0)
+
 const handleEdit = record => {
-  if (
-    isOutbound.value
-    || !canEdit.value
-    || record?.status !== 'pending'
-    || record?.materialType !== 'finished-product'
-    || record?.source?.documentSource !== 'production'
-  ) return
-  emit('edit', record)
+  if (canEditProductionRecord(record)) emit('edit', record)
+}
+
+const showDetail = record => {
+  selectedRecord.value = record
+  drawerOpen.value = true
+  emit('view-detail', record)
 }
 
 const openDetail = async record => {
   const token = ++detailToken
   const currentMode = props.mode
-  selectedRecord.value = record
-  drawerOpen.value = true
-  emit('view-detail', record)
+  linkedDetailId = null
+  showDetail(record)
 
-  if (!isOutbound.value && record.items.length === 0 && record.id && !Array.isArray(props.dataList)) {
+  if (!isOutbound.value && record.status !== 'incomplete' && record.items.length === 0 && record.id && !Array.isArray(props.dataList)) {
     try {
       const detail = await request({ url: `/stock-inbounds/${record.id}`, method: 'GET' })
       if (token === detailToken && currentMode === props.mode && selectedRecord.value?.id === record.id) {
@@ -1174,7 +1185,49 @@ const closeDrawer = () => {
   detailToken += 1
   drawerOpen.value = false
   selectedRecord.value = null
+  linkedDetailId = null
+  if (route.name === 'admin-stock-in' && route.query.documentId) {
+    const { documentId, documentNo, ...query } = route.query
+    router.replace({ query })
+  }
 }
+
+watch([() => route.name, () => route.query.documentId], async ([routeName, rawId], _previous, onCleanup) => {
+  notificationLoadError.value = ''
+  if (routeName !== 'admin-stock-in' || isOutbound.value || !rawId) {
+    if (linkedDetailId) {
+      detailToken += 1
+      drawerOpen.value = false
+      selectedRecord.value = null
+      linkedDetailId = null
+    }
+    return
+  }
+
+  const token = ++detailToken
+  linkedDetailId = null
+  drawerOpen.value = false
+  selectedRecord.value = null
+  if (typeof rawId !== 'string' || !/^[1-9]\d*$/.test(rawId) || !Number.isSafeInteger(Number(rawId))) {
+    notificationLoadError.value = '入库单链接无效。'
+    return
+  }
+
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    // Always resolve the current document through the scoped API, never from list or notification content.
+    const detail = await request.get(`/stock-inbounds/${rawId}`, { signal: controller.signal })
+    if (controller.signal.aborted || token !== detailToken) return
+    if (!detail || String(detail.id) !== rawId) throw new Error('找不到对应的入库单。')
+    linkedDetailId = rawId
+    showDetail(normalizeRecord(detail))
+  } catch (error) {
+    if (!controller.signal.aborted && token === detailToken) {
+      notificationLoadError.value = error?.response?.data?.message || '无法打开入库单，请检查单据状态和权限。'
+    }
+  }
+}, { immediate: true })
 
 const isDocumentAction = (record, type) => (
   documentAction.pending
@@ -1201,28 +1254,29 @@ const responseRecord = (response, fallback, status) => (
 
 const applyServerRecord = (record, source, fallbackStatus) => {
   const id = String(record.id)
-  const status = normalizeStatus(source || { status: fallbackStatus })
-  const overrides = new Map(localStatusOverrides.value)
-  overrides.set(id, status)
-  localStatusOverrides.value = overrides
-
-  if (!Array.isArray(props.dataList)) {
+  if (Array.isArray(props.dataList)) {
+    const status = normalizeStatus(source || { status: fallbackStatus })
+    const overrides = new Map(localStatusOverrides.value)
+    overrides.set(id, status)
+    localStatusOverrides.value = overrides
+  } else {
     const index = internalRecords.value.findIndex(item => String(firstValue(item.id, item.documentId, item.document_id)) === id)
     if (index >= 0) internalRecords.value.splice(index, 1, source)
   }
-  selectedRecord.value = normalizeRecord(source)
-  return selectedRecord.value
+  const updated = normalizeRecord(source)
+  if (String(selectedRecord.value?.id) === id) selectedRecord.value = updated
+  return updated
 }
 
 const handleRedFlush = record => {
-  if (canCancel.value && !isOutbound.value && record?.status === 'pending') emit('red-flush', record)
+  if (canCancel.value && !isOutbound.value && !record?.sourceMaterialOutboundId && record?.status === 'pending') emit('red-flush', record)
 }
 
 const handleReview = async record => {
   if (!canAudit.value || isOutbound.value || record?.purchaseOrderId || record?.requiresProcurementAudit
     || record?.status !== 'pending' || !beginDocumentAction(record, 'audit')) return
   try {
-    const response = await request({ url: `/stock-inbounds/${record.id}/audit`, method: 'POST' })
+    const response = await request({ url: `/stock-inbounds/${record.id}/audit`, method: 'POST', data: { version: record.source?.version } })
     const updated = applyServerRecord(record, responseRecord(response, record, 'reviewed'), 'reviewed')
     emit('review', updated)
   } catch (error) {
@@ -1251,7 +1305,8 @@ const handleReverseAudit = async record => {
 }
 
 const handleRestart = async record => {
-  if (!canRestart.value || isOutbound.value || record?.status !== 'cancelled' || !beginDocumentAction(record, 'restart')) return
+  if (!canRestart.value || isOutbound.value || record?.sourceMaterialOutboundId
+    || record?.status !== 'cancelled' || !beginDocumentAction(record, 'restart')) return
   try {
     const response = await request({ url: `/stock-inbounds/${record.id}/restart`, method: 'POST' })
     const updated = applyServerRecord(record, responseRecord(response, record, 'draft'), 'draft')
@@ -1266,6 +1321,7 @@ const handleRestart = async record => {
 const handleDelete = async record => {
   if (
     !canDelete.value || isOutbound.value
+    || record?.sourceMaterialOutboundId
     || record?.status !== 'cancelled'
     || record?.id === undefined
     || record?.id === null
@@ -1312,7 +1368,7 @@ const exportExcel = () => {
     总数量: record.totalQuantity,
     价税合计: record.totalAmount,
     制单人: record.creator,
-    状态: statusLabel(record.status)
+    状态: recordStatusLabel(record)
   }))
   const worksheet = XLSX.utils.json_to_sheet(rows, {
     header: ['单据编号', '业务类型', '单据日期', '仓库', counterpartyLabel.value, '物料名称', '总品种数', '总数量', '价税合计', '制单人', '状态']
@@ -1916,6 +1972,11 @@ svg {
 .status-unverified {
   color: #a4510b;
   background: #fff3df;
+}
+
+.status-incomplete {
+  color: #735400;
+  background: #fff1b7;
 }
 
 .status-cancelled {
