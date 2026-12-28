@@ -440,6 +440,116 @@ def _resolve_finished_items(conn, document, item_rows, payloads=None):
     return values
 
 
+def _draft_finished_items(conn, document, item_rows, payloads=None):
+    """Resolve whatever finished-goods information is available for a draft.
+
+    Material issue approval must not wait for production reporting.  This
+    helper deliberately keeps incomplete lines (missing product or quantity)
+    so the generated production receipt can be completed and audited later.
+    """
+    payloads = payloads if isinstance(payloads, list) else []
+    values = []
+    for index, item in enumerate(item_rows):
+        item = dict(item)
+        payload = payloads[index] if index < len(payloads) and isinstance(payloads[index], dict) else {}
+
+        def pick(keys, fallback=None):
+            for key in keys:
+                if key in payload:
+                    return payload.get(key)
+            return fallback
+
+        product_id = _optional_int(
+            pick(
+                ("finishedProductId", "finished_product_id"),
+                item.get("finished_product_id") or (document.get("finished_product_id") if index == 0 else None),
+            ),
+            "成品商品",
+        )
+        product = _finished_product_row(conn, product_id) if product_id else None
+        if product_id and not product:
+            raise ValueError(f"第 {index + 1} 行成品商品不存在或已停用")
+
+        saved_warehouse_id = item.get("finished_warehouse_id") or (
+            document.get("finished_warehouse_id") if index == 0 else None
+        )
+        warehouse_fallback = saved_warehouse_id or document["warehouse_id"]
+        warehouse_value = pick(
+            ("finishedWarehouseId", "finished_warehouse_id"),
+            warehouse_fallback,
+        )
+        if warehouse_value in (None, ""):
+            warehouse_value = warehouse_fallback
+        warehouse_explicit = bool(
+            saved_warehouse_id
+            or any(payload.get(key) not in (None, "") for key in ("finishedWarehouseId", "finished_warehouse_id"))
+        )
+        if not warehouse_explicit and product and product["warehouse_id"] not in (None, ""):
+            warehouse_value = product["warehouse_id"]
+        warehouse_id = _optional_int(warehouse_value, "成品入库仓库")
+        warehouse = _warehouse_row(conn, warehouse_id) if warehouse_id else None
+        if warehouse_id and (not warehouse or (warehouse["status"] or "active") != "active"):
+            raise ValueError(f"第 {index + 1} 行成品入库仓库不存在或已停用")
+        if warehouse and int(warehouse["store_id"] or 0) not in (0, int(document["store_id"])):
+            raise ValueError(f"第 {index + 1} 行成品入库仓库不属于当前门店")
+
+        quantity_value = pick(
+            ("finishedQuantity", "producedQuantity", "finished_quantity"),
+            item.get("finished_quantity") or (document.get("produced_quantity") if index == 0 else 0),
+        )
+        quantity = 0 if quantity_value in (None, "") else _positive_number(
+            quantity_value, f"第 {index + 1} 行成品入库数量", allow_zero=True,
+        )
+        remark = _text(
+            pick(
+                ("finishedRemark", "finished_remark"),
+                item.get("finished_remark") or (document.get("finished_remark") if index == 0 else "") or item.get("remark", ""),
+            ),
+            200,
+        )
+
+        if product:
+            variant_id, variant_name = _finished_variant_details(
+                product,
+                pick(("finishedVariantId", "finished_variant_id"), item.get("finished_variant_id") or 0),
+                item.get("finished_variant_id") or 0,
+                f"第 {index + 1} 行成品入库",
+                merged=attribute_stock_merged(conn),
+            )
+            product_warehouse_id = product["warehouse_id"]
+            if product_warehouse_id not in (None, "") and warehouse_id and int(product_warehouse_id) != warehouse_id:
+                raise ValueError(f"第 {index + 1} 行成品商品不属于所选成品仓库")
+            product_store_ids = _decode_ids(product["store_ids"])
+            if product_store_ids and int(document["store_id"]) not in product_store_ids:
+                raise ValueError(f"第 {index + 1} 行成品商品不属于当前门店")
+            product_code = product["code"] or ""
+            product_name = product["name"] or ""
+            product_specification = product["specification"] or ""
+            product_unit = product["unit_name"] or ""
+        else:
+            variant_id = item.get("finished_variant_id") or 0
+            variant_name = item.get("finished_variant_name") or ""
+            product_code = item.get("finished_product_code") or ""
+            product_name = item.get("finished_product_name") or ""
+            product_specification = item.get("finished_product_specification") or ""
+            product_unit = item.get("finished_product_unit") or ""
+
+        values.append({
+            "warehouse_id": warehouse_id,
+            "warehouse_name": warehouse["name"] if warehouse else item.get("finished_warehouse_name") or "",
+            "product_id": product_id,
+            "product_code": product_code,
+            "product_name": product_name,
+            "product_specification": product_specification,
+            "variant_id": variant_id,
+            "variant_name": variant_name,
+            "product_unit": product_unit,
+            "quantity": float(quantity),
+            "remark": remark,
+        })
+    return values
+
+
 def _empty_finished_item():
     return {
         "warehouse_id": None,
@@ -634,7 +744,7 @@ def _serialize_document(conn, row, include_items=True, viewer=None):
     document["warehouseId"] = document.pop("warehouse_id", None)
     document["warehouseName"] = document.pop("warehouse_name", "") or ""
     document["totalQuantity"] = float(document.pop("total_quantity", 0) or 0)
-    document["producedQuantity"] = float(document.pop("produced_quantity", 0) or 0)
+    declared_produced_quantity = float(document.pop("produced_quantity", 0) or 0)
     document["createdBy"] = document.pop("created_by", "") or ""
     document["createdAt"] = document.pop("created_at", "") or ""
     document["auditedBy"] = document.pop("audited_by", "") or ""
@@ -651,6 +761,27 @@ def _serialize_document(conn, row, include_items=True, viewer=None):
     document["finishedWarehouseName"] = document.pop("finished_warehouse_name", "") or ""
     document["finishedRemark"] = document.pop("finished_remark", "") or ""
     document["finishedLinked"] = bool(document.pop("finished_linked", 1))
+    finished_inbound_status = ""
+    actual_produced_quantity = 0.0
+    if document["finishedLinked"] and document["finishedInboundId"]:
+        inbound = conn.execute(
+            "SELECT status FROM stock_inbounds WHERE id = ?",
+            (document["finishedInboundId"],),
+        ).fetchone()
+        finished_inbound_status = inbound["status"] if inbound else ""
+        if inbound and inbound["status"] in ("reviewed", "posted"):
+            item_columns = {column["name"] for column in conn.execute("PRAGMA table_info(stock_inbound_items)")}
+            if {"inbound_id", "received_qty"}.issubset(item_columns):
+                actual_produced_quantity = float(conn.execute(
+                    "SELECT COALESCE(SUM(received_qty), 0) FROM stock_inbound_items WHERE inbound_id = ?",
+                    (document["finishedInboundId"],),
+                ).fetchone()[0] or 0)
+    document["declaredProducedQuantity"] = declared_produced_quantity
+    document["actualProducedQuantity"] = actual_produced_quantity
+    document["finishedInboundStatus"] = finished_inbound_status
+    document["producedQuantity"] = (
+        declared_produced_quantity if document["status"] == "draft" else actual_produced_quantity
+    )
     requested_by = document.pop("delete_requested_by", None)
     document["deleteRequestedAt"] = document.pop("delete_requested_at", None)
     can_manage_deletion = bool(viewer and _can_delete_outbound(viewer, row))
@@ -1488,8 +1619,142 @@ def _create_finished_inbound(conn, document, values_list):
     return inbound
 
 
+def _create_finished_inbound_draft(conn, document, values_list):
+    """Create the pending production receipt paired with a material issue."""
+    if not values_list:
+        raise ValueError("至少需要一条成品入库明细")
+    existing = conn.execute(
+        "SELECT * FROM stock_inbounds WHERE source_material_outbound_id = ?",
+        (document["id"],),
+    ).fetchone()
+    if existing and existing["status"] != "cancelled":
+        return existing
+
+    now = _now()
+    default_warehouse_id = next(
+        (value["warehouse_id"] for value in values_list if value.get("warehouse_id")),
+        document["warehouse_id"],
+    )
+    total_quantity = sum(float(value.get("quantity") or 0) for value in values_list)
+    temporary_no = (
+        f"TEMP-PRODUCTION-{document['id']}-"
+        f"{now.replace('-', '').replace(':', '').replace(' ', '')}"
+    )
+    if existing:
+        inbound_id = existing["id"]
+        document_no = existing["document_no"]
+        conn.execute(
+            """
+            UPDATE stock_inbounds SET document_date = ?, store_id = ?, warehouse_id = ?,
+                remark = ?, status = 'draft', total_quantity = ?, total_tax = 0,
+                total_amount = 0, posted_at = NULL,
+                updated_at = ?, version = version + 1 WHERE id = ? AND status = 'cancelled'
+            """,
+            (
+                document["document_date"],
+                document["store_id"],
+                default_warehouse_id,
+                document["remark"] or next((value.get("remark") for value in values_list if value.get("remark")), ""),
+                total_quantity,
+                now,
+                inbound_id,
+            ),
+        )
+        conn.execute("DELETE FROM stock_inbound_items WHERE inbound_id = ?", (inbound_id,))
+    else:
+        cursor = conn.execute(
+            """
+            INSERT INTO stock_inbounds (
+                document_no, document_date, receipt_type, store_id, warehouse_id,
+                supplier_id, purchase_order_id, document_source, source_material_outbound_id,
+                workshop, inspector, quality_no, remark, attachments,
+                status, total_quantity, total_tax, total_amount, posted_at,
+                created_at, updated_at
+            ) VALUES (?, ?, 'finished-product', ?, ?, NULL, NULL, 'production', ?,
+                      '', ?, '', ?, '[]', 'draft', ?, 0, 0, NULL, ?, ?)
+            """,
+            (
+                temporary_no,
+                document["document_date"],
+                document["store_id"],
+                default_warehouse_id,
+                document["id"],
+                _operator(conn),
+                document["remark"] or next((value.get("remark") for value in values_list if value.get("remark")), ""),
+                total_quantity,
+                now,
+                now,
+            ),
+        )
+        inbound_id = cursor.lastrowid
+        document_no = configured_document_number(
+            conn,
+            "stock_inbound",
+            document["document_date"],
+            sequence_value=inbound_id,
+            exclude_id=inbound_id,
+            reserve=True,
+        )
+        conn.execute(
+            "UPDATE stock_inbounds SET document_no = ? WHERE id = ?",
+            (document_no, inbound_id),
+        )
+    for line_no, value in enumerate(values_list, start=1):
+        warehouse_id = value.get("warehouse_id") or default_warehouse_id
+        conn.execute(
+            """
+            INSERT INTO stock_inbound_items (
+                inbound_id, line_no, product_type, product_id, variant_id, warehouse_id,
+                product_code, product_name, specification, unit, expected_qty,
+                received_qty, bin_code, batch_no, unit_price, tax_included_price,
+                tax_rate, tax_amount, total_amount, remark
+            ) VALUES (?, ?, 'finished-product', ?, ?, ?, ?, ?, ?, ?, NULL, ?, '', '',
+                      NULL, NULL, 0, 0, 0, ?)
+            """,
+            (
+                inbound_id,
+                line_no,
+                value.get("product_id"),
+                value.get("variant_id") or 0,
+                warehouse_id,
+                value.get("product_code") or "",
+                value.get("product_name") or "",
+                value.get("product_specification") or "",
+                value.get("product_unit") or "",
+                value.get("quantity") or 0,
+                value.get("remark") or "",
+            ),
+        )
+        item_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute(
+            "UPDATE stock_inbound_items SET variant_name = ? WHERE id = ?",
+            (value.get("variant_name") or "", item_id),
+        )
+    inbound = conn.execute(
+        "SELECT * FROM stock_inbounds WHERE id = ?", (inbound_id,)
+    ).fetchone()
+    create_audit_notifications(
+        conn,
+        "production_inbound",
+        inbound_id,
+        document_no,
+        f"生产完工入库单 {document_no} 待审核，来源原材料出库单 {document['document_no']}",
+    )
+    return inbound
+
+
 def _reverse_finished_inbound(conn, document):
     inbound_id = document["finished_inbound_id"]
+    if not inbound_id:
+        # New linkage is stored on the inbound row; the outbound-side link is
+        # retained for older clients and legacy documents.
+        inbound_columns = {column["name"] for column in conn.execute("PRAGMA table_info(stock_inbounds)")}
+        if "source_material_outbound_id" in inbound_columns:
+            inbound = conn.execute(
+                "SELECT * FROM stock_inbounds WHERE source_material_outbound_id = ?",
+                (document["id"],),
+            ).fetchone()
+            inbound_id = inbound["id"] if inbound else None
     if not inbound_id:
         return
 
@@ -1499,6 +1764,25 @@ def _reverse_finished_inbound(conn, document):
     ).fetchone()
     if not inbound:
         raise ValueError("关联的成品入库单不存在")
+
+    # A generated receipt is now a separate pending document.  Removing the
+    # material issue may cancel that draft, but an audited receipt must first
+    # be reversed through the normal inbound workflow so its stock movement
+    # and audit trail are handled explicitly.
+    if inbound["status"] == "draft":
+        conn.execute(
+            "UPDATE stock_inbounds SET status = 'cancelled', posted_at = NULL, updated_at = ? WHERE id = ?",
+            (_now(), inbound_id),
+        )
+        complete_audit_notifications(conn, "production_inbound", inbound_id)
+        complete_audit_notifications(conn, "stock_inbound", inbound_id)
+        return
+    if inbound["status"] == "cancelled":
+        return
+    if inbound["status"] not in ("reviewed", "posted"):
+        raise ValueError("关联的成品入库单状态不允许撤回")
+    if "source_material_outbound_id" in inbound.keys() and inbound["source_material_outbound_id"]:
+        raise ValueError("关联的成品入库单已审核，请先反审核成品入库单后再撤回原材料出库")
 
     movements = conn.execute(
         """
@@ -1839,11 +2123,12 @@ def create_admin_material_outbound():
                 item_payloads = data.get("items")
                 document_for_finished = {
                     "store_id": values["store_id"],
+                    "warehouse_id": values["warehouse_id"],
                     "remark": values["remark"],
                     "produced_quantity": 0,
                 }
                 finished_items = (
-                    _resolve_finished_items(
+                    _draft_finished_items(
                         conn,
                         document_for_finished,
                         items,
@@ -2004,13 +2289,14 @@ def update_material_outbound(outbound_id):
                     item_payloads = [data]
                 document_for_finished = dict(row)
                 document_for_finished["store_id"] = values["store_id"]
+                document_for_finished["warehouse_id"] = values["warehouse_id"]
                 finished_fallback_rows = []
                 for index, item in enumerate(items):
                     previous = dict(old_items[index]) if index < len(old_items) else {}
                     previous.update(item)
                     finished_fallback_rows.append(previous)
                 finished_items = (
-                    _resolve_finished_items(
+                    _draft_finished_items(
                         conn,
                         document_for_finished,
                         finished_fallback_rows,
@@ -2187,12 +2473,7 @@ def audit_material_outbound(outbound_id):
                 if not isinstance(item_payloads, list) or not item_payloads:
                     item_payloads = [data]
                 finished_items = (
-                    _resolve_finished_items(
-                        conn,
-                        document,
-                        items,
-                        item_payloads,
-                    )
+                    _draft_finished_items(conn, document, items, item_payloads)
                     if finished_linked
                     else [_empty_finished_item() for _ in items]
                 )
@@ -2201,11 +2482,7 @@ def audit_material_outbound(outbound_id):
                 for item in items:
                     _post_inventory(conn, document, item)
                 finished_inbound = (
-                    _create_finished_inbound(
-                        conn,
-                        document,
-                        finished_items,
-                    )
+                    _create_finished_inbound_draft(conn, document, finished_items)
                     if finished_linked
                     else None
                 )
@@ -2255,7 +2532,7 @@ def audit_material_outbound(outbound_id):
                     {
                         "success": True,
                         "message": (
-                            "审核成功，原材料已出库，成品已入库"
+                            "审核成功，原材料已出库，成品入库单已生成，等待审核"
                             if finished_linked
                             else "审核成功，原材料已出库"
                         ),

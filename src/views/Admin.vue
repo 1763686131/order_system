@@ -406,6 +406,7 @@
             ref="activeContentRef"
             @close="handleDocumentClose"
             @create="handleStockRecordCreate"
+            @edit="handleStockRecordEdit"
             @view-detail="handleStockRecordViewDetail"
             @red-flush="handleStockRecordRedFlush"
             @print="handleStockRecordPrint"
@@ -754,12 +755,20 @@ const handleRefresh = () => {
   }
 }
 
-const handleStockRecordCreate = ({ mode } = {}) => {
+const handleStockRecordCreate = ({ mode, type } = {}) => {
   if (mode === 'OUTBOUND') {
     router.push('/admin/sales/create')
     return
   }
-  stockRecordModal.value?.open({ type: 'raw-material' })
+  stockRecordModal.value?.open({ type: type || 'raw-material' })
+}
+
+const handleStockRecordEdit = record => {
+  if (!record || record.status !== 'pending') return
+  const source = record.source || record
+  const type = source.receiptType || source.receipt_type || source.type || record.materialType || 'finished-product'
+  activeContentRef.value?.closeDrawer?.()
+  stockRecordModal.value?.open({ type, mode: 'edit', data: source })
 }
 
 const handleStockRecordViewDetail = () => {

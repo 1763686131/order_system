@@ -167,13 +167,25 @@
             class="button button-primary create-button"
             type="button"
             data-tutorial-target="stock-in-add"
-            @click="handleCreate"
+            @click="handleCreate('raw-material')"
           >
             <svg aria-hidden="true" viewBox="0 0 24 24">
               <path d="M12 5v14"></path>
               <path d="M5 12h14"></path>
             </svg>
-            新增{{ isOutbound ? '出库' : '入库' }}单
+            新增原材料入库单
+          </button>
+          <button
+            v-if="!isOutbound && canCreate"
+            class="button button-secondary create-button"
+            type="button"
+            @click="handleCreate('finished-product')"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M12 5v14"></path>
+              <path d="M5 12h14"></path>
+            </svg>
+            新增成品入库单
           </button>
         </div>
       </header>
@@ -379,6 +391,10 @@
                     <dt>制单人</dt>
                     <dd>{{ selectedRecord.creator }}</dd>
                   </div>
+                  <div v-if="selectedRecord.sourceMaterialOutboundNo">
+                    <dt>原材料出库来源</dt>
+                    <dd>{{ selectedRecord.sourceMaterialOutboundNo }}</dd>
+                  </div>
                 </dl>
                 <div class="summary-strip">
                   <div><span>物料品种</span><strong>{{ selectedRecord.varietyCount }}</strong></div>
@@ -431,6 +447,16 @@
 
             <footer :class="['drawer-footer', { 'drawer-footer-readonly': isOutbound }]">
               <div v-if="!isOutbound" class="drawer-state-actions">
+                <button
+                  v-if="canEdit && selectedRecord.status === 'pending' && !selectedRecord.purchaseOrderId
+                    && selectedRecord.materialType === 'finished-product' && selectedRecord.source.documentSource === 'production'"
+                  class="button button-secondary"
+                  type="button"
+                  :disabled="documentAction.pending"
+                  @click="handleEdit(selectedRecord)"
+                >
+                  修改草稿
+                </button>
                 <button
                   v-if="canAudit && selectedRecord.status === 'pending' && !selectedRecord.purchaseOrderId && !selectedRecord.requiresProcurementAudit"
                   class="button button-primary"
@@ -521,6 +547,7 @@ const props = defineProps({
 
 const emit = defineEmits([
   'create',
+  'edit',
   'view-detail',
   'red-flush',
   'print',
@@ -627,6 +654,7 @@ const permissionPrefix = computed(() => isOutbound.value ? 'admin.inventory.stoc
 const canExport = computed(() => userStore.hasPerm(`${permissionPrefix.value}.export`))
 const canPrint = computed(() => userStore.hasPerm(`${permissionPrefix.value}.print`))
 const canCreate = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.create'))
+const canEdit = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.edit'))
 const canAudit = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.audit'))
 const canReverseAudit = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.reverse_audit'))
 const canCancel = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.cancel'))
@@ -819,6 +847,19 @@ const normalizeRecord = record => {
   return {
     source: record,
     id,
+    sourceMaterialOutboundId: firstValue(
+      record.sourceMaterialOutboundId,
+      record.source_material_outbound_id,
+      record.materialOutboundId,
+      record.material_outbound_id
+    ),
+    sourceMaterialOutboundNo: String(firstValue(
+      record.sourceMaterialOutboundNo,
+      record.source_material_outbound_no,
+      record.materialOutboundNo,
+      record.material_outbound_no,
+      ''
+    )),
     purchaseOrderId: record.purchaseOrderId ?? record.purchase_order_id ?? null,
     requiresProcurementAudit: record.documentSource === 'other' && record.settlementType === 'pending_supplier'
       && !record.purchaseOrderId && !record.procurementAuditedAt,
@@ -1094,9 +1135,20 @@ const loadRecords = async () => {
   }
 }
 
-const handleCreate = () => {
+const handleCreate = type => {
   if (isOutbound.value || !canCreate.value) return
-  emit('create', { mode: props.mode })
+  emit('create', { mode: props.mode, type: type || 'raw-material' })
+}
+
+const handleEdit = record => {
+  if (
+    isOutbound.value
+    || !canEdit.value
+    || record?.status !== 'pending'
+    || record?.materialType !== 'finished-product'
+    || record?.source?.documentSource !== 'production'
+  ) return
+  emit('edit', record)
 }
 
 const openDetail = async record => {

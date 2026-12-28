@@ -51,6 +51,11 @@ AUDIT_NOTIFICATION_CONFIG = {
         "title": "采购入库单待审核",
         "route": "admin-stock-in",
     },
+    "production_inbound": {
+        "permission": ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["stock_inbound"],
+        "title": "生产完工入库单待审核",
+        "route": "admin-stock-in",
+    },
     "material_outbound": {
         "permission": ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["material_outbound"],
         "title": "原材料出库单待审核",

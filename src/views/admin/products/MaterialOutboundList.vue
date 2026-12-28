@@ -17,9 +17,9 @@
         <small>已写入库存出库流水</small>
       </article>
       <article>
-        <span>已登记成品量</span>
+        <span>已审核成品入库量</span>
         <strong>{{ formatNumber(reviewedProducedQuantity) }}</strong>
-        <small>已审核记录中的成品数量（kg）</small>
+        <small>只统计已审核的成品入库单（kg）</small>
       </article>
     </section>
 
@@ -201,10 +201,17 @@
               <td class="number">
                 <div class="finished-cell">
                   <strong>
-                    {{ formatNumber(record.producedQuantity) }}
+                    {{ formatNumber(displayedProducedQuantity(record)) }}
                     {{ record.finishedProductUnit || 'kg' }}
                   </strong>
-                  <small>{{ record.finishedProductName || '待审核补充成品' }}</small>
+                  <small>
+                    {{ record.finishedProductName || '待审核补充成品' }}
+                    <template v-if="record.finishedLinked !== false">
+                      （{{ ['reviewed', 'posted'].includes(record.finishedInboundStatus)
+                        ? '已入库'
+                        : (record.finishedInboundStatus === 'cancelled' ? '入库已撤回，原申报量' : '待入库预估') }}）
+                    </template>
+                  </small>
                 </div>
               </td>
               <td class="remark-cell" :title="record.remark">{{ record.remark || '-' }}</td>
@@ -442,9 +449,10 @@
                 {{ statusLabel(displayStatus(detailRecord)) }}
               </span>
               <span v-if="detailRecord.deleteRequestedAt">等待管理员审批，库存尚未回退</span>
-              <span v-else>
-                审核后扣减原材料库存<span v-if="detailRecord?.finishedLinked !== false">，并完成成品入库</span>
-              </span>
+              <span v-else-if="detailRecord?.finishedLinked === false">原材料出库审核后扣减原料库存，不关联成品入库。</span>
+              <span v-else-if="['reviewed', 'posted'].includes(detailRecord?.finishedInboundStatus)">原材料出库与关联成品入库均已审核。</span>
+              <span v-else-if="detailRecord?.finishedInboundStatus === 'cancelled'">原材料出库已审核；关联成品入库已作废。</span>
+              <span v-else>原材料出库审核后扣减原料库存，并生成待审核成品入库单。</span>
             </div>
             <dl class="detail-grid">
               <div><dt>门店</dt><dd>{{ detailRecord.storeName || '-' }}</dd></div>
@@ -686,8 +694,8 @@ const statusCount = computed(() => ({
 }))
 
 const reviewedProducedQuantity = computed(() => records.value
-  .filter(item => item.status === 'reviewed')
-  .reduce((sum, item) => sum + Number(item.producedQuantity || 0), 0))
+  .filter(item => item.status === 'reviewed' && item.finishedLinked !== false)
+  .reduce((sum, item) => sum + Number(item.actualProducedQuantity ?? item.producedQuantity ?? 0), 0))
 
 const statusTabs = computed(() => [
   { value: 'all', label: '全部', count: recordsForSelectedStore.value.length },
@@ -869,14 +877,26 @@ const finishedWarehouseSummary = record => detailSummary(
 )
 
 const finishedQuantitySummary = record => {
+  if (record?.finishedLinked === false) return '未关联成品入库'
+  if (['reviewed', 'posted'].includes(record?.finishedInboundStatus)) {
+    return `${formatNumber(record.actualProducedQuantity ?? record.producedQuantity)} ${record?.finishedProductUnit || 'kg'}（已入库）`
+  }
+  const declaredQuantity = record?.declaredProducedQuantity ?? record?.producedQuantity ?? 0
   const items = detailFinishedItems(record)
+  const label = record?.finishedInboundStatus === 'cancelled' ? '（入库已撤回，原申报量）' : '（待入库预估）'
   if (!items.length) {
-    return `${formatNumber(record?.producedQuantity)} ${record?.finishedProductUnit || 'kg'}`
+    return `${formatNumber(declaredQuantity)} ${record?.finishedProductUnit || 'kg'}${label}`
   }
   return items.map(item => (
     `${formatNumber(item.finishedQuantity)} ${item.finishedProductUnit || ''}`.trim()
-  )).join('、')
+  )).join('、') + label
 }
+
+const displayedProducedQuantity = record => (
+  ['reviewed', 'posted'].includes(record?.finishedInboundStatus)
+    ? (record.actualProducedQuantity ?? record.producedQuantity)
+    : (record.declaredProducedQuantity ?? record.producedQuantity)
+)
 
 const resetFilters = () => {
   filters.keyword = ''

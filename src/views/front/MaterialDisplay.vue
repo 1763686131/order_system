@@ -55,7 +55,7 @@
             </div>
 
             <div class="quantity-block produced">
-              <span class="column-label">成品数量</span>
+              <span class="column-label">{{ producedQuantityLabel(record) }}</span>
               <strong>
                 {{ formatNumber(record.displayProducedQuantity) }}
                 <small>{{ record.displayItem?.finishedProductUnit || 'kg' }}</small>
@@ -128,6 +128,14 @@ const stockLabel = status => (
   statusClass(status) === 'draft' ? '预计剩余库存' : '审核后剩余库存'
 )
 
+const producedQuantityLabel = record => {
+  if (record.finishedLinked === false) return '未关联成品入库'
+  if (record.finishedInboundStatus === 'reviewed' || record.finishedInboundStatus === 'posted') return '已入库成品量'
+  if (record.finishedInboundStatus === 'draft') return '待入库预估量'
+  if (record.finishedInboundStatus === 'cancelled') return '已撤回，原申报量'
+  return statusClass(record.status) === 'draft' ? '申报成品量' : '待入库申报量'
+}
+
 const statusLabel = status => ({
   draft: '未审核',
   reviewed: '已审核',
@@ -159,13 +167,30 @@ const isAllowedProduct = productId => (
 )
 
 const displayProducedQuantity = (record, item) => {
-  // 草稿中的明细 finishedQuantity 默认是 0，待审核时应展示录入时保存的整单数量。
-  if (statusClass(record.status) === 'draft') return record.producedQuantity
+  if (record.finishedLinked === false) return 0
+  if (record.finishedInboundStatus === 'reviewed' || record.finishedInboundStatus === 'posted') {
+    if (record.actualProducedQuantity !== undefined && record.actualProducedQuantity !== null) {
+      return record.actualProducedQuantity
+    }
+    const legacyQuantity = Number(item?.finishedQuantity)
+    return Number.isFinite(legacyQuantity) && legacyQuantity > 0 ? legacyQuantity : record.producedQuantity
+  }
+  if (record.finishedInboundStatus === 'draft' || statusClass(record.status) === 'draft') {
+    return record.declaredProducedQuantity ?? record.producedQuantity
+  }
+  if (record.finishedInboundStatus === 'cancelled') {
+    return record.declaredProducedQuantity ?? record.producedQuantity
+  }
+  if (record.actualProducedQuantity !== undefined && record.actualProducedQuantity !== null) {
+    return record.actualProducedQuantity
+  }
+  // Older reviewed outbound records had no separate inbound status or actual quantity.
+  if (record.finishedInboundStatus === undefined && statusClass(record.status) !== 'draft') {
+    const legacyQuantity = Number(item?.finishedQuantity)
+    return Number.isFinite(legacyQuantity) && legacyQuantity > 0 ? legacyQuantity : record.producedQuantity
+  }
 
-  const finishedQuantity = Number(item?.finishedQuantity)
-  return Number.isFinite(finishedQuantity) && finishedQuantity > 0
-    ? finishedQuantity
-    : record.producedQuantity
+  return 0
 }
 
 const materialDisplayRecords = computed(() => records.value

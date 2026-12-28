@@ -127,6 +127,9 @@
               <button type="button" class="inline-button" @click="loadOptions">重新加载</button>
             </template>
           </div>
+          <p v-if="finishedLinked && !optionsLoading && !optionsError" class="table-state">
+            原材料出库审核只扣减原料库存；成品信息可先留空，系统会生成待审核的成品入库单，审核成品单后才增加成品库存。
+          </p>
 
           <div v-if="!optionsLoading && !optionsError" class="products-table-wrapper">
             <table class="products-table">
@@ -1145,25 +1148,8 @@ const validate = () => {
       rowError.quantity = '数量必须大于 0'
       valid = false
     }
-    if (finishedLinked.value) {
-      if (!row.finishedProductId) {
-        rowError.finishedProductId = '请选择成品商品'
-        valid = false
-      }
-      if (needsFinishedVariant(row) && !row.finishedVariantId) {
-        rowError.finishedVariantId = '请选择成品属性'
-        valid = false
-      }
-      if (!row.finishedWarehouseId) {
-        rowError.finishedWarehouseId = '请选择入库仓库'
-        valid = false
-      }
-      const finishedQuantity = Number(row.finishedQuantity)
-      if (!Number.isFinite(finishedQuantity) || finishedQuantity <= 0) {
-        rowError.finishedQuantity = '入库数量必须大于 0'
-        valid = false
-      }
-    }
+    // 成品信息可以在原材料出库审核后补齐。若填写了部分信息，也先保留到
+    // 待审核成品入库草稿，由成品入库审核按通用规则做最终校验。
     rowErrors.value[index] = rowError
   })
   activeRows.forEach(row => {
@@ -1196,21 +1182,26 @@ const submitChanges = async () => {
   if (!validate()) return
   saving.value = true
   try {
+    const optionalNumber = value => (
+      value === '' || value === null || value === undefined || Number.isNaN(Number(value))
+        ? null
+        : Number(value)
+    )
     const activeRows = filledRows.value
     const firstRow = activeRows[0]
     const finishedPayload = finishedLinked.value
       ? {
-          finishedProductId: Number(firstRow?.finishedProductId || 0),
-          finishedVariantId: Number(firstRow?.finishedVariantId || 0),
-          finishedWarehouseId: Number(firstRow?.finishedWarehouseId || 0),
-          finishedQuantity: Number(firstRow?.finishedQuantity || 0),
+          finishedProductId: optionalNumber(firstRow?.finishedProductId),
+          finishedVariantId: optionalNumber(firstRow?.finishedVariantId),
+          finishedWarehouseId: optionalNumber(firstRow?.finishedWarehouseId),
+          finishedQuantity: optionalNumber(firstRow?.finishedQuantity),
           finishedRemark: firstRow?.finishedRemark || firstRow?.remark || primaryRemark.value
         }
       : {
-          finishedProductId: 0,
-          finishedVariantId: 0,
-          finishedWarehouseId: 0,
-          finishedQuantity: 0,
+          finishedProductId: null,
+          finishedVariantId: null,
+          finishedWarehouseId: null,
+          finishedQuantity: null,
           finishedRemark: ''
         }
     const payload = {
@@ -1229,10 +1220,10 @@ const submitChanges = async () => {
         remark: row.remark || (finishedLinked.value ? primaryRemark.value : ''),
         ...(finishedLinked.value
           ? {
-              finishedProductId: Number(row.finishedProductId),
-              finishedVariantId: Number(row.finishedVariantId || 0),
-              finishedWarehouseId: Number(row.finishedWarehouseId),
-              finishedQuantity: Number(row.finishedQuantity),
+              finishedProductId: optionalNumber(row.finishedProductId),
+              finishedVariantId: optionalNumber(row.finishedVariantId),
+              finishedWarehouseId: optionalNumber(row.finishedWarehouseId),
+              finishedQuantity: optionalNumber(row.finishedQuantity),
               finishedRemark: row.finishedRemark || row.remark || primaryRemark.value
             }
           : {})

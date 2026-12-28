@@ -62,6 +62,11 @@
                 <input :value="typeLabel" type="text" readonly class="readonly" />
               </label>
 
+              <label v-if="sourceMaterialOutboundNo" class="form-field">
+                <span>原材料出库来源</span>
+                <input :value="sourceMaterialOutboundNo" type="text" readonly class="readonly" />
+              </label>
+
               <label class="form-field" :class="{ invalid: errors.warehouseId }" :data-tutorial-target="!isEdit ? 'stock-in-warehouse' : undefined">
                 <span>目标仓库 <em>*</em></span>
                 <select v-model="form.warehouseId" @change="handleWarehouseChange">
@@ -382,6 +387,18 @@ const normalizedType = (value) => {
 const isRawMaterial = computed(() => normalizedType(activeType.value) === 'raw-material')
 const typeLabel = computed(() => isRawMaterial.value ? '原材料采购入库' : '成品生产完工入库')
 const isEdit = computed(() => activeMode.value === 'edit' || Boolean(activeInitialData.value?.id))
+const sourceMaterialOutboundId = computed(() => activeInitialData.value?.sourceMaterialOutboundId
+  ?? activeInitialData.value?.source_material_outbound_id
+  ?? activeInitialData.value?.materialOutboundId
+  ?? activeInitialData.value?.material_outbound_id
+  ?? null)
+const sourceMaterialOutboundNo = computed(() => String(
+  activeInitialData.value?.sourceMaterialOutboundNo
+  ?? activeInitialData.value?.source_material_outbound_no
+  ?? activeInitialData.value?.materialOutboundNo
+  ?? activeInitialData.value?.material_outbound_no
+  ?? ''
+))
 const visibleState = computed(() => props.visible !== undefined ? props.visible : (props.modelValue || internalVisible.value))
 const productSource = computed(() => isRawMaterial.value ? rawProducts.value : products.value)
 const showAttributeColumn = computed(() => productSource.value.some(item => item.attributeStockMerged === false))
@@ -464,7 +481,8 @@ const setForm = (data = null, item = null) => {
       ? source.items.map(itemValue => normalizeRow(itemValue))
       : (item ? [normalizeRow(item)] : [blankRow()])
   })
-  reviewSubmitted.value = source.status === 'pending' || source.status === 'reviewing'
+  reviewSubmitted.value = Boolean(source.id)
+    && ['draft', 'pending', 'reviewing'].includes(String(source.status || '').toLowerCase())
   selectedRows.value = []
   clearErrors()
   snapshot.value = JSON.stringify(serializableForm())
@@ -676,6 +694,8 @@ const payload = status => ({
   remark: form.remark,
   attachments: form.attachments,
   status,
+  ...(sourceMaterialOutboundId.value ? { sourceMaterialOutboundId: sourceMaterialOutboundId.value } : {}),
+  ...(sourceMaterialOutboundNo.value ? { sourceMaterialOutboundNo: sourceMaterialOutboundNo.value } : {}),
   items: form.items.filter(row => row.productId || row.name).map(row => ({
     productId: row.productId || null,
     code: row.code,
