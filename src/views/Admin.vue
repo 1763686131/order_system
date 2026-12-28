@@ -402,7 +402,7 @@
         <router-view v-slot="{ Component }">
           <component
             :is="Component"
-            :key="route.meta.documentForm || route.meta.financeStatement ? route.fullPath : ['admin-inventory', 'admin-inventory-materials'].includes(route.name) ? route.name : undefined"
+            :key="contentRouteKey"
             ref="activeContentRef"
             @close="handleDocumentClose"
             @create="handleStockRecordCreate"
@@ -427,7 +427,6 @@
       @shipment-saved="activeContentRef?.updateLogisticsShipment?.($event)"
       @receipt-changed="activeContentRef?.updateOrderReceipt?.($event)"
     />
-    <StockInOrderModal ref="stockRecordModal" @saved="handleStockRecordSaved" />
     <LogisticsCopySettingsDialog
       v-if="canOpenLogisticsCopySettings"
       :visible="logisticsCopySettingsVisible"
@@ -468,11 +467,15 @@ import DirectoryPanel from '@/components/admin/DirectoryPanel.vue'
 import MessageInbox from '@/components/admin/MessageInbox.vue'
 import GuGuAssistant from '@/components/common/GuGuAssistant.vue'
 import ShippedOrderActionModal from '@/components/common/ShippedOrderActionModal.vue'
-import StockInOrderModal from '@/components/common/StockInOrderModal.vue'
 import LogisticsCopySettingsDialog from '@/components/admin/LogisticsCopySettingsDialog.vue'
 
 const router = useRouter()
 const route = useRoute()
+const contentRouteKey = computed(() => {
+  if (route.meta.documentForm || route.meta.financeStatement) return route.fullPath
+  if (route.meta.inventoryInboundEntry) return route.path
+  if (['admin-inventory', 'admin-inventory-materials'].includes(route.name)) return route.name
+})
 const userStore = useUserStore()
 const orderDraftStore = useOrderDraftStore()
 const documentDraftStore = useDocumentDraftStore()
@@ -486,7 +489,6 @@ const dockDestinationPath = ref('')
 const receivedDockType = ref('')
 
 const shippedActionModal = ref(null)
-const stockRecordModal = ref(null)
 const activeContentRef = ref(null)
 const mainContentRef = ref(null)
 const topHeaderRef = ref(null)
@@ -760,23 +762,17 @@ const handleStockRecordCreate = ({ mode, type } = {}) => {
     router.push('/admin/sales/create')
     return
   }
-  stockRecordModal.value?.open({ type: type || 'raw-material' })
+  if (mode !== 'INBOUND' || !['raw-material', 'finished-product'].includes(type)) return
+  return router.push({ name: 'admin-stock-in-new', params: { type } })
 }
 
 const handleStockRecordEdit = record => {
-  if (!record || record.status !== 'pending') return
-  const source = record.source || record
-  const type = source.receiptType || source.receipt_type || source.type || record.materialType || 'finished-product'
-  activeContentRef.value?.closeDrawer?.()
-  stockRecordModal.value?.open({ type, mode: 'edit', data: source })
+  if (!record?.id || record.status !== 'pending') return
+  return router.push({ name: 'admin-stock-in-edit', params: { id: record.id } })
 }
 
 const handleStockRecordViewDetail = () => {
   // The reusable list owns its drawer; the event is available for page-level analytics.
-}
-
-const handleStockRecordSaved = () => {
-  activeContentRef.value?.reload?.()
 }
 
 const handleStockRecordRedFlush = async record => {
@@ -1106,9 +1102,9 @@ const isChildActive = (children) => {
 
 const currentPath = computed(() => route.name === 'admin-finance-debt-details'
   ? `/admin/finance/${route.params.type === 'payable' ? 'payables' : 'receivables'}`
-  : /^\/admin\/hr\/qualifications(\/|$)/.test(route.path)
-    ? '/admin/hr/qualifications'
-  : route.path)
+  : route.meta.inventoryInboundEntry ? '/admin/stock/in'
+    : /^\/admin\/hr\/qualifications(\/|$)/.test(route.path) ? '/admin/hr/qualifications'
+      : route.path)
 const dockedDocuments = computed(() => {
   const documents = []
   const currentFullPath = route.fullPath
@@ -1160,6 +1156,11 @@ const currentMenuLabel = computed(() => {
 
 const desktopMenuLabel = computed(() => {
   if (route.name === 'admin-finance-debt-details') return `财务/${route.params.type === 'payable' ? '应付' : '应收'}欠款/欠款详情`
+  if (route.name === 'admin-stock-in-new') {
+    const typeLabel = route.params.type === 'raw-material' ? '原材料' : route.params.type === 'finished-product' ? '成品' : ''
+    return `库存/新增${typeLabel}入库单`
+  }
+  if (route.name === 'admin-stock-in-edit') return '库存/修改成品入库单'
   if (currentPath.value.startsWith('/admin/purchase/orders/')) {
     if (route.query.sourceType === 'warehouse-inbound') return '采购/审核独立入库'
     const action = {

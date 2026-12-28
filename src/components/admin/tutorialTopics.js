@@ -6,7 +6,6 @@ const action = (target, title, description, options) => step(target, title, desc
 
 const formModal = { layer: 2147483000 }
 const mobileModal = { layer: 100001 }
-const stockModal = { layer: 2147483001 }
 const bankModal = { layer: 100000 }
 
 const productSteps = [
@@ -20,6 +19,7 @@ const productSteps = [
 
 const purchaseOrderForm = { routeName: 'admin-purchase-order-create' }
 const inboundForm = { routeName: 'admin-purchase-inbound-create' }
+const inventoryInboundForm = { routeName: 'admin-stock-in-new' }
 const salesForm = { routeName: 'admin-sales-create' }
 
 const salesEntry = action('sales-add', '进入新增订单', '点击高亮的新增按钮，或点击引导的「下一步」。')
@@ -155,12 +155,12 @@ export const tutorialTopics = [
     title: '新建入库单（库存记录）',
     location: '库存 → 入库记录',
     routeName: 'admin-stock-in',
-    permissions: [permissions.INVENTORY.STOCK_IN],
+    permissions: [permissions.INVENTORY.STOCK_IN, 'admin.inventory.stock_inbound.create'],
     steps: [
-      action('stock-in-add', '打开入库单弹窗', '在入库记录页点击「新增入库单」。'),
-      step('stock-in-warehouse', '填写单据基本信息', '核对单据日期，选中门店、目标仓库和供应商。', stockModal),
-      step('stock-in-product', '填写原材料入库明细', '选择物料，再填写大于 0 的实收数量和批次号。缺少行时点「添加物料行」。', stockModal),
-      step('stock-in-submit', '提交入库单审核', '点击「提交审核」登记待审核单据，审核通过后增加库存。', stockModal)
+      action('stock-in-add', '进入材料入库新建页', '在入库记录页点击「新增原材料入库单」。'),
+      step('stock-in-warehouse', '填写单据基本信息', '核对单据日期、门店和目标仓库。材料单选择供应商，成品单可选择生产车间。', inventoryInboundForm),
+      step('stock-in-product', '填写入库明细', '按编码、名称或型号搜索物料，再填写大于 0 的实收数量和批次号。点行首「＋」可以插入一行。', inventoryInboundForm),
+      step('stock-in-submit', '提交入库单审核', '「暂存草稿」只保留在当前会话；「提交审核」才登记待审核单据，审核通过后增加库存。', inventoryInboundForm)
     ]
   },
   {

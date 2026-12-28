@@ -4,20 +4,20 @@ import { defineStore } from 'pinia'
 // the API and disappear when the application process is restarted.
 export const useStockDraftStore = defineStore('stockDraft', {
   state: () => ({
-    inbound: null
+    inboundByEntry: {}
   }),
 
-  getters: {
-    hasInboundDraft: state => Boolean(state.inbound)
-  },
-
   actions: {
-    saveInboundDraft(draft) {
-      this.inbound = JSON.parse(JSON.stringify(draft))
+    getInboundDraft(entry) {
+      return this.inboundByEntry[entry] || null
     },
 
-    clearInboundDraft() {
-      this.inbound = null
+    saveInboundDraft(entry, draft) {
+      this.inboundByEntry[entry] = JSON.parse(JSON.stringify(draft))
+    },
+
+    clearInboundDraft(entry) {
+      delete this.inboundByEntry[entry]
     }
   }
 })

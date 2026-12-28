@@ -204,6 +204,20 @@ const routes = [
         meta: { requiresAuth: true }
       },
       {
+        path: 'stock/in/new/:type',
+        name: 'admin-stock-in-new',
+        component: () => import('@/views/admin/inventory/InventoryInboundEntry.vue'),
+        props: route => ({ mode: 'create', type: route.params.type }),
+        meta: { requiresAuth: true, inventoryInboundEntry: true, permission: 'admin.inventory.stock_inbound.create' }
+      },
+      {
+        path: 'stock/in/:id/edit',
+        name: 'admin-stock-in-edit',
+        component: () => import('@/views/admin/inventory/InventoryInboundEntry.vue'),
+        props: route => ({ mode: 'edit', id: route.params.id }),
+        meta: { requiresAuth: true, inventoryInboundEntry: true, permission: 'admin.inventory.stock_inbound.edit' }
+      },
+      {
         path: 'stock/out',
         name: 'admin-stock-out',
         component: () => import('@/views/admin/products/StockRecordList.vue'),
@@ -591,7 +605,7 @@ router.beforeEach(async (to) => {
     }
     if (payable && !userStore.hasPerm('admin.finance.supplier_statement.read')) return { name: listName, replace: true }
   }
-  const adminPermission = getAdminRoutePermission(to.path)
+  const adminPermission = getAdminRoutePermission(to.meta.inventoryInboundEntry ? '/admin/stock/in' : to.path)
   const canAccessNestedFinance = (
     to.path === '/admin/finance/supplier-payments' && to.query.tab === 'refund'
     && userStore.hasPerm('admin.route.finance.supplier_refunds')
