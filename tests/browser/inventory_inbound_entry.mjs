@@ -63,6 +63,21 @@ const click = async (label, scope) => {
   element.click()
   await nextTick()
 }
+const selectIncompleteStatus = async () => {
+  const select = document.querySelector('select[aria-label="单据状态"]')
+  if (select?.getClientRects().length) {
+    select.value = 'incomplete'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    assert(select.selectedOptions[0]?.value === 'incomplete', 'The native status control must retain the selected filter')
+    return
+  }
+  const status = await waitFor(() => document.querySelector('.status-tabs button[data-status="incomplete"]'),
+    'The inbound list must offer the incomplete status filter')
+  status.click()
+  await nextTick()
+  assert(status.getAttribute('aria-pressed') === 'true', 'The incomplete status must announce selection')
+}
 const readExport = async sheetName => {
   let workbookBlob
   const createObjectURL = URL.createObjectURL
@@ -377,12 +392,15 @@ try {
   const scrollContainer = recordsTable().parentElement
   const actions = headerCell('actions')
   const actionWidth = actions.getBoundingClientRect().width
+  const pinnedActions = window.innerWidth > 520
   assert(Math.abs(actionWidth - 144) < 2 && !actions.querySelector('.table-column-resize-handle') &&
-    getComputedStyle(actions).position === 'sticky', 'Actions must retain a fixed width at the sticky right edge')
+    (!pinnedActions || getComputedStyle(actions).position === 'sticky'), 'Actions must retain a fixed width and be pinned on larger screens')
   if (scrollContainer.scrollWidth > scrollContainer.clientWidth) {
     const left = actions.getBoundingClientRect().left
     scrollContainer.scrollLeft = scrollContainer.scrollWidth
-    assert(Math.abs(left - actions.getBoundingClientRect().left) < 2, 'Actions must remain visible while scrolling horizontally')
+    const actionShift = Math.abs(left - actions.getBoundingClientRect().left)
+    assert(pinnedActions ? actionShift < 2 : actionShift > 2,
+      'Actions must stay in view on larger screens and scroll with the table on phones')
     scrollContainer.scrollLeft = 0
   }
   const statusHeader = headerCell('status')
@@ -416,8 +434,7 @@ try {
   same(shownDocuments(), [legacyDraft.documentNo], 'A case-insensitive partial inbound number finds a receipt without a linked origin')
   await searchNumber(' ck20261228000311 ')
   same(shownDocuments(), [draft.documentNo], 'A case-insensitive partial source number finds the linked receipt')
-  await enter(searchForm().querySelector('input[list="stock-status-options"]'), '待补齐')
-  await click('查询', searchForm())
+  await selectIncompleteStatus()
   same(shownDocuments(), [], 'The source number and status filter must both match')
   await click('重置', searchForm())
   await searchNumber('clck-no-such-document')
@@ -567,9 +584,7 @@ try {
   const completionRow = (await waitFor(() => button(completionDraft.documentNo), 'Generated blank receipt must appear in inventory')).closest('tr')
   assert(completionRow.textContent.includes('待补齐') && !completionRow.textContent.includes('待审核'),
     'Generated blank receipt must have its own UI status')
-  const incompleteTab = [...document.querySelectorAll('.status-tabs [role="tab"]')].find(tab => tab.textContent.includes('待补齐'))
-  incompleteTab.click()
-  await nextTick()
+  await selectIncompleteStatus()
   assert(button(completionDraft.documentNo) && !button(draft.documentNo), 'The completion tab must only show incomplete receipts')
   setPermissions(originalPermissions.filter(permission => permission !== editPermission), completionScopes)
   await nextTick()

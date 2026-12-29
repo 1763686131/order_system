@@ -1,8 +1,22 @@
 <template>
-  <div :class="['stock-record-page', themeClass]">
+  <div :class="['stock-record-page', themeClass, { 'inventory-workbench': isWorkbench }]">
+    <InventoryWorkbenchHeader
+      v-if="isWorkbench"
+      title="产成品入库"
+      description="补齐与原材料出库联动的成品明细，再提交审核。"
+      direction="inbound"
+    >
+      <template v-if="canOpenMaterialOutbound" #actions>
+        <RouterLink class="workbench-heading-action" :to="{ name: 'admin-inventory-material-outbounds' }">
+          查看原材料出库
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6" /></svg>
+        </RouterLink>
+      </template>
+    </InventoryWorkbenchHeader>
+
     <section class="search-panel" aria-label="单据筛选">
       <form class="search-grid" @submit.prevent="applySearch">
-        <label class="field-group">
+        <label class="field-group document-field">
           <span>单据编号</span>
           <span class="input-with-icon">
             <svg aria-hidden="true" viewBox="0 0 24 24">
@@ -42,7 +56,7 @@
             v-model.trim="searchDraft.warehouse"
             type="search"
             list="stock-warehouse-options"
-            placeholder="输入或选择仓库"
+            :placeholder="isWorkbench ? '选择或输入' : '输入或选择仓库'"
           />
           <datalist id="stock-warehouse-options">
             <option v-for="warehouse in warehouseOptions" :key="warehouse" :value="warehouse" />
@@ -55,14 +69,14 @@
             v-model.trim="searchDraft.counterparty"
             type="search"
             list="stock-counterparty-options"
-            :placeholder="`输入或选择${counterpartyLabel}`"
+            :placeholder="isWorkbench ? '选择或输入' : `输入或选择${counterpartyLabel}`"
           />
           <datalist id="stock-counterparty-options">
             <option v-for="party in counterpartyOptions" :key="party" :value="party" />
           </datalist>
         </label>
 
-        <label class="field-group">
+        <label v-if="!isWorkbench" class="field-group">
           <span>单据状态</span>
           <input
             v-model.trim="searchDraft.statusText"
@@ -96,7 +110,12 @@
       </form>
     </section>
 
-    <div v-if="loadMessage" class="load-message" role="status">
+    <div
+      v-if="loadMessage"
+      class="load-message"
+      :class="{ 'is-error': isWorkbench && loadFailed }"
+      :role="isWorkbench && loadFailed ? 'alert' : 'status'"
+    >
       <svg aria-hidden="true" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="9"></circle>
         <path d="M12 8v5"></path>
@@ -107,10 +126,16 @@
     </div>
     <div v-if="notificationLoadError" class="load-message" role="alert">{{ notificationLoadError }}</div>
 
-    <section class="records-panel">
+    <section class="records-panel" :class="{ 'workbench-card': isWorkbench }" :aria-label="isWorkbench ? '产成品入库记录' : undefined">
       <header class="records-toolbar">
         <div class="toolbar-filters">
-          <div class="material-type-tabs" role="tablist" aria-label="物料类型筛选">
+          <label v-if="isWorkbench" class="workbench-mobile-status">
+            <span>状态</span>
+            <select :value="activeStatus" aria-label="单据状态" @change="setStatusTab($event.target.value)">
+              <option v-for="tab in statusTabs" :key="tab.value" :value="tab.value">{{ tab.label }}（{{ tab.count }}）</option>
+            </select>
+          </label>
+          <div v-if="!isWorkbench" class="material-type-tabs" role="tablist" aria-label="物料类型筛选">
             <button
               v-for="tab in materialTypeTabs"
               :key="tab.value"
@@ -123,20 +148,29 @@
               {{ tab.label }}
             </button>
           </div>
-          <div class="status-tabs" role="tablist" aria-label="状态快捷筛选">
+          <div class="status-tabs" :role="isWorkbench ? 'group' : 'tablist'" aria-label="状态快捷筛选">
             <button
               v-for="tab in statusTabs"
               :key="tab.value"
               :class="['status-tab', { active: activeStatus === tab.value }]"
               type="button"
-              role="tab"
-              :aria-selected="activeStatus === tab.value"
+              :data-status="isWorkbench ? tab.value : undefined"
+              :title="isWorkbench && tab.value === 'posted' ? '包含已审核和已过账的单据' : undefined"
+              :role="isWorkbench ? undefined : 'tab'"
+              :aria-pressed="isWorkbench ? activeStatus === tab.value : undefined"
+              :aria-selected="isWorkbench ? undefined : activeStatus === tab.value"
               @click="setStatusTab(tab.value)"
             >
               {{ tab.label }}
-              <span>{{ tab.count }}</span>
+              <span>{{ isWorkbench && (loading || loadFailed) ? '—' : tab.count }}</span>
             </button>
           </div>
+          <label v-if="isWorkbench" class="workbench-material-filter">
+            <span>物料类型</span>
+            <select :value="materialTypeFilter" @change="setMaterialType($event.target.value)">
+              <option v-for="tab in materialTypeTabs" :key="tab.value" :value="tab.value">{{ tab.label }}</option>
+            </select>
+          </label>
         </div>
 
         <div class="toolbar-actions">
@@ -168,7 +202,13 @@
               <path d="M15 14h6v6"></path>
             </svg>
           </button>
-          <button v-if="canExport" class="button button-secondary export-button" type="button" @click="exportExcel">
+          <button
+            v-if="canExport"
+            class="button button-secondary export-button"
+            type="button"
+            :disabled="isWorkbench && (loading || loadFailed)"
+            @click="exportExcel"
+          >
             <svg aria-hidden="true" viewBox="0 0 24 24">
               <path d="M12 3v12"></path>
               <path d="m7 10 5 5 5-5"></path>
@@ -179,12 +219,20 @@
         </div>
       </header>
 
-      <div class="table-scroll" :aria-busy="loading">
+      <p v-if="isWorkbench && !loading && pagedRecords.length" class="workbench-scroll-hint">左右滑动查看完整明细与操作</p>
+      <div
+        class="table-scroll"
+        :class="{ 'workbench-table-scroll': isWorkbench }"
+        :role="isWorkbench ? 'region' : undefined"
+        :aria-label="isWorkbench ? '产成品入库表格，可滚动查看' : undefined"
+        :tabindex="isWorkbench ? 0 : undefined"
+        :aria-busy="loading"
+      >
         <table
           ref="recordsTable"
           v-table-layout="isOutbound ? false : inboundLayout"
           class="records-table"
-          :class="{ 'inbound-records-table': !isOutbound }"
+          :class="{ 'inbound-records-table': !isOutbound, 'workbench-table': isWorkbench }"
           :aria-label="recordsLabel"
         >
           <colgroup v-if="!isOutbound">
@@ -238,7 +286,24 @@
               </tr>
             </template>
             <tr v-else-if="pagedRecords.length === 0">
-              <td :colspan="tableColumnCount" class="empty-cell">
+              <td v-if="isWorkbench" :colspan="tableColumnCount" class="empty-cell">
+                <div class="workbench-empty">
+                  <div class="empty-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                      <path d="M4 6h16v14H4z"></path>
+                      <path d="M8 3h8v3H8z"></path>
+                      <path d="M8 11h8M8 15h5"></path>
+                    </svg>
+                  </div>
+                  <strong v-if="loadFailed">暂时无法显示产成品入库记录</strong>
+                  <strong v-else-if="hasAppliedFilters">没有符合筛选条件的产成品入库记录</strong>
+                  <strong v-else>暂无产成品入库记录</strong>
+                  <span v-if="loadFailed">可在上方重新加载列表。</span>
+                  <button v-else-if="hasAppliedFilters" class="button button-secondary" type="button" @click="resetSearch">清除筛选</button>
+                  <span v-else>联动生成的成品入库单会在这里显示。</span>
+                </div>
+              </td>
+              <td v-else :colspan="tableColumnCount" class="empty-cell">
                 <div class="empty-mark" aria-hidden="true">
                   <svg viewBox="0 0 24 24">
                     <path d="M4 6h16v14H4z"></path>
@@ -255,6 +320,7 @@
               v-else
               :key="record.id || record.documentNo"
               class="record-row"
+              :class="{ 'is-completion-row': isWorkbench && record.status === 'incomplete' }"
               tabindex="0"
               @click="openDetail(record)"
               @keydown.enter.self.prevent="openDetail(record)"
@@ -335,25 +401,34 @@
               </template>
               <td class="operation-column" @click.stop>
                 <div class="row-actions">
-                  <button type="button" title="查看详情" @click="openDetail(record)">
-                    <svg aria-hidden="true" viewBox="0 0 24 24">
-                      <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"></path>
-                      <circle cx="12" cy="12" r="2.5"></circle>
-                    </svg>
-                  </button>
                   <button
                     v-if="record.status === 'incomplete' && canEditProductionRecord(record)"
                     class="complete-action"
                     type="button"
                     title="补齐成品入库"
+                    :aria-label="isWorkbench ? `补齐 ${record.documentNo}` : undefined"
                     :disabled="documentAction.pending"
                     @click="handleEdit(record)"
                   >补齐</button>
                   <button
-                    v-if="!isOutbound && canCancel && !record.sourceMaterialOutboundId"
+                    type="button"
+                    title="查看详情"
+                    :class="{ 'review-action': isWorkbench && canReviewRecord(record) }"
+                    :aria-label="isWorkbench ? (canReviewRecord(record) ? `去审核 ${record.documentNo}，打开详情` : `查看 ${record.documentNo} 详情`) : undefined"
+                    @click="openDetail(record)"
+                  >
+                    <span v-if="isWorkbench && canReviewRecord(record)">去审核</span>
+                    <svg v-else aria-hidden="true" viewBox="0 0 24 24">
+                      <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"></path>
+                      <circle cx="12" cy="12" r="2.5"></circle>
+                    </svg>
+                  </button>
+                  <button
+                    v-if="!isOutbound && canCancel && !record.sourceMaterialOutboundId && (!isWorkbench || record.status === 'pending')"
                     class="danger-action"
                     type="button"
                     title="红冲或作废"
+                    :aria-label="isWorkbench ? `红冲或作废 ${record.documentNo}` : undefined"
                     :disabled="record.status !== 'pending'"
                     @click="handleRedFlush(record)"
                   >
@@ -363,7 +438,7 @@
                       <path d="M7 7l1 13h8l1-13"></path>
                     </svg>
                   </button>
-                  <button v-if="canPrint" type="button" title="打印单据" @click="handlePrint(record)">
+                  <button v-if="canPrint" type="button" title="打印单据" :aria-label="isWorkbench ? `打印 ${record.documentNo}` : undefined" @click="handlePrint(record)">
                     <svg aria-hidden="true" viewBox="0 0 24 24">
                       <path d="M7 8V3h10v5"></path>
                       <path d="M6 18H4a2 2 0 0 1-2-2v-5a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v5a2 2 0 0 1-2 2h-2"></path>
@@ -377,10 +452,14 @@
         </table>
       </div>
 
-      <footer class="table-footer">
-        <span>
-          共 <strong>{{ filteredRecords.length }}</strong> 条记录
-          <template v-if="filteredRecords.length">，当前 {{ pageStart }}-{{ pageEnd }} 条</template>
+      <footer class="table-footer" :class="{ 'workbench-footer': isWorkbench }">
+        <span :aria-live="isWorkbench ? 'polite' : undefined">
+          <template v-if="isWorkbench && loading">正在加载入库记录…</template>
+          <template v-else-if="isWorkbench && loadFailed">入库记录未加载</template>
+          <template v-else>
+            共 <strong>{{ filteredRecords.length }}</strong> 条记录
+            <template v-if="filteredRecords.length">，当前 {{ pageStart }}-{{ pageEnd }} 条</template>
+          </template>
         </span>
         <div class="pagination" aria-label="分页">
           <select v-model.number="pageSize" aria-label="每页条数">
@@ -413,7 +492,7 @@
 
     <Teleport to="body">
       <Transition name="drawer">
-        <div v-if="drawerOpen && selectedRecord" :class="['drawer-layer', themeClass]">
+        <div v-if="drawerOpen && selectedRecord" :class="['drawer-layer', themeClass, { 'workbench-inbound-drawer': isWorkbench }]">
           <div class="drawer-backdrop" @click="closeDrawer"></div>
           <aside
             class="detail-drawer"
@@ -545,7 +624,8 @@
               <div v-if="!isOutbound" class="drawer-state-actions">
                 <button
                   v-if="canEditProductionRecord(selectedRecord)"
-                  class="button button-secondary"
+                  class="button"
+                  :class="isWorkbench && selectedRecord.status === 'incomplete' ? 'button-primary' : 'button-secondary'"
                   type="button"
                   :disabled="documentAction.pending"
                   @click="handleEdit(selectedRecord)"
@@ -553,7 +633,7 @@
                   {{ selectedRecord.status === 'incomplete' ? '补齐成品入库' : '修改草稿' }}
                 </button>
                 <button
-                  v-if="canAudit && selectedRecord.status === 'pending' && !selectedRecord.purchaseOrderId && !selectedRecord.requiresProcurementAudit"
+                  v-if="canReviewRecord(selectedRecord)"
                   class="button button-primary"
                   type="button"
                   :disabled="documentAction.pending"
@@ -605,7 +685,7 @@
               </button>
               <div>
                 <button class="button button-secondary" type="button" @click="closeDrawer">关闭</button>
-                <button v-if="canPrint" class="button button-primary" type="button" @click="handlePrint(selectedRecord)">
+                <button v-if="canPrint" class="button" :class="isWorkbench ? 'button-secondary' : 'button-primary'" type="button" @click="handlePrint(selectedRecord)">
                   <svg aria-hidden="true" viewBox="0 0 24 24">
                     <path d="M7 8V3h10v5"></path>
                     <path d="M6 18H4a2 2 0 0 1-2-2v-5a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v5a2 2 0 0 1-2 2h-2"></path>
@@ -627,8 +707,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRoute, useRouter } from 'vue-router'
 import * as XLSX from 'xlsx'
 import request from '@/api/request'
+import InventoryWorkbenchHeader from '@/components/admin/inventory/InventoryWorkbenchHeader.vue'
 import { openTableColumnSettings } from '@/directives/tableLayout'
 import { useUserStore } from '@/stores/user'
+import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
 
 const props = defineProps({
   mode: {
@@ -639,6 +721,10 @@ const props = defineProps({
   dataList: {
     type: Array,
     default: undefined
+  },
+  workbench: {
+    type: Boolean,
+    default: false
   }
 })
 
@@ -745,9 +831,11 @@ const mockOutboundRecords = [
 ]
 
 const isOutbound = computed(() => props.mode === 'OUTBOUND')
+const isWorkbench = computed(() => props.workbench && !isOutbound.value)
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
+const canOpenMaterialOutbound = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.MATERIAL_OUTBOUNDS))
 const permissionPrefix = computed(() => isOutbound.value ? 'admin.inventory.stock_outbound' : 'admin.inventory.stock_inbound')
 const canExport = computed(() => userStore.hasPerm(`${permissionPrefix.value}.export`))
 const canPrint = computed(() => userStore.hasPerm(`${permissionPrefix.value}.print`))
@@ -769,6 +857,7 @@ const inboundLayout = { storageKey: 'inventory-stock-inbound-list', minWidth: 64
 
 const loading = ref(false)
 const loadMessage = ref('')
+const loadFailed = ref(false)
 const notificationLoadError = ref('')
 const internalRecords = ref([])
 const warehouseMap = ref(new Map())
@@ -1065,15 +1154,6 @@ const materialTypeTabs = [
   { value: 'finished-product', label: '成品' }
 ]
 
-const statusTabs = computed(() => [
-  { value: 'all', label: '全部', count: records.value.length },
-  ...Object.entries(statusLabels.value).filter(([status]) => status !== 'reviewed').map(([status, label]) => ({
-    value: status,
-    label,
-    count: records.value.filter(item => statusesMatch(item.status, status)).length
-  }))
-])
-
 const dateOnly = value => {
   if (!value) return ''
   const match = String(value).match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/)
@@ -1083,23 +1163,41 @@ const dateOnly = value => {
 
 const formatDate = value => dateOnly(value) || '-'
 
-const filteredRecords = computed(() => {
+const recordsMatchingFilters = computed(() => {
   const keyword = appliedSearch.documentNo.toLowerCase()
+  const warehouseKeyword = appliedSearch.warehouse.toLowerCase()
+  const partyKeyword = appliedSearch.counterparty.toLowerCase()
   return records.value.filter(record => {
     const date = dateOnly(record.documentDate)
     const matchesDocument = !keyword || record.documentNo.toLowerCase().includes(keyword)
       || (!isOutbound.value && record.sourceMaterialOutboundNo.toLowerCase().includes(keyword))
     const matchesStart = !appliedSearch.startDate || (date && date >= appliedSearch.startDate)
     const matchesEnd = !appliedSearch.endDate || (date && date <= appliedSearch.endDate)
-    const warehouseKeyword = appliedSearch.warehouse.toLowerCase()
-    const partyKeyword = appliedSearch.counterparty.toLowerCase()
     const matchesWarehouse = !warehouseKeyword || record.warehouseName.toLowerCase().includes(warehouseKeyword)
     const matchesParty = !partyKeyword || record.counterpartyName.toLowerCase().includes(partyKeyword)
-    const statusFilter = activeStatus.value === 'all' ? appliedSearch.status : activeStatus.value
-    const matchesStatus = statusesMatch(record.status, statusFilter)
     const matchesMaterialType = materialTypeFilter.value === 'all' || record.materialType === materialTypeFilter.value
-    return matchesDocument && matchesStart && matchesEnd && matchesWarehouse && matchesParty && matchesStatus && matchesMaterialType
+    return matchesDocument && matchesStart && matchesEnd && matchesWarehouse && matchesParty && matchesMaterialType
   })
+})
+
+const statusFilter = computed(() => activeStatus.value === 'all' ? appliedSearch.status : activeStatus.value)
+const filteredRecords = computed(() => recordsMatchingFilters.value.filter(record => statusesMatch(record.status, statusFilter.value)))
+const hasAppliedFilters = computed(() => Boolean(statusFilter.value || materialTypeFilter.value !== 'all'
+  || appliedSearch.documentNo || appliedSearch.startDate || appliedSearch.endDate || appliedSearch.warehouse || appliedSearch.counterparty))
+
+const workbenchStatuses = ['incomplete', 'pending', 'reviewed', 'posted', 'cancelled']
+const groupedStatusLabels = { posted: '已过账（含审核）', cancelled: '红冲／撤回' }
+const statusTabs = computed(() => {
+  const countScope = isWorkbench.value ? recordsMatchingFilters.value : records.value
+  const statuses = isWorkbench.value ? workbenchStatuses : Object.keys(statusLabels.value).filter(status => status !== 'reviewed')
+  return [
+    { value: 'all', label: '全部', count: countScope.length },
+    ...statuses.map(status => ({
+      value: status,
+      label: (isWorkbench.value && groupedStatusLabels[status]) || statusLabel(status),
+      count: countScope.filter(item => statusesMatch(item.status, status)).length
+    }))
+  ]
 })
 
 const totalPages = computed(() => Math.max(1, Math.ceil(filteredRecords.value.length / pageSize.value)))
@@ -1219,6 +1317,7 @@ const loadReferenceMaps = async token => {
 
 const loadRecords = async () => {
   const token = ++loadToken
+  loadFailed.value = false
 
   if (Array.isArray(props.dataList)) {
     loading.value = false
@@ -1275,8 +1374,16 @@ const loadRecords = async () => {
   } catch (error) {
     if (token !== loadToken || currentMode !== props.mode) return
     console.error(`加载${documentLabel.value}记录失败:`, error)
-    internalRecords.value = isOutbound.value ? mockOutboundRecords : mockInboundRecords
-    loadMessage.value = `暂时无法连接${documentLabel.value}接口，当前显示本地预览数据。`
+    if (isWorkbench.value) {
+      internalRecords.value = []
+      warehouseMap.value = new Map()
+      supplierMap.value = new Map()
+      loadFailed.value = true
+      loadMessage.value = '加载入库记录失败，请重新加载。'
+    } else {
+      internalRecords.value = isOutbound.value ? mockOutboundRecords : mockInboundRecords
+      loadMessage.value = `暂时无法连接${documentLabel.value}接口，当前显示本地预览数据。`
+    }
   } finally {
     if (token === loadToken && currentMode === props.mode) loading.value = false
   }
@@ -1286,6 +1393,9 @@ const canEditProductionRecord = record => !isOutbound.value && canEdit.value
   && ['pending', 'incomplete'].includes(record?.status)
   && record?.materialType === 'finished-product' && record.source?.documentSource === 'production'
   && !record.purchaseOrderId && !record.source?.procurementAuditedAt && !(Number(record.source?.payableCount) > 0)
+
+const canReviewRecord = record => !isOutbound.value && canAudit.value && record?.status === 'pending'
+  && !record.purchaseOrderId && !record.requiresProcurementAudit
 
 const handleEdit = record => {
   if (canEditProductionRecord(record)) emit('edit', record)
@@ -1407,8 +1517,7 @@ const handleRedFlush = record => {
 }
 
 const handleReview = async record => {
-  if (!canAudit.value || isOutbound.value || record?.purchaseOrderId || record?.requiresProcurementAudit
-    || record?.status !== 'pending' || !beginDocumentAction(record, 'audit')) return
+  if (!canReviewRecord(record) || !beginDocumentAction(record, 'audit')) return
   try {
     const response = await request({ url: `/stock-inbounds/${record.id}/audit`, method: 'POST', data: { version: record.source?.version } })
     const updated = applyServerRecord(record, responseRecord(response, record, 'reviewed'), 'reviewed')
@@ -1490,7 +1599,7 @@ const handlePrint = async record => {
 }
 
 const exportExcel = () => {
-  if (!canExport.value) return
+  if (!canExport.value || (isWorkbench.value && (loading.value || loadFailed.value))) return
   const includeRemark = !isOutbound.value
   const rows = filteredRecords.value.map(record => {
     const emptyProductionReceipt = isEmptyProductionReceipt(record)
@@ -2884,6 +2993,203 @@ svg {
   .drawer-footer .button {
     width: 100%;
   }
+}
+
+.stock-record-page.inventory-workbench,
+.workbench-inbound-drawer {
+  --accent: #0d6954;
+  --accent-rgb: 13, 105, 84;
+  --accent-dark: #095744;
+  --accent-soft: #e8f5ef;
+  --accent-border: #a7d8c8;
+}
+
+.stock-record-page.inventory-workbench { min-height: 0; background: transparent; }
+.inventory-workbench .workbench-heading-action svg { width: 15px; height: 15px; }
+
+.inventory-workbench .search-panel {
+  padding: 10px 12px;
+  border-color: var(--workbench-line);
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+.inventory-workbench .search-grid {
+  grid-template-columns: minmax(210px, 1.3fr) minmax(246px, 1.4fr) minmax(126px, .85fr) minmax(126px, .85fr) auto;
+  gap: 8px 10px;
+}
+
+.inventory-workbench .field-group { gap: 4px; }
+.inventory-workbench .field-group > span:first-child,
+.inventory-workbench :is(.workbench-material-filter, .workbench-mobile-status) { color: var(--workbench-muted); }
+.inventory-workbench .field-group input,
+.inventory-workbench :is(.workbench-material-filter, .workbench-mobile-status) select {
+  min-width: 0;
+  height: 34px;
+  padding-inline: 8px;
+  border-color: #cbd8d3;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.inventory-workbench .field-group input::placeholder { color: #627086; }
+.inventory-workbench .input-with-icon svg { top: 9px; left: 9px; }
+.inventory-workbench .input-with-icon input { padding-inline-start: 30px; }
+.inventory-workbench .date-range {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 5px;
+}
+.inventory-workbench .date-range > span { display: inline; color: var(--workbench-muted); }
+.inventory-workbench .button { height: 34px; padding-inline: 10px; border-radius: 7px; box-shadow: none; }
+.inventory-workbench .button:focus-visible,
+.inventory-workbench .field-group input:focus-visible { outline: 2px solid var(--workbench-focus); }
+
+.inventory-workbench .load-message { margin-top: 0; border-radius: 9px; }
+.inventory-workbench .load-message.is-error,
+.inventory-workbench .load-message[role='alert'] {
+  color: #8a2d26;
+  background: #fff5f2;
+  border-color: #f3cdc3;
+}
+.inventory-workbench .load-message button {
+  flex: 0 0 auto;
+  min-height: 32px;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.inventory-workbench .records-toolbar {
+  min-height: 50px;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  border-color: var(--workbench-line);
+}
+.inventory-workbench :is(.status-tabs, .toolbar-filters),
+.inventory-workbench .toolbar-actions { flex-wrap: wrap; overflow: visible; }
+.inventory-workbench .status-tabs { gap: 4px; }
+.inventory-workbench .status-tab {
+  height: 32px;
+  gap: 5px;
+  padding-inline: 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--workbench-muted);
+  white-space: nowrap;
+}
+.inventory-workbench .status-tab:hover,
+.inventory-workbench .status-tab.active {
+  color: var(--workbench-accent-hover);
+  border-color: #c1ddd1;
+  background: var(--workbench-soft);
+}
+.inventory-workbench .status-tab.active { box-shadow: inset 0 -2px 0 var(--workbench-accent); }
+.inventory-workbench .status-tab span { color: var(--workbench-muted); }
+.inventory-workbench .status-tab.active span { color: var(--workbench-accent-hover); }
+.inventory-workbench .toolbar-actions { gap: 6px; }
+.inventory-workbench :is(.workbench-material-filter, .workbench-mobile-status) {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.inventory-workbench :is(.workbench-material-filter, .workbench-mobile-status) select {
+  color: var(--workbench-ink);
+  background: #fff;
+}
+.inventory-workbench .workbench-mobile-status { display: none; }
+.inventory-workbench .refresh-button { display: inline-flex; width: 34px; height: 34px; border-radius: 7px; }
+
+.inventory-workbench .workbench-table-scroll { container-type: inline-size; }
+
+/* Update defaults only; the table directive continues to own saved widths and column order. */
+.workbench-table.inbound-records-table:has(col[data-column-key='document-no']) { --inbound-no-width: 160px; }
+.workbench-table.inbound-records-table:has(col[data-column-key='status']) { --inbound-status-width: 90px; }
+.workbench-table.inbound-records-table:has(col[data-column-key='type-source']) { --inbound-type-width: 138px; }
+.workbench-table.inbound-records-table:has(col[data-column-key='date']) { --inbound-date-width: 96px; }
+.workbench-table.inbound-records-table:has(col[data-column-key='store']) { --inbound-store-width: 80px; }
+.workbench-table.inbound-records-table:has(col[data-column-key='warehouse']) { --inbound-warehouse-width: 84px; }
+.workbench-table.inbound-records-table:has(col[data-column-key='details']) { --inbound-details-width: 126px; }
+.workbench-table.inbound-records-table:has(col[data-column-key='received-quantity']) { --inbound-quantity-width: 96px; }
+.workbench-table.inbound-records-table:has(col[data-column-key='total-amount']) { --inbound-amount-width: 100px; }
+.workbench-table.inbound-records-table:has(col[data-column-key='auditor']) { --inbound-auditor-width: 78px; }
+.workbench-table.inbound-records-table:has(col[data-column-key='remark']) { --inbound-remark-width: 136px; }
+
+.inventory-workbench .workbench-table .record-row.is-completion-row { --workbench-row: #fffbef; }
+.inventory-workbench .workbench-table .record-row.is-completion-row:is(:hover, :focus-within) { --workbench-row: #fff4d6; }
+.inventory-workbench .workbench-table .inbound-source { margin-top: 2px; }
+.inventory-workbench .workbench-table .status-tag { min-height: 23px; gap: 4px; padding: 2px 7px; }
+.inventory-workbench .workbench-table .status-pending { color: #264f8a; background: #ebf2ff; }
+.inventory-workbench .workbench-table .status-cancelled { color: #4e5969; background: #eef1f4; }
+.inventory-workbench .row-actions { gap: 4px; }
+.inventory-workbench .row-actions button { width: 30px; height: 30px; flex: 0 0 auto; border-radius: 6px; }
+.inventory-workbench .row-actions :is(.complete-action, .review-action) {
+  width: auto;
+  min-width: 44px;
+  padding-inline: 6px;
+  color: #fff;
+  background: var(--workbench-accent);
+  border-color: var(--workbench-accent);
+  font-size: 12px;
+  font-weight: 650;
+}
+.inventory-workbench .row-actions :is(.complete-action, .review-action):hover:not(:disabled) {
+  color: #fff;
+  background: var(--workbench-accent-hover);
+  border-color: var(--workbench-accent-hover);
+}
+.inventory-workbench .row-actions .danger-action { color: #9d352d; }
+.inventory-workbench .workbench-table .empty-cell { height: 170px !important; padding-inline: 0; }
+.inventory-workbench .workbench-empty {
+  position: sticky;
+  inset-inline-start: 0;
+  width: 100cqi;
+  max-width: 100%;
+  padding: 10px;
+}
+.inventory-workbench .workbench-empty > span { color: var(--workbench-muted); }
+.inventory-workbench .workbench-empty .button { margin-top: 8px; }
+
+@media (max-width: 1200px) {
+  .inventory-workbench .search-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .inventory-workbench .date-field { grid-column: span 2; }
+}
+
+@media (max-width: 780px) {
+  .inventory-workbench .search-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .inventory-workbench :is(.document-field, .date-field, .search-actions) { grid-column: 1 / -1; }
+  .inventory-workbench .toolbar-actions .export-button { flex: 0 0 auto; }
+  .inventory-workbench .table-footer { gap: 5px; }
+  .inventory-workbench .pagination { width: auto; gap: 6px; }
+}
+
+@media (max-width: 520px), (pointer: coarse) {
+  .inventory-workbench .field-group input,
+  .inventory-workbench :is(.workbench-material-filter, .workbench-mobile-status) select { height: 44px; font-size: 16px; }
+  .inventory-workbench .input-with-icon svg { top: 14px; }
+  .inventory-workbench :is(.button, .status-tab, .pagination select, .load-message button) { height: 44px; }
+  .inventory-workbench :is(.pagination button, .refresh-button) { width: 44px; height: 44px; }
+  .inventory-workbench .row-actions button { min-width: 34px; height: 40px; }
+}
+
+@media (max-width: 520px) {
+  .inventory-workbench .toolbar-filters {
+    display: grid;
+    width: 100%;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+  }
+  .inventory-workbench .status-tabs { display: none; }
+  .inventory-workbench .workbench-mobile-status { display: inline-flex; }
+  .inventory-workbench :is(.workbench-material-filter, .workbench-mobile-status) span { flex: 0 0 auto; }
+  .inventory-workbench :is(.workbench-material-filter, .workbench-mobile-status) select { flex: 1 1 auto; }
+  .inventory-workbench .workbench-table .operation-column { position: static; box-shadow: none; }
+}
+
+@media (max-width: 350px) {
+  .inventory-workbench .pagination { width: 100%; flex-wrap: wrap; justify-content: flex-start; }
 }
 
 @media print {

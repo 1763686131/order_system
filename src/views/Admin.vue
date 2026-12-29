@@ -399,6 +399,7 @@
         :class="{
           'dashboard-content': route.name === 'admin-dashboard',
           'purchase-workbench-content': ['admin-purchase-inbound', 'admin-purchase-orders', 'admin-purchase-returns'].includes(route.name),
+          'inventory-workbench-content': ['admin-inventory-material-outbounds', 'admin-inventory-finished-product-inbounds'].includes(route.name),
           'purchase-list-content': route.meta.documentForm || route.name === 'admin-purchase-suppliers'
         }"
         @scroll.passive="handleStickyPanelScroll"
@@ -2437,18 +2438,18 @@ const logout = async () => {
   padding: 4px;
 }
 
-.main-content.purchase-workbench-content {
+.main-content:is(.purchase-workbench-content, .inventory-workbench-content) {
   padding: 8px 10px;
 }
 
 /* These lists manage horizontal overflow inside their tables. */
-:global(body:has(.purchase-workbench-content)) {
+:global(body:has(.purchase-workbench-content, .inventory-workbench-content)) {
   min-width: 0 !important;
 }
 
 @media (min-width: 781px) {
   .main-content.dashboard-content,
-  .main-content.purchase-workbench-content {
+  .main-content:is(.purchase-workbench-content, .inventory-workbench-content) {
     padding: 12px 16px;
   }
 }

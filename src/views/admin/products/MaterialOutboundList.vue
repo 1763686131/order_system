@@ -1,29 +1,46 @@
 <template>
-  <div class="outbound-page">
+  <div class="outbound-page inventory-workbench">
+    <InventoryWorkbenchHeader
+      title="原材料出库"
+      description="录入与审核原材料出库单，跟踪关联成品入库进度。"
+      direction="outbound"
+    >
+      <template #actions>
+        <button v-if="canSettings" type="button" class="workbench-heading-action" @click="openSettings">
+          <Settings2 :size="16" aria-hidden="true" />触屏录入设置
+        </button>
+        <button v-if="canCreate" type="button" class="workbench-heading-action is-primary" @click="openCreateOutbound">
+          <Plus :size="16" aria-hidden="true" />录入出库单
+        </button>
+      </template>
+    </InventoryWorkbenchHeader>
+
     <section class="stats-grid" aria-label="原材料出库概览">
-      <article>
-        <span>全部出库单</span>
-        <strong>{{ records.length }}</strong>
-        <small>触屏端与后台录入</small>
-      </article>
-      <article>
-        <span>待审核</span>
-        <strong class="warning-text">{{ statusCount.draft }}</strong>
-        <small>尚未扣减实际库存</small>
-      </article>
-      <article>
-        <span>已审核</span>
-        <strong class="success-text">{{ statusCount.reviewed }}</strong>
-        <small>已写入库存出库流水</small>
-      </article>
-      <article>
-        <span>待补齐成品单</span>
-        <strong>{{ awaitingCompletionCount }}</strong>
-        <small>在「产成品入库」中处理</small>
-      </article>
+      <div class="stats-scope">
+        <strong>出库概览</strong>
+        <span :title="storeScopeLabel">{{ storeScopeLabel }}</span>
+      </div>
+      <dl>
+        <div>
+          <dt>出库单</dt>
+          <dd>{{ recordsLoaded ? recordsForSelectedStore.length : '—' }}</dd>
+        </div>
+        <div>
+          <dt>待审核</dt>
+          <dd class="warning-text">{{ recordsLoaded ? statusCount.draft : '—' }}</dd>
+        </div>
+        <div>
+          <dt>已审核</dt>
+          <dd class="success-text">{{ recordsLoaded ? statusCount.reviewed : '—' }}</dd>
+        </div>
+        <div>
+          <dt>待补齐成品单</dt>
+          <dd>{{ recordsLoaded ? awaitingCompletionCount : '—' }}</dd>
+        </div>
+      </dl>
     </section>
 
-    <section class="records-panel" aria-label="原材料出库单列表">
+    <section class="records-panel workbench-card" aria-label="原材料出库单列表">
       <header>
         <div class="filter-row primary-filter-row">
           <div class="search-field" role="search">
@@ -40,6 +57,15 @@
               <X :size="15" aria-hidden="true" />
             </button>
           </div>
+          <label class="filter-field store-filter">
+            <span>门店</span>
+            <select v-model="filters.storeId" aria-label="门店">
+              <option :value="null">全部门店（{{ records.length }}）</option>
+              <option v-for="store in storeFilterTabs" :key="store.id" :value="store.id">
+                {{ store.name }}（{{ store.count }}）
+              </option>
+            </select>
+          </label>
           <div class="date-filters">
             <label class="filter-field">
               <span>开始日期</span>
@@ -51,66 +77,46 @@
             </label>
           </div>
           <div class="toolbar-actions">
-            <button type="button" class="button secondary icon-button" title="刷新列表" aria-label="刷新列表" :disabled="loading || actionLoading" @click="loadData">
-              <RefreshCw :size="16" aria-hidden="true" />
+            <button type="button" class="button secondary" aria-label="刷新列表" :disabled="loading || actionLoading" @click="loadData">
+              <RefreshCw :size="15" aria-hidden="true" />刷新
             </button>
-            <button type="button" class="button secondary" :class="{ 'is-filtered': hasActiveFilters }" @click="resetFilters">
-              <RotateCcw :size="16" aria-hidden="true" />重置筛选
-            </button>
-            <button v-if="canSettings" type="button" class="button secondary" @click="openSettings">
-              <Settings2 :size="16" aria-hidden="true" />触屏录入设置
-            </button>
-            <button v-if="canCreate" type="button" class="button primary" @click="openCreateOutbound">
-              <Plus :size="16" aria-hidden="true" />录入出库单
+            <button type="button" class="button secondary" :class="{ 'is-filtered': hasActiveFilters }" :disabled="!hasActiveFilters" @click="resetFilters">
+              <RotateCcw :size="15" aria-hidden="true" />重置筛选
             </button>
           </div>
         </div>
 
         <div class="filter-row secondary-filter-row">
-          <div class="record-filters">
-            <div class="filter-field">
-              <span>门店</span>
-              <div class="filter-tabs" role="group" aria-label="按门店筛选">
-                <button type="button" :class="{ active: filters.storeId === null }" :aria-pressed="filters.storeId === null" @click="filters.storeId = null">
-                  全部门店 <small>{{ records.length }}</small>
-                </button>
-                <button
-                  v-for="store in storeFilterTabs"
-                  :key="store.id"
-                  type="button"
-                  :class="{ active: filters.storeId === store.id }"
-                  :aria-pressed="filters.storeId === store.id"
-                  @click="filters.storeId = store.id"
-                >
-                  {{ store.name }} <small>{{ store.count }}</small>
-                </button>
-              </div>
-            </div>
-            <div class="filter-field">
-              <span>状态</span>
-              <div class="filter-tabs" role="group" aria-label="按出库单状态筛选">
-                <button
-                  v-for="tab in statusTabs"
-                  :key="tab.value"
-                  type="button"
-                  :class="{ active: filters.status === tab.value }"
-                  :aria-pressed="filters.status === tab.value"
-                  @click="filters.status = tab.value"
-                >
-                  {{ tab.label }} <small>{{ tab.count }}</small>
-                </button>
-              </div>
+          <div class="filter-field status-filter">
+            <span>状态</span>
+            <div class="filter-tabs" role="group" aria-label="按出库单状态筛选">
+              <button
+                v-for="tab in statusTabs"
+                :key="tab.value"
+                type="button"
+                :class="{ active: filters.status === tab.value }"
+                :aria-pressed="filters.status === tab.value"
+                @click="filters.status = tab.value"
+              >
+                {{ tab.label }} <small>{{ recordsLoaded ? tab.count : '—' }}</small>
+              </button>
             </div>
           </div>
-          <div class="batch-toolbar" role="group" aria-label="批量操作" :class="{ 'has-selection': selectedRecords.length }">
-            <span class="selection-count" role="status" aria-live="polite">{{ selectionLabel }}</span>
+        </div>
+        <div v-if="selectedRecords.length" class="batch-toolbar has-selection" role="group" aria-label="批量操作">
+          <div class="selection-copy" role="status">
+            <strong class="selection-count">已选 {{ selectedRecords.length }} 项</strong>
+            <span v-if="!batchMode">删除与删除审批请分开勾选。</span>
+          </div>
+          <div class="batch-actions">
             <button
+              v-if="batchMode"
               type="button"
-              :class="['button', batchMode === 'approve' ? 'primary' : 'danger']"
-              :disabled="!batchMode || loading || actionLoading"
+              class="button danger"
+              :disabled="loading || actionLoading"
               @click="requestBatchAction"
             >
-              {{ batchMode === 'approve' ? '批量审核' : '批量删除' }}
+              {{ batchMode === 'approve' ? '批量同意删除' : '批量删除' }}
             </button>
             <button type="button" class="button secondary" :disabled="actionLoading" @click="selectedIds = []">
               取消选择
@@ -119,11 +125,26 @@
         </div>
       </header>
 
-      <div v-if="loadError" class="load-error" role="alert">{{ loadError }}</div>
+      <div v-if="loadError" class="load-error">
+        <span role="alert">{{ loadError }}</span>
+        <button type="button" class="button secondary" :disabled="loading || actionLoading" @click="loadData">重试</button>
+      </div>
       <div v-if="actionNotice" class="action-notice" role="status">{{ actionNotice }}</div>
 
-      <div class="table-scroll">
-        <table>
+      <div v-if="loading || !filteredRecords.length" class="list-feedback workbench-feedback" role="status">
+        <strong>{{ listFeedbackTitle }}</strong>
+        <span v-if="!loading && recordsLoaded && hasActiveFilters">试试其他关键词、门店、日期或状态。</span>
+        <span v-else-if="!loading && recordsLoaded && !records.length && canCreate">可点击「录入出库单」创建第一张出库单。</span>
+        <button v-if="!loading && recordsLoaded && hasActiveFilters" type="button" class="button secondary" @click="resetFilters">
+          清除筛选
+        </button>
+      </div>
+      <p v-if="!loading && filteredRecords.length" class="workbench-scroll-hint">
+        <MoveHorizontal :size="14" aria-hidden="true" />横向滑动查看完整表格
+      </p>
+
+      <div v-if="!loading && filteredRecords.length" class="table-scroll workbench-table-scroll" role="region" aria-label="原材料出库记录表格" tabindex="0">
+        <table class="workbench-table">
           <thead>
             <tr>
               <th class="selection-column" scope="col">
@@ -136,29 +157,19 @@
                   @change="toggleAll($event.target.checked)"
                 />
               </th>
-              <th>出库单号</th>
-              <th>录入时间</th>
-              <th>原材料</th>
-              <th>门店 / 仓库</th>
-              <th class="number">出库数量</th>
-              <th>成品入库进度</th>
-              <th>备注</th>
-              <th>录入人</th>
-              <th>状态</th>
-              <th>审核信息</th>
-              <th class="actions-column">操作</th>
+              <th class="document-column" scope="col">出库单号 / 录入</th>
+              <th class="material-column" scope="col">原材料</th>
+              <th class="location-column" scope="col">门店 / 仓库</th>
+              <th class="quantity-column number" scope="col">出库数量</th>
+              <th class="finished-column" scope="col">成品入库进度</th>
+              <th scope="col">备注</th>
+              <th class="status-column" scope="col">状态 / 审核</th>
+              <th class="actions-column" scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-if="loading">
-              <td colspan="12" class="empty-cell">正在加载原材料出库记录...</td>
-            </tr>
-            <tr v-else-if="filteredRecords.length === 0">
-              <td colspan="12" class="empty-cell">暂无匹配的原材料出库记录</td>
-            </tr>
             <tr
               v-for="record in filteredRecords"
-              v-else
               :key="record.id"
               class="record-row"
               :class="{ 'is-selected': selectedIdSet.has(record.id) }"
@@ -174,15 +185,18 @@
                 />
               </td>
               <td>
-                <button type="button" class="document-link" @click.stop="openDetail(record)">
-                  {{ record.documentNo }}
-                </button>
+                <div class="document-cell">
+                  <button type="button" class="document-link" :title="record.documentNo" @click.stop="openDetail(record)">
+                    {{ record.documentNo }}
+                  </button>
+                  <small :title="record.createdAt || record.documentDate">{{ record.createdAt || record.documentDate || '—' }}</small>
+                  <small v-if="record.createdBy" :title="record.createdBy">{{ record.createdBy }}</small>
+                </div>
               </td>
-              <td class="muted">{{ record.createdAt || record.documentDate }}</td>
               <td>
                 <div class="material-cell">
-                  <strong>{{ record.primaryItem?.productName || '-' }}</strong>
-                  <small>
+                  <strong :title="record.primaryItem?.productName">{{ record.primaryItem?.productName || '-' }}</strong>
+                  <small :title="[record.primaryItem?.productCode, record.primaryItem?.specification].filter(Boolean).join(' ')">
                     {{ record.primaryItem?.productCode || '' }}
                     {{ record.primaryItem?.specification || '' }}
                   </small>
@@ -190,8 +204,8 @@
               </td>
               <td>
                 <div class="location-cell">
-                  <strong>{{ record.storeName || '-' }}</strong>
-                  <small>{{ record.warehouseName || '-' }}</small>
+                  <strong :title="record.storeName">{{ record.storeName || '-' }}</strong>
+                  <small :title="record.warehouseName">{{ record.warehouseName || '-' }}</small>
                 </div>
               </td>
               <td class="number quantity">
@@ -201,22 +215,21 @@
               <td>
                 <div class="finished-cell">
                   <strong>{{ finishedInboundProgress(record) }}</strong>
-                  <small v-if="relatedFinishedInboundNo(record)">{{ relatedFinishedInboundNo(record) }}</small>
+                  <small v-if="relatedFinishedInboundNo(record)" :title="relatedFinishedInboundNo(record)">{{ relatedFinishedInboundNo(record) }}</small>
                 </div>
               </td>
               <td class="remark-cell" :title="outboundRemarks(record)">{{ outboundRemarks(record) }}</td>
-              <td>{{ record.createdBy || '-' }}</td>
               <td>
                 <span :class="['status-badge', `status-${displayStatus(record)}`]">
                   {{ statusLabel(displayStatus(record)) }}
                 </span>
-              </td>
-              <td class="muted">
-                <template v-if="record.auditedAt">
-                  {{ record.auditedBy || '-' }}<br />
-                  <small>{{ record.auditedAt }}</small>
-                </template>
-                <span v-else>-</span>
+                <div v-if="record.auditedAt" class="review-cell">
+                  <small :title="record.auditedBy">{{ record.auditedBy || '—' }}</small>
+                  <small :title="record.auditedAt">{{ record.auditedAt }}</small>
+                </div>
+                <div v-else-if="touchDraftNeedsQuantity(record)" class="review-cell">
+                  <small class="warning-text" title="缺少成品数量，补录后才能审核">缺少成品数量</small>
+                </div>
               </td>
               <td class="actions-column">
                 <div class="row-actions" @click.stop>
@@ -235,6 +248,14 @@
                     <span v-if="!record.canApproveDeletion && !record.canWithdrawDeletion" class="muted">—</span>
                   </template>
                   <template v-else>
+                    <button
+                      v-if="canStartAudit(record)"
+                      type="button"
+                      class="audit-action"
+                      :aria-label="`审核出库单 ${record.documentNo}`"
+                      :disabled="actionLoading || auditLoading"
+                      @click="requestAction('audit', record)"
+                    >审核</button>
                     <button v-if="record.status === 'draft' && canEdit" type="button" @click="requestAction('edit', record)">
                       修改
                     </button>
@@ -251,6 +272,7 @@
                     <button v-if="isSelectable(record)" type="button" class="delete-action" @click="requestAction('delete', record)">
                       {{ record.status === 'reviewed' ? '申请删除' : '删除' }}
                     </button>
+                    <span v-if="!hasRowActions(record)" class="muted">—</span>
                   </template>
                 </div>
               </td>
@@ -258,6 +280,14 @@
           </tbody>
         </table>
       </div>
+      <footer class="workbench-footer records-footer" role="status">
+        <span v-if="loading">正在加载出库记录…</span>
+        <span v-else-if="!recordsLoaded">出库记录尚未加载</span>
+        <span v-else>
+          当前显示 <strong>{{ filteredRecords.length }}</strong> 张 · 可访问 {{ records.length }} 张
+          <span v-if="recordsLoadFailed">（上次加载）</span>
+        </span>
+      </footer>
     </section>
 
     <teleport to="body">
@@ -609,9 +639,10 @@
 
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { Plus, RefreshCw, RotateCcw, Search, Settings2, X } from '@lucide/vue'
+import { MoveHorizontal, Plus, RefreshCw, RotateCcw, Search, Settings2, X } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
+import InventoryWorkbenchHeader from '@/components/admin/inventory/InventoryWorkbenchHeader.vue'
 import { useUserStore } from '@/stores/user'
 import { touchProducedQuantityRemark } from '@/utils/materialOutboundRemark'
 import { finishedInboundProgress, relatedFinishedInboundNo } from '@/utils/materialOutboundStatus'
@@ -619,7 +650,9 @@ import { finishedInboundProgress, relatedFinishedInboundNo } from '@/utils/mater
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
-const loading = ref(false)
+const loading = ref(true)
+const recordsLoaded = ref(false)
+const recordsLoadFailed = ref(false)
 const settingsLoaded = ref(false)
 const loadError = ref('')
 const records = ref([])
@@ -688,31 +721,29 @@ const recordsForSelectedStore = computed(() => records.value.filter(record => (
   || String(record.storeId) === String(filters.storeId)
 )))
 
-const statusCount = computed(() => ({
-  draft: recordsForSelectedStore.value.filter(item => item.status === 'draft').length,
-  reviewed: recordsForSelectedStore.value.filter(item => item.status === 'reviewed' && !item.deleteRequestedAt).length,
-  deletePending: recordsForSelectedStore.value.filter(item => item.deleteRequestedAt).length,
-  cancelled: recordsForSelectedStore.value.filter(item => item.status === 'cancelled').length
-}))
+const countStatuses = list => {
+  const counts = { draft: 0, reviewed: 0, 'delete-pending': 0, cancelled: 0 }
+  for (const record of list) {
+    const status = displayStatus(record)
+    if (Object.hasOwn(counts, status)) counts[status] += 1
+  }
+  return counts
+}
 
-const awaitingCompletionCount = computed(() => records.value.filter(record => (
+const statusCount = computed(() => countStatuses(recordsForSelectedStore.value))
+const awaitingCompletionCount = computed(() => recordsForSelectedStore.value.filter(record => (
   record.status === 'reviewed' && record.finishedLinked !== false
   && record.finishedInboundStatus === 'draft' && record.finishedInboundNeedsCompletion
 )).length)
 
-const statusTabs = computed(() => [
-  { value: 'all', label: '全部', count: recordsForSelectedStore.value.length },
-  { value: 'draft', label: '待审核', count: statusCount.value.draft },
-  { value: 'reviewed', label: '已审核', count: statusCount.value.reviewed },
-  { value: 'delete-pending', label: '删除审核中', count: statusCount.value.deletePending },
-  { value: 'cancelled', label: '已作废', count: statusCount.value.cancelled }
-])
-
 const storeFilterTabs = computed(() => settings.value.stores.map(store => ({
-    id: store.id,
-    name: store.name || store.storeName || `门店 ${store.id}`,
-    count: records.value.filter(record => String(record.storeId) === String(store.id)).length
+  id: store.id,
+  name: store.name || store.storeName || `门店 ${store.id}`,
+  count: records.value.filter(record => String(record.storeId) === String(store.id)).length
 })))
+const storeScopeLabel = computed(() => (
+  storeFilterTabs.value.find(store => String(store.id) === String(filters.storeId))?.name || '全部门店'
+))
 
 watch(storeFilterTabs, tabs => {
   if (filters.storeId !== null && !tabs.some(store => String(store.id) === String(filters.storeId))) {
@@ -720,10 +751,9 @@ watch(storeFilterTabs, tabs => {
   }
 })
 
-const filteredRecords = computed(() => {
+const recordsMatchingFilters = computed(() => {
   const keyword = filters.keyword.trim().toLowerCase()
   return recordsForSelectedStore.value.filter(record => {
-    const matchesStatus = filters.status === 'all' || displayStatus(record) === filters.status
     const matchesStart = !filters.startDate || record.documentDate >= filters.startDate
     const matchesEnd = !filters.endDate || record.documentDate <= filters.endDate
     const matchesKeyword = !keyword || [
@@ -738,8 +768,26 @@ const filteredRecords = computed(() => {
       record.warehouseName,
       ...detailItems(record).map(item => item.remark)
     ].some(value => String(value || '').toLowerCase().includes(keyword))
-    return matchesStatus && matchesStart && matchesEnd && matchesKeyword
+    return matchesStart && matchesEnd && matchesKeyword
   })
+})
+const statusTabs = computed(() => {
+  const matches = recordsMatchingFilters.value
+  const counts = countStatuses(matches)
+  return [
+    { value: 'all', label: '全部', count: matches.length },
+    ...Object.keys(counts).map(value => ({ value, label: statusLabel(value), count: counts[value] }))
+  ]
+})
+const filteredRecords = computed(() => (
+  filters.status === 'all'
+    ? recordsMatchingFilters.value
+    : recordsMatchingFilters.value.filter(record => displayStatus(record) === filters.status)
+))
+const listFeedbackTitle = computed(() => {
+  if (loading.value) return '正在加载原材料出库记录…'
+  if (!recordsLoaded.value) return '未能加载原材料出库记录'
+  return hasActiveFilters.value ? '暂无匹配的原材料出库记录' : '暂无原材料出库记录'
 })
 
 const selectableRecords = computed(() => filteredRecords.value.filter(isSelectable))
@@ -755,10 +803,6 @@ const batchMode = computed(() => {
   if (selectedRecords.value.every(record => !record.deleteRequestedAt)) return 'delete'
   return ''
 })
-const selectionLabel = computed(() => !batchMode.value && selectedRecords.value.length
-  ? '请分开选择待审批单据'
-  : `已选 ${selectedRecords.value.length} 项`)
-
 const toggleAll = checked => {
   selectedIds.value = checked ? selectableRecords.value.map(record => record.id) : []
 }
@@ -856,6 +900,16 @@ const touchDraftNeedsQuantity = record => (
   record?.status === 'draft' && record?.source === 'touch'
   && !touchProducedQuantityRemark(record.touchProducedQuantity)
 )
+const canStartAudit = record => (
+  canAuditOutbound.value && record?.status === 'draft' && !record.deleteRequestedAt
+  && !touchDraftNeedsQuantity(record)
+)
+const hasRowActions = record => (
+  canStartAudit(record) || isSelectable(record)
+  || (record.status === 'draft' && canEdit.value)
+  || (record.status === 'reviewed' && canReverse.value)
+  || (record.status === 'cancelled' && canRestart.value)
+)
 
 const outboundRemarks = (record, fallback = '-') => {
   const remark = detailSummary([record?.remark, ...detailItems(record).map(item => item.remark)], '')
@@ -879,6 +933,7 @@ const resetFilters = () => {
   filters.endDate = ''
   filters.status = 'all'
   filters.storeId = null
+  searchInput.value?.focus()
 }
 
 const clearSearch = () => {
@@ -895,7 +950,10 @@ const loadData = async () => {
   ])
   if (results[0].status === 'fulfilled') {
     records.value = Array.isArray(results[0].value) ? results[0].value : []
+    recordsLoaded.value = true
+    recordsLoadFailed.value = false
   } else {
+    recordsLoadFailed.value = true
     loadError.value = results[0].reason?.response?.data?.message || '原材料出库记录加载失败。'
   }
   if (results[1].status === 'fulfilled') {
@@ -969,8 +1027,9 @@ const openCreateOutbound = () => {
 const requestAction = (type, record) => {
   if (!actionAllowed(type) || actionLoading.value) return
   if (type === 'audit') {
+    if (!canStartAudit(record) || auditLoading.value) return
     pendingAction.value = null
-    detailRecord.value = record
+    openDetail(record)
     handleAuditOrder()
     return
   }
@@ -1005,8 +1064,7 @@ const closeDetail = () => {
 }
 
 const handleAuditOrder = () => {
-  if (detailRecord.value?.status !== 'draft' || !canAuditOutbound.value || auditLoading.value
-    || touchDraftNeedsQuantity(detailRecord.value)) return
+  if (!canStartAudit(detailRecord.value) || auditLoading.value) return
   detailActionError.value = ''
   auditFinishedLinked.value = detailRecord.value.finishedLinked !== false
   auditSlideValue.value = 0
@@ -1029,7 +1087,7 @@ const handleAuditSlideRelease = async () => {
 
   auditSlideValue.value = 100
   const record = detailRecord.value
-  if (record?.status !== 'draft' || touchDraftNeedsQuantity(record)) {
+  if (!canStartAudit(record)) {
     closeAuditSlider()
     return
   }
@@ -1161,18 +1219,16 @@ defineExpose({ reload: loadData })
 
 <style scoped>
 .outbound-page {
-  --accent: #0f9f78;
-  --accent-rgb: 15, 159, 120;
-  --accent-dark: #08745a;
-  --accent-soft: #e9f8f3;
-  --accent-border: #a9e5d2;
+  --accent: #0d6954;
+  --accent-rgb: 13, 105, 84;
+  --accent-dark: #095744;
+  --accent-soft: #e8f5ef;
+  --accent-border: #a9d8c6;
   --panel-bg: #fff;
-  --border: #dfe5ec;
-  --border-strong: #cbd5e1;
-  --text: #172033;
-  --text-secondary: #596579;
-  --text-muted: #8a96a8;
-  --muted: #7a8698;
+  --border: #d7e4de;
+  --border-strong: #bacbc3;
+  --text: #183128;
+  --text-secondary: #526578;
   color: var(--text);
 }
 
@@ -1194,31 +1250,22 @@ svg {
   stroke-width: 1.8;
 }
 
-.records-panel,
-.stats-grid article {
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-}
-
 .filter-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 12px;
-  padding: 10px 12px;
+  gap: 7px 9px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--border);
 }
 
 .secondary-filter-row {
-  min-height: 48px;
-  padding-block: 7px;
-  background: #f8fafc;
+  min-height: 42px;
+  padding-block: 5px;
 }
 
 .date-filters,
 .toolbar-actions,
-.record-filters,
 .row-actions,
 .modal-footer,
 .modal-footer > div,
@@ -1228,15 +1275,8 @@ svg {
   gap: 9px;
 }
 
-.date-filters,
-.record-filters {
+.date-filters {
   min-width: 0;
-  flex-wrap: wrap;
-}
-
-.record-filters {
-  flex: 1 1 auto;
-  gap: 8px 12px;
 }
 
 .toolbar-actions {
@@ -1264,13 +1304,8 @@ svg {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 2px;
-  overflow-x: auto;
-  padding: 2px;
-  background: #f1f5f9;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  scrollbar-width: thin;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .filter-tabs button {
@@ -1279,7 +1314,7 @@ svg {
   flex: 0 0 auto;
   align-items: center;
   gap: 5px;
-  padding: 0 8px;
+  padding: 0 7px;
   color: var(--text-secondary);
   background: transparent;
   border: 1px solid transparent;
@@ -1290,21 +1325,20 @@ svg {
   white-space: nowrap;
 }
 
-.filter-tabs button:hover {
+.filter-tabs button:hover,
+.filter-tabs button.active {
   color: var(--accent-dark);
+  background: var(--accent-soft);
 }
 
 .filter-tabs button.active {
-  color: var(--accent-dark);
-  background: var(--panel-bg);
-  border-color: var(--border);
-  box-shadow: 0 1px 2px #19283e16;
+  border-color: var(--accent-border);
 }
 
 .filter-tabs small {
   min-width: 19px;
   padding: 2px 5px;
-  background: #e6ecf2;
+  background: #edf2ef;
   border-radius: 999px;
   font-size: 10px;
   font-variant-numeric: tabular-nums;
@@ -1312,19 +1346,19 @@ svg {
 }
 
 .filter-tabs button.active small {
-  background: var(--accent-soft);
+  background: #d5ecdf;
 }
 
 .search-field {
   display: flex;
   height: 34px;
-  flex: 1 1 235px;
-  min-width: min(190px, 100%);
-  max-width: 300px;
+  flex: 1 1 194px;
+  min-width: min(174px, 100%);
+  max-width: 460px;
   align-items: center;
   gap: 8px;
   padding: 0 8px 0 10px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   background: var(--panel-bg);
   border: 1px solid var(--border-strong);
   border-radius: 6px;
@@ -1347,7 +1381,7 @@ svg {
 }
 
 .search-field input::placeholder {
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 
 .search-field input::-webkit-search-cancel-button {
@@ -1365,9 +1399,9 @@ svg {
 
 .clear-search {
   display: grid;
-  width: 23px;
-  height: 23px;
-  flex: 0 0 23px;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
   place-items: center;
   padding: 0;
   color: var(--text-secondary);
@@ -1381,6 +1415,11 @@ svg {
   background: #eef2f6;
 }
 
+.store-filter {
+  flex: 0 1 184px;
+}
+
+.store-filter select,
 .date-filters input {
   height: 34px;
   min-width: 0;
@@ -1392,6 +1431,13 @@ svg {
   font-size: 13px;
 }
 
+.store-filter select {
+  width: 100%;
+  text-overflow: ellipsis;
+}
+
+.date-filters input { width: 116px; }
+
 .settings-modal select {
   height: 38px;
   color: #344054;
@@ -1401,16 +1447,14 @@ svg {
   outline: none;
 }
 
-.filter-row .button {
-  height: 32px;
+.filter-row .button,
+.batch-actions .button,
+.list-feedback .button,
+.load-error .button {
+  height: 34px;
   gap: 5px;
   padding-inline: 9px;
   font-size: 12px;
-}
-
-.filter-row .icon-button {
-  width: 32px;
-  padding: 0;
 }
 
 .filter-row .button.is-filtered {
@@ -1486,26 +1530,63 @@ select:focus-visible {
 }
 
 .stats-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
+  align-items: center;
   gap: 12px;
+  padding: 8px 12px;
+  color: var(--text);
+  background: #f5faf7;
+  border: 1px solid var(--border);
+  border-radius: 9px;
 }
 
-.stats-grid article {
-  padding: 17px 19px;
+.stats-scope {
+  display: flex;
+  max-width: min(28%, 210px);
+  align-items: center;
+  gap: 6px;
 }
 
-.stats-grid span,
-.stats-grid small {
-  display: block;
-  color: var(--muted);
+.stats-scope strong {
+  flex: none;
+  font-size: 13px;
+}
+
+.stats-scope span {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stats-grid dl {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+}
+
+.stats-grid dl > div {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  border-inline-start: 1px solid var(--border);
+}
+
+.stats-grid dt {
+  color: var(--text-secondary);
   font-size: 12px;
 }
 
-.stats-grid strong {
-  display: block;
-  margin: 8px 0 5px;
-  font-size: 26px;
+.stats-grid dd {
+  margin: 0;
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
 }
 
 .warning-text {
@@ -1516,29 +1597,44 @@ select:focus-visible {
   color: var(--accent-dark);
 }
 
-.records-panel {
-  margin-top: 12px;
-  overflow: hidden;
-}
-
 .batch-toolbar {
   display: flex;
-  flex: 0 0 auto;
   align-items: center;
-  gap: 6px;
-  margin-inline-start: auto;
-  visibility: hidden;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  padding: 6px 12px;
+  background: #f2faf6;
+  border-bottom: 1px solid var(--border);
 }
 
-.batch-toolbar.has-selection {
-  visibility: visible;
+.selection-copy,
+.batch-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 9px;
+}
+
+.selection-copy {
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 .selection-count {
-  width: 114px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  text-align: right;
+  color: var(--accent-dark);
+}
+
+.batch-actions .button.danger {
+  color: #a02c24;
+  background: #fff;
+  border-color: #edc5c0;
+  box-shadow: none;
+}
+
+.batch-actions .button.danger:hover:not(:disabled) {
+  background: #fff0ee;
+  border-color: #e0a69f;
 }
 
 .action-notice {
@@ -1562,56 +1658,54 @@ select:focus-visible {
   font-size: 12px;
 }
 
-.table-scroll {
-  overflow-x: auto;
+.load-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding-block: 6px;
 }
 
-table {
-  width: 100%;
-  min-width: 1296px;
-  border-collapse: collapse;
+.load-error > span,
+.action-notice { overflow-wrap: anywhere; }
+
+.list-feedback {
+  flex: 1 0 auto;
+}
+
+.records-footer strong { color: var(--text); }
+
+.workbench-table {
+  min-width: 920px;
   table-layout: fixed;
 }
 
-th {
-  height: 44px;
-  padding: 0 11px;
-  color: #667085;
-  background: #f8fafc;
-  border-bottom: 1px solid var(--border);
+.workbench-table th {
   font-size: 12px;
   font-weight: 650;
   text-align: left;
 }
 
-td {
-  height: 56px;
-  padding: 7px 11px;
+.workbench-table td {
   overflow: hidden;
-  color: #344054;
-  border-bottom: 1px solid #edf1f5;
+  color: #344b43;
+  border-bottom: 1px solid #edf2ef;
   font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-tbody tr:hover {
-  background: #fbfcfd;
-}
+.document-column { width: 16%; }
+.material-column { width: 13%; }
+.location-column { width: 10.5%; }
+.quantity-column { width: 8.5%; }
+.finished-column { width: 13%; }
+.status-column { width: 13.5%; }
+.workbench-table .actions-column { width: 150px; }
 
-th:nth-child(2) { width: 145px; }
-th:nth-child(3) { width: 140px; }
-th:nth-child(4) { width: 145px; }
-th:nth-child(5) { width: 126px; }
-th:nth-child(6) { width: 87px; }
-th:nth-child(7) { width: 144px; }
-th:nth-child(9) { width: 76px; }
-th:nth-child(10) { width: 95px; }
-th:nth-child(11) { width: 132px; }
-th.actions-column { width: 154px; }
-
-.selection-column {
-  width: 40px;
+.workbench-table .selection-column {
+  width: 36px;
   padding: 0;
   text-align: center;
 }
@@ -1629,86 +1723,92 @@ th.actions-column { width: 154px; }
   cursor: not-allowed;
 }
 
-.number {
+.workbench-table .number {
+  font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
-.quantity {
-  color: #172033;
+.workbench-table .quantity {
+  color: var(--text);
   font-weight: 750;
 }
 
 .quantity small {
-  color: #7a8698;
+  color: var(--text-secondary);
   font-weight: 500;
 }
 
-.finished-cell {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.finished-cell strong,
-.finished-cell small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.finished-cell small {
-  color: #7a8698;
-  font-size: 11px;
-}
-
-.muted,
-.muted small {
-  color: #7a8698;
-}
-
+.document-cell,
+.finished-cell,
 .material-cell,
-.location-cell {
+.location-cell,
+.review-cell {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 4px;
+  align-items: flex-start;
+  gap: 2px;
+  line-height: 1.25;
 }
 
+.document-cell small,
+.finished-cell strong,
+.finished-cell small,
 .material-cell strong,
-.location-cell strong {
+.material-cell small,
+.location-cell strong,
+.location-cell small,
+.review-cell small {
+  max-width: 100%;
   overflow: hidden;
-  color: #283548;
   text-overflow: ellipsis;
 }
 
+.document-cell small,
+.finished-cell small,
 .material-cell small,
-.location-cell small {
-  overflow: hidden;
-  color: #8a96a8;
+.location-cell small,
+.review-cell small:not(.warning-text) {
+  color: var(--text-secondary);
   font-size: 11px;
-  text-overflow: ellipsis;
 }
+
+.review-cell { margin-top: 2px; }
+.review-cell small { font-size: 11px; }
+.finished-cell strong { font-weight: 650; }
+.muted { color: var(--text-secondary); }
 
 .document-link {
+  max-width: 100%;
   padding: 0;
+  overflow: hidden;
   color: var(--accent-dark);
   background: transparent;
   border: 0;
   cursor: pointer;
   font-weight: 750;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.remark-cell {
-  max-width: 120px;
+.document-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.workbench-table .remark-cell {
+  color: var(--text-secondary);
 }
 
 .status-badge {
   display: inline-flex;
-  min-height: 25px;
+  min-height: 22px;
   align-items: center;
-  padding: 0 9px;
-  border-radius: 999px;
-  font-size: 12px;
+  padding: 0 7px;
+  color: #465c54;
+  background: #edf2ef;
+  border-radius: 5px;
+  font-size: 11px;
   font-weight: 700;
 }
 
@@ -1723,73 +1823,65 @@ th.actions-column { width: 154px; }
 }
 
 .status-delete-pending {
-  color: #983b0e;
-  background: #fff0e6;
+  color: #a02c24;
+  background: #fff0ee;
 }
 
 .status-cancelled {
-  color: #b4232f;
+  color: #526073;
   background: #f1f2f4;
 }
 
-.actions-column {
+.workbench-table .actions-column {
   text-align: center;
 }
 
 .record-row {
   cursor: pointer;
-  transition: background-color 0.16s ease;
-}
-
-.record-row:hover td {
-  background: #f7fbfa;
-}
-
-.record-row.is-selected td {
-  background: #edf9f5;
 }
 
 .row-actions {
   justify-content: center;
+  gap: 4px;
 }
 
 .row-actions button {
-  height: 29px;
-  padding: 0 9px;
-  color: #526074;
-  background: #fff;
-  border: 1px solid #d9e0e8;
-  border-radius: 4px;
+  min-height: 30px;
+  padding: 0 5px;
+  color: #41574d;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
   cursor: pointer;
   font-size: 12px;
+  font-weight: 650;
   white-space: nowrap;
 }
 
-.row-actions .approve-action {
+.row-actions button:hover:not(:disabled) { background: #edf2ef; }
+.row-actions button:disabled { opacity: .55; cursor: not-allowed; }
+
+.row-actions .audit-action {
   color: var(--accent-dark);
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
 
-.row-actions .audit-action {
-  color: #fff;
-  background: var(--accent);
-  border-color: var(--accent);
-}
+.row-actions .audit-action:hover:not(:disabled) { background: #d5ecdf; }
 
+.row-actions .approve-action,
 .row-actions .delete-action {
-  color: #b4232f;
-  border-color: #f0b8bf;
+  color: #a02c24;
 }
 
-.row-actions .delete-action:hover {
-  background: #fff1f2;
+.row-actions .approve-action {
+  background: #fff0ee;
+  border-color: #edc5c0;
 }
 
-.empty-cell {
-  height: 260px;
-  color: #8a96a8;
-  text-align: center;
+.row-actions .approve-action:hover:not(:disabled),
+.row-actions .delete-action:hover:not(:disabled) {
+  background: #ffebe8;
 }
 
 .modal-layer {
@@ -2504,27 +2596,32 @@ th.actions-column { width: 154px; }
   }
 }
 
-@media (max-width: 1100px) {
-  .stats-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 @media (max-width: 700px) {
-  .stats-grid article {
-    min-width: 0;
-    padding: 11px 12px;
+  .stats-grid {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
   }
 
-  .stats-grid strong {
-    margin-block: 5px 3px;
-    font-size: 22px;
+  .stats-scope { max-width: none; }
+
+  .stats-grid dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 5px;
   }
+
+  .stats-grid dl > div { justify-content: space-between; gap: 6px; padding-inline: 8px; }
+  .stats-grid dl > div:nth-child(odd) { border-inline-start: 0; padding-inline-start: 0; }
+  .stats-grid dd { font-size: 17px; }
+
+  .filter-row { padding-inline: 10px; }
 
   .search-field {
     flex-basis: 100%;
-    max-width: none;
   }
+
+  .store-filter { flex: 1 1 100%; }
 
   .date-filters {
     display: grid;
@@ -2541,6 +2638,20 @@ th.actions-column { width: 154px; }
     width: 100%;
   }
 
+  .status-filter { align-items: flex-start; }
+  .status-filter > span { padding-block-start: 9px; }
+
+  .search-field,
+  .store-filter select,
+  .date-filters input,
+  .filter-row .button,
+  .filter-tabs button,
+  .batch-actions .button,
+  .load-error .button,
+  .list-feedback .button { min-height: 36px; }
+
+  .row-actions button { min-height: 36px; }
+
   .form-grid,
   .product-options,
   .detail-grid {
@@ -2550,24 +2661,6 @@ th.actions-column { width: 154px; }
   .detail-grid > div,
   .detail-grid > div:nth-child(2n) {
     border-right: 0;
-  }
-
-  .record-filters {
-    width: 100%;
-  }
-
-  .record-filters .filter-field {
-    width: 100%;
-    align-items: center;
-  }
-
-  .batch-toolbar { flex: 1 1 100%; }
-
-  .selection-count {
-    width: auto;
-    flex: 1;
-    line-height: 1.2;
-    text-align: left;
   }
 
   .settings-modal,
@@ -2612,5 +2705,19 @@ th.actions-column { width: 154px; }
   .confirm-modal {
     animation: none;
   }
+}
+
+@media (pointer: coarse) {
+  .search-field,
+  .store-filter select,
+  .date-filters input,
+  .filter-row .button,
+  .filter-tabs button,
+  .batch-actions .button,
+  .load-error .button,
+  .list-feedback .button,
+  .row-actions button { min-height: 44px; }
+
+  .clear-search { width: 36px; min-height: 40px; flex-basis: 36px; }
 }
 </style>

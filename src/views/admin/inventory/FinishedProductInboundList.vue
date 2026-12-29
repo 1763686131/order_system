@@ -1,5 +1,5 @@
 <template>
-  <StockRecordList ref="list" mode="INBOUND" />
+  <StockRecordList ref="list" mode="INBOUND" workbench />
 </template>
 
 <script setup>
