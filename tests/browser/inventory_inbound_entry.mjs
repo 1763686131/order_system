@@ -111,7 +111,8 @@ const draft = {
 const completionDraft = {
   id: 95, documentNo: 'RK20261228000095', documentDate: '2026-12-28', status: 'draft', type: 'finished-product',
   documentSource: 'production', sourceMaterialOutboundId: 315, sourceMaterialOutboundNo: 'CLCK20261228000315',
-  needsCompletion: true, storeId: 1, warehouseId: null, version: 1, items: []
+  needsCompletion: true, storeId: 1, warehouseId: null, version: 1, items: [],
+  remark: '白管'.repeat(100) + '｜成品数量：25.5 kg'
 }
 const withdrawn = { ...completionDraft, id: 97, documentNo: 'RK20261228000097', sourceMaterialOutboundId: 317,
   sourceMaterialOutboundNo: 'CLCK20261228000317', status: 'cancelled', needsCompletion: false }
@@ -219,6 +220,7 @@ try {
   }
   await openNew('raw-material')
   same(lines().length, 6, 'A blank create sheet must show six rows')
+  same(field('单据备注').maxLength, 200, 'Regular inbound remarks keep their existing limit')
   assert(field('入库单号')?.readOnly && !field('入库单号').value,
     'The read-only number must not be assigned in the frontend before saving')
   assert(button('质检与附件', sheet()).getAttribute('aria-expanded') === 'false', 'Quality fields should default to collapsed')
@@ -339,6 +341,8 @@ try {
     'Incomplete editor must keep source store locked and show its distinct status')
   same([field('门店').value, field('制单人').value, field('原材料出库来源').value],
     ['测试门店', '系统生成', completionDraft.sourceMaterialOutboundNo], 'Generated source data must be populated read-only')
+  same([field('单据备注').value, field('单据备注').maxLength],
+    [completionDraft.remark, 500], 'The linked receipt displays the entire prefilled remark and allows editing beyond 200 characters')
   same([...field('目标仓库', 'select').options].map(option => option.value), ['', '11'],
     'Only active same-store warehouses available to the user are offered')
   await click('提交审核', sheet())
@@ -351,6 +355,7 @@ try {
   await waitList()
   same([completionPayload.id, completionPayload.storeId, completionPayload.warehouseId, completionPayload.status, completionPayload.items.length],
     [95, 1, 11, 'draft', 1], 'Completion PUT must update the same pending receipt without posting stock')
+  same(completionPayload.remark, completionDraft.remark, 'The prefilled remark reaches the completion payload without truncation')
   assert(!calls.some(call => call.url.endsWith('/audit')), 'Completion does not automatically audit')
   await router.push({ name: 'admin-stock-in', query: { documentId: '95' } })
   await waitFor(() => drawer()?.textContent.includes(completionDraft.documentNo), 'Audit notification must open the now-submitted receipt')

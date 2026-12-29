@@ -126,8 +126,8 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
         cursor = self.conn.execute("""
             INSERT INTO material_outbounds (
                 document_no, document_date, store_id, warehouse_id,
-                status, total_quantity, finished_linked
-            ) VALUES (?, '2026-11-13', 1, 1, 'draft', ?, 0)
+                status, total_quantity, finished_linked, source
+            ) VALUES (?, '2026-11-13', 1, 1, 'draft', ?, 0, 'admin')
         """, (f"TEST-{self.conn.total_changes}", sum(qty for _, qty in items)))
         document_id = cursor.lastrowid
         for line, (product, quantity) in enumerate(items, start=1):
@@ -491,11 +491,16 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
         self.assertEqual(self.snapshots(document_id), [(100, 80)])
         self.assertEqual(self.document(document_id)["status"], "reviewed")
 
-    def test_schema_upgrade_preserves_old_items_without_inventing_history(self):
+    def test_schema_upgrade_preserves_old_records_without_inventing_history(self):
         legacy = sqlite3.connect(":memory:")
         self.addCleanup(legacy.close)
         legacy.row_factory = sqlite3.Row
         legacy.executescript("""
+            CREATE TABLE material_outbounds (
+                id INTEGER PRIMARY KEY, document_no TEXT, document_date TEXT,
+                status TEXT, source TEXT, produced_quantity REAL
+            );
+            INSERT INTO material_outbounds VALUES (1, 'LEGACY-1', '2026-11-12', 'reviewed', 'touch', 12.5);
             CREATE TABLE material_outbound_items (
                 id INTEGER PRIMARY KEY, outbound_id INTEGER, line_no INTEGER,
                 product_id INTEGER, product_code TEXT, product_name TEXT,
@@ -506,6 +511,8 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
         """)
         self.ensure_schema(legacy)
         self.ensure_schema(legacy)
+        outbound = legacy.execute("SELECT produced_quantity, touch_produced_quantity FROM material_outbounds").fetchone()
+        self.assertEqual(tuple(outbound), (12.5, None))
         item = dict(legacy.execute("SELECT * FROM material_outbound_items WHERE id = 7").fetchone())
         self.assertEqual(item["quantity"], 20)
         self.assertEqual(item["remark"], "Keep remark")

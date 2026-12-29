@@ -18,6 +18,10 @@ from utils.base_schema import initialize_base_schema
 STOCK_IN = "admin.route.inventory.stock_in"
 EDIT = "admin.inventory.stock_inbound.edit"
 AUDIT = "admin.inventory.stock_inbound.audit"
+OUTBOUND = "admin.route.inventory.material_outbounds"
+OUTBOUND_EDIT = "admin.inventory.material_outbound.edit"
+TOUCH_CREATE = {"id": 93, "displayName": "Touch worker", "permissions": ["touch.material.create"],
+                "storeIds": [1], "warehouseIds": [1]}
 
 
 class ProductionInboundHandoffTests(unittest.TestCase):
@@ -49,8 +53,9 @@ class ProductionInboundHandoffTests(unittest.TestCase):
             self.other_warehouse = self.add_recipient(conn, "other_warehouse", [STOCK_IN, AUDIT], 1, 4)
             self.other_store = self.add_recipient(conn, "other_store", [STOCK_IN, EDIT], 2, 3)
             self.purchase_reader = self.add_recipient(conn, "purchase_reader", ["admin.route.purchase.inbound", EDIT], 1, 2)
-            self.add_recipient(conn, "outbound_approver", ["admin.route.inventory.material_outbounds",
+            self.outbound_approver = self.add_recipient(conn, "outbound_approver", [OUTBOUND,
                 "admin.inventory.material_outbound.audit", "admin.inventory.material_outbound.delete_approve"], 1, 1)
+            self.outbound_editor = self.add_recipient(conn, "outbound_editor", [OUTBOUND, OUTBOUND_EDIT], 1, 1)
         self.admin = {"id": 1, "displayName": "Test administrator", "isSuperAdmin": True, "canAccessAdmin": True}
         self.principal = self.admin
         app = Flask(__name__)
@@ -96,6 +101,17 @@ class ProductionInboundHandoffTests(unittest.TestCase):
     def generate(self, outbound, **payload):
         return self.call("POST", f"/material-outbounds/{outbound['id']}/audit", json=payload)
 
+    def legacy_touch_draft(self, quantity):
+        outbound = self.create_outbound()
+        with db.get_db() as conn:
+            conn.execute("UPDATE material_outbounds SET source = 'touch', produced_quantity = ? WHERE id = ?",
+                         (quantity, outbound["id"]))
+        return outbound
+
+    def outbound_edit(self, outbound, **fields):
+        return {"items": [{"id": row["id"], "productId": row["productId"], "quantity": row["quantity"]}
+                          for row in outbound["items"]], **fields}
+
     def fill(self, inbound_id, *, expect=200, **fields):
         body = {"warehouseId": 2, "status": "draft", "remark": "finished note",
                 "items": [{"productId": 1, "receivedQty": 3, "batchNo": "FIN-01", "remark": "line note"}], **fields}
@@ -113,17 +129,21 @@ class ProductionInboundHandoffTests(unittest.TestCase):
                 ORDER BY id""", (str(inbound_id),)).fetchall()
 
     def test_touch_handoff_permissions_and_staged_notifications(self):
-        self.principal = {"id": 93, "displayName": "Touch worker", "permissions": ["touch.material.create"],
-                          "storeIds": [1], "warehouseIds": [1]}
-        outbound = self.create_outbound(touch=True, producedQuantity=999)
-        self.assertEqual(outbound["declaredProducedQuantity"], 0)
+        self.principal = TOUCH_CREATE
+        outbound = self.create_outbound(touch=True, producedQuantity=25.5, remark="白管")
+        self.assertEqual((outbound["touchProducedQuantity"], outbound["remark"], outbound["items"][0]["remark"]),
+                         (25.5, "白管", "白管"))
+        with db.get_db() as conn:
+            self.assertEqual([r["tag"] for r in conn.execute("SELECT tag FROM material_remark_tags")], ["白管"])
         self.principal = {"id": 94, "displayName": "Touch approver", "permissions": ["touch.material.audit"],
                           "storeIds": [1], "warehouseIds": [1]}
         audit_path = f"/material-outbounds/{outbound['id']}/audit"
-        result = self.generate(outbound, finishedLinked=True, finishedQuantity=99)
+        result = self.generate(outbound, finishedLinked=True, finishedQuantity=99, producedQuantity=999)
         inbound_id = result["finishedInboundId"]
         self.assertTrue(inbound_id)
         self.assertEqual(result["materialOutbound"]["finishedInboundNo"], result["finishedInboundNo"])
+        self.assertEqual((result["materialOutbound"]["touchProducedQuantity"], result["materialOutbound"]["actualProducedQuantity"]),
+                         (25.5, 0))
         self.call("POST", audit_path, 409, json={"finishedLinked": True})
         self.assertEqual(self.balance("raw-material"), 36)
         self.assertEqual(self.balance("finished-product"), 0)
@@ -134,6 +154,7 @@ class ProductionInboundHandoffTests(unittest.TestCase):
         shell = self.call("GET", path)
         self.assertEqual((shell["status"], shell["needsCompletion"], shell["warehouseId"], shell["items"]),
                          ("draft", True, None, []))
+        self.assertEqual(shell["remark"], "白管｜成品数量：25.5 kg")
         self.assertEqual(shell["documentDate"], outbound["documentDate"])
         self.assertEqual(shell["sourceMaterialOutboundNo"], outbound["documentNo"])
         self.assertEqual([r["id"] for r in self.call("GET", "/stock-inbounds?businessType=production")], [inbound_id])
@@ -170,6 +191,98 @@ class ProductionInboundHandoffTests(unittest.TestCase):
         self.call("POST", path + "/audit", json={"version": submitted["version"]})
         self.assertEqual(self.balance("finished-product"), 3)
         self.assertTrue(all(r["status"] == "handled" for r in self.notices(inbound_id)))
+        self.principal = self.admin
+        updated = self.call("GET", f"/material-outbounds/{outbound['id']}")
+        self.assertEqual((updated["touchProducedQuantity"], updated["actualProducedQuantity"], updated["producedQuantity"]),
+                         (25.5, 3, 3))
+
+    def test_touch_create_requires_positive_finite_quantity_and_remark_is_optional(self):
+        self.principal = TOUCH_CREATE
+        payload = {"productId": 1, "quantity": 4}
+        path = "/material-outbounds"
+        self.call("POST", path, 400, json=payload)
+        for invalid in (None, "", 0, -1, True, "not a number", "NaN", "Infinity", "1e999", "1e-999", []):
+            with self.subTest(invalid=invalid):
+                self.call("POST", path, 400, json={**payload, "producedQuantity": invalid})
+        with db.get_db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM material_outbounds").fetchone()[0], 0)
+
+        outbound = self.create_outbound(touch=True, producedQuantity=8, remark="")
+        self.principal = self.admin
+        inbound_id = self.generate(outbound)["finishedInboundId"]
+        self.assertEqual(self.call("GET", f"/stock-inbounds/{inbound_id}")["remark"], "成品数量：8 kg")
+        self.assertEqual(self.balance("finished-product"), 0)
+
+    def test_legacy_touch_drafts_reuse_valid_quantity_or_require_authorized_correction(self):
+        outbound = self.legacy_touch_draft(12.25)
+        path = f"/material-outbounds/{outbound['id']}"
+        self.assertEqual(self.call("GET", path)["touchProducedQuantity"], 12.25)
+        created = self.generate(outbound)["finishedInboundId"]
+        self.assertEqual(self.call("GET", f"/stock-inbounds/{created}")["remark"], "raw note｜成品数量：12.25 kg")
+        self.assertEqual(self.call("GET", path)["touchProducedQuantity"], 12.25)
+
+        missing = self.legacy_touch_draft(0)
+        path = f"/material-outbounds/{missing['id']}"
+        with db.get_db() as conn:
+            conn.execute("UPDATE material_outbound_items SET remark = 'different line note' WHERE outbound_id = ?",
+                         (missing["id"],))
+        self.assertIsNone(self.call("GET", path)["touchProducedQuantity"])
+        self.principal = self.outbound_approver
+        payload = self.outbound_edit(missing, producedQuantity=3.5)
+        self.call("PUT", path, 403, json=payload)
+        for linked in (True, False):
+            with self.subTest(linked=linked):
+                denied = self.call("POST", path + "/audit", 409, json={"finishedLinked": linked, "producedQuantity": 10})
+                self.assertIn("成品数量", denied["message"])
+        self.assertEqual(self.balance("raw-material"), 36)
+        self.assertEqual(self.balance("finished-product"), 0)
+        self.principal = self.admin
+        self.assertEqual([item["id"] for item in self.call("GET", "/stock-inbounds?businessType=production")], [created])
+        self.principal = self.outbound_editor
+        self.call("PUT", path, 400, json={**payload, "producedQuantity": 0})
+        edited = self.call("PUT", path, json=payload)["materialOutbound"]
+        self.assertEqual((edited["touchProducedQuantity"], edited["remark"]), (3.5, "raw note"))
+        edited = self.call("PUT", path, json=self.outbound_edit(edited, remark="new raw note"))["materialOutbound"]
+        self.assertEqual((edited["touchProducedQuantity"], edited["remark"]), (3.5, "new raw note"))
+        self.principal = self.outbound_approver
+        result = self.generate(missing, finishedLinked=False)
+        self.assertEqual(result["materialOutbound"]["touchProducedQuantity"], 3.5)
+        self.assertIsNone(result["finishedInboundId"])
+        self.assertEqual(self.balance("raw-material"), 32)
+
+    def test_touch_remarks_fit_in_linked_inbound_and_cleared_remarks_survive_reaudit(self):
+        outbound = self.create_outbound(touch=True, producedQuantity=25.5, remark="白" * 200)
+        raw = f"/material-outbounds/{outbound['id']}"
+        inbound_id = self.generate(outbound)["finishedInboundId"]
+        path = f"/stock-inbounds/{inbound_id}"
+        remark = "白" * 200 + "｜成品数量：25.5 kg"
+        self.assertEqual(self.call("GET", path)["remark"], remark)
+        notes = self.fill(inbound_id, remark=remark)["stockIn"]["remark"]
+        self.assertEqual(notes, remark)
+        self.assertEqual(self.fill(inbound_id, remark="新" * 501)["stockIn"]["remark"], "新" * 500)
+        self.fill(inbound_id, remark="")
+        self.call("DELETE", raw + "/audit")
+        self.call("PUT", raw, json=self.outbound_edit(outbound, producedQuantity=99, remark="成品改报"))
+        self.assertEqual(self.generate(outbound)["finishedInboundId"], inbound_id)
+        resumed = self.call("GET", path)
+        self.assertEqual((resumed["remark"], resumed["items"][0]["receivedQty"], resumed["needsCompletion"]), ("", 3, True))
+        self.assertEqual(self.balance("finished-product"), 0)
+
+    def test_legacy_linked_quantity_from_past_audit_is_not_treated_as_touch_declaration(self):
+        outbound = self.create_outbound()
+        raw = f"/material-outbounds/{outbound['id']}"
+        inbound_id = self.generate(outbound)["finishedInboundId"]
+        self.fill(inbound_id, remark="history note")
+        with db.get_db() as conn:
+            conn.execute("UPDATE material_outbounds SET source = 'touch', produced_quantity = 24 WHERE id = ?",
+                         (outbound["id"],))
+        self.assertIsNone(self.call("GET", raw)["touchProducedQuantity"])
+        self.call("DELETE", raw + "/audit")
+        self.assertIsNone(self.call("GET", raw)["touchProducedQuantity"])
+        self.call("POST", raw + "/audit", 409, json={"finishedLinked": True})
+        self.call("PUT", raw, json=self.outbound_edit(outbound, producedQuantity=12))
+        self.assertEqual(self.generate(outbound)["finishedInboundId"], inbound_id)
+        self.assertEqual(self.call("GET", f"/stock-inbounds/{inbound_id}")["remark"], "history note")
 
     def test_unlinked_outbound_and_atomic_failure(self):
         outbound = self.create_outbound(finishedLinked=False, finishedProductId=999)
@@ -257,10 +370,12 @@ class ProductionInboundHandoffTests(unittest.TestCase):
         with db.get_db() as conn:
             self.assertEqual(conn.execute("SELECT finished_quantity FROM material_outbound_items WHERE id = ?",
                                           (line_id,)).fetchone()[0], 6)
-        self.call("PUT", raw, json={**raw_edit, "items": [{"id": line_id, "productId": 2, "quantity": 4}]})
+        self.call("PUT", raw, json={**raw_edit, "producedQuantity": 999, "items": [{"id": line_id, "productId": 2, "quantity": 4}]})
         generated = self.generate(outbound, finishedLinked=True)
         self.assertEqual(generated["materialOutbound"]["declaredProducedQuantity"], 6)
-        self.assertEqual(self.call("GET", f"/stock-inbounds/{generated['finishedInboundId']}")["items"], [])
+        self.assertIsNone(generated["materialOutbound"]["touchProducedQuantity"])
+        shell = self.call("GET", f"/stock-inbounds/{generated['finishedInboundId']}")
+        self.assertEqual((shell["items"], shell["remark"]), ([], ""))
         with db.get_db() as conn:
             self.assertEqual(conn.execute("SELECT finished_quantity FROM material_outbound_items WHERE outbound_id = ?",
                                           (outbound["id"],)).fetchone()[0], 0)
@@ -272,8 +387,9 @@ class ProductionInboundHandoffTests(unittest.TestCase):
         body = {"type": "finished-product", "documentDate": "2026-12-20", "storeId": 1, "warehouseId": 2,
                 "items": [{"productId": 1, "receivedQty": 7, "batchNo": "MANUAL"}]}
         self.call("POST", "/stock-inbounds", 400, json={**body, "sourceMaterialOutboundId": outbound["id"]})
-        manual = self.call("POST", "/stock-inbounds", 201, json=body)["stockIn"]
+        manual = self.call("POST", "/stock-inbounds", 201, json={**body, "remark": "手" * 201})["stockIn"]
         self.assertEqual((manual["sourceMaterialOutboundId"], manual["needsCompletion"], manual["status"]), (None, False, "draft"))
+        self.assertEqual(manual["remark"], "手" * 200)
         self.assertEqual(self.balance("finished-product"), 0)
         self.call("POST", f"/stock-inbounds/{manual['id']}/audit", json={})
         self.assertEqual(self.balance("finished-product"), 7)

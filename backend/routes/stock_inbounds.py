@@ -707,7 +707,10 @@ def _document_values(conn, data, existing=None, for_post=False, require_complete
         'workshop': workshop if receipt_type == 'finished-product' else '',
         'inspector': _clean_text(data.get('inspector', existing.get('inspector', '')), 80),
         'quality_no': _clean_text(data.get('qualityNo', data.get('quality_no', existing.get('quality_no', ''))), 80),
-        'remark': _clean_text(data.get('remark', existing.get('remark', '')), 200),
+        'remark': _clean_text(
+            data.get('remark', existing.get('remark', '')),
+            500 if source_material_outbound_id is not None else 200,
+        ),
         'attachments': data.get('attachments', existing.get('attachments', [])) or [],
         'status': status,
         'items': items,

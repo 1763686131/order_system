@@ -6,7 +6,7 @@
           <div>
             <span>原材料出库</span>
             <h2 id="materialModalTitle">录入生产领料数据</h2>
-            <p>这里只录入原材料；提交后由管理员审核出库。</p>
+            <p>提交后由管理员审核出库；如关联成品入库，成品数量会随备注带入。</p>
           </div>
           <button type="button" aria-label="关闭" @click="handleClose">×</button>
         </header>
@@ -73,16 +73,34 @@
                   readonly
                   inputmode="none"
                   placeholder="点击右侧数字键盘输入"
-                  class="active"
+                  :class="{ active: activeTarget === 'used' }"
+                  @focus="activeTarget = 'used'"
+                  @click="activeTarget = 'used'"
+                />
+              </label>
+
+              <label class="touch-field produced-field">
+                <span>成品数量（kg）<em aria-hidden="true">*</em></span>
+                <input
+                  id="materialInputProduct"
+                  v-model="producedValue"
+                  readonly
+                  inputmode="none"
+                  aria-required="true"
+                  placeholder="点击右侧数字键盘输入"
+                  :class="{ active: activeTarget === 'produced' }"
+                  @focus="activeTarget = 'produced'"
+                  @click="activeTarget = 'produced'"
                 />
               </label>
             </div>
 
             <div class="remark-area">
-              <label for="materialInputRemark">备注名称</label>
+              <label for="materialInputRemark">成品名称 / 备注（选填）</label>
               <input
                 id="materialInputRemark"
                 v-model="remarkValue"
+                maxlength="200"
                 placeholder="可以点击下方标签，也可以手动输入"
               />
               <div class="remark-tags">
@@ -103,7 +121,7 @@
           <div class="upload-keyboard-area">
             <div class="active-hint">
               正在输入：
-              <strong>原材料出库数量</strong>
+              <strong>{{ activeTarget === 'used' ? '原材料出库数量' : '成品数量' }}</strong>
             </div>
             <div class="touch-keyboard-panel">
               <button v-for="n in 9" :key="n" type="button" @click="pressKey(String(n))">{{ n }}</button>
@@ -113,7 +131,7 @@
               <button type="button" class="key-clear" @click="pressKey('clear')">清空重输</button>
             </div>
 
-            <div v-if="submitError" class="submit-error">{{ submitError }}</div>
+            <div v-if="submitError" class="submit-error" role="alert">{{ submitError }}</div>
 
             <footer class="material-modal-footer">
               <button type="button" class="button-secondary" @click="handleClose">取消</button>
@@ -145,6 +163,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import request from '@/api/request'
+import { touchProducedQuantityRemark } from '@/utils/materialOutboundRemark'
 
 const visible = ref(false)
 const loading = ref(false)
@@ -155,6 +174,8 @@ const showSuccess = ref(false)
 const successMessage = ref('')
 
 const usedValue = ref('')
+const producedValue = ref('')
+const activeTarget = ref('used')
 const remarkValue = ref('')
 const variantId = ref('')
 const stockBalances = ref([])
@@ -204,16 +225,17 @@ const formatNumber = value => Number(value || 0).toLocaleString('zh-CN', {
 })
 
 const pressKey = key => {
-  const currentValue = usedValue.value
+  const target = activeTarget.value === 'used' ? usedValue : producedValue
+  const currentValue = target.value
 
   if (key === 'clear') {
-    usedValue.value = ''
+    target.value = ''
   } else if (key === 'backspace') {
-    usedValue.value = currentValue.slice(0, -1)
+    target.value = currentValue.slice(0, -1)
   } else if (key === '.') {
-    if (!currentValue.includes('.')) usedValue.value = `${currentValue || '0'}.`
-  } else if (currentValue !== '0' || key !== '0') {
-    usedValue.value = `${currentValue}${key}`
+    if (!currentValue.includes('.')) target.value = `${currentValue || '0'}.`
+  } else {
+    target.value = `${currentValue === '0' ? '' : currentValue}${key}`
   }
 }
 
@@ -249,6 +271,8 @@ const fetchConfig = async () => {
 
 const open = () => {
   usedValue.value = ''
+  producedValue.value = ''
+  activeTarget.value = 'used'
   remarkValue.value = ''
   variantId.value = ''
   stockBalances.value = []
@@ -264,6 +288,7 @@ const handleClose = () => {
 
 const handleSubmit = async () => {
   const used = Number(usedValue.value)
+  const produced = Number(producedValue.value)
   submitError.value = ''
 
   if (!settings.value.configured) {
@@ -272,10 +297,16 @@ const handleSubmit = async () => {
   }
   if (!Number.isFinite(used) || used <= 0) {
     submitError.value = '请输入大于 0 的原材料出库数量。'
+    activeTarget.value = 'used'
     return
   }
   if (variantRequired.value && !variantId.value) {
     submitError.value = '请选择原材料属性。'
+    return
+  }
+  if (!Number.isFinite(produced) || produced <= 0) {
+    submitError.value = '请输入大于 0 的成品数量（kg）。'
+    activeTarget.value = 'produced'
     return
   }
   loading.value = true
@@ -288,6 +319,7 @@ const handleSubmit = async () => {
         variantId: Number(variantId.value || 0),
         variantName: selectedVariant.value?.name || '',
         quantity: used,
+        producedQuantity: produced,
         remark: remarkValue.value.trim()
       }
     })
@@ -297,6 +329,7 @@ const handleSubmit = async () => {
       `原材料：${currentProduct.value?.name || '-'}`,
       `属性/规格：${selectedVariant.value?.name || '无'}`,
       `出库数量：${formatNumber(used)} ${currentProduct.value?.unit || ''}`,
+      touchProducedQuantityRemark(produced),
       '当前状态：待审核（尚未扣减库存）'
     ].filter(Boolean).join('\n')
     showSuccess.value = true
@@ -468,6 +501,9 @@ defineExpose({ open })
 }
 
 .number-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px;
   margin-top: 16px;
 }
 
@@ -484,6 +520,12 @@ defineExpose({ open })
   color: #475569;
   font-size: 13px;
   font-weight: 700;
+}
+
+.touch-field em {
+  margin-left: 3px;
+  color: #b42318;
+  font-style: normal;
 }
 
 .touch-field input,
@@ -504,6 +546,11 @@ defineExpose({ open })
 .touch-field input.active {
   border-color: #0f9f78;
   box-shadow: 0 0 0 3px rgba(15, 159, 120, 0.12);
+}
+
+.produced-field input.active {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
 }
 
 .remark-area {
@@ -728,6 +775,12 @@ defineExpose({ open })
   }
 
   .material-modal-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 460px) {
+  .number-fields {
     grid-template-columns: 1fr;
   }
 }

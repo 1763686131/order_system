@@ -345,6 +345,21 @@
                   :readonly="!editing || saving"
                 />
               </label>
+              <label v-if="isTouchDraft" class="info-group">
+                <span>成品数量（kg）</span>
+                <input
+                  v-model="form.producedQuantity"
+                  type="number"
+                  step="any"
+                  inputmode="decimal"
+                  placeholder="必填"
+                  :class="{ invalid: errors.producedQuantity }"
+                  aria-label="成品数量（kg）"
+                  aria-required="true"
+                  :aria-invalid="Boolean(errors.producedQuantity)"
+                  :readonly="!editing || saving"
+                />
+              </label>
               <label class="info-group">
                 <span>修改人</span>
                 <input :value="currentUserName" type="text" readonly />
@@ -417,17 +432,22 @@ const form = reactive({
   warehouseId: '',
   warehouseName: '',
   documentDate: '',
-  remark: ''
+  remark: '',
+  producedQuantity: ''
 })
 
 const errors = reactive({
-  documentDate: ''
+  documentDate: '',
+  producedQuantity: ''
 })
 const rowErrors = ref([])
 
 const currentUserName = computed(() => userStore.name || userStore.username || '当前操作员')
 const showAttributeColumn = computed(() => rawProducts.value.some(product => product?.attributeStockMerged === false))
 const isCreateMode = computed(() => props.mode === 'create')
+const isTouchDraft = computed(() => (
+  !isCreateMode.value && props.record?.source === 'touch' && props.record?.status === 'draft'
+))
 const storeLocked = computed(() => !isCreateMode.value && Boolean(props.record?.hasFinishedInbound || props.record?.finishedInboundId))
 const canSave = computed(() => userStore.hasPerm(`admin.inventory.material_outbound.${isCreateMode.value ? 'create' : 'edit'}`))
 const sourceLabel = computed(() => {
@@ -513,6 +533,7 @@ const ensureMinimumRows = () => {
 
 const clearErrors = () => {
   errors.documentDate = ''
+  errors.producedQuantity = ''
   rowErrors.value = []
   formError.value = ''
 }
@@ -532,6 +553,7 @@ const resetForm = ({ editable = isCreateMode.value } = {}) => {
     form.warehouseName = ''
     form.documentDate = localDate()
     form.remark = ''
+    form.producedQuantity = ''
     rows.value = [makeRow()]
     ensureMinimumRows()
     rawProductQuery.value = ''
@@ -544,6 +566,7 @@ const resetForm = ({ editable = isCreateMode.value } = {}) => {
   form.warehouseName = props.record?.warehouseName || ''
   form.documentDate = props.record?.documentDate || ''
   form.remark = props.record?.remark || ''
+  form.producedQuantity = isTouchDraft.value ? (props.record.touchProducedQuantity ?? '') : ''
   const sourceRows = Array.isArray(props.record?.items) && props.record.items.length
     ? props.record.items
     : [props.record?.primaryItem]
@@ -776,6 +799,14 @@ const validate = () => {
     formError.value = formError.value || '请选择出库仓库。'
     valid = false
   }
+  if (isTouchDraft.value) {
+    const quantity = Number(form.producedQuantity)
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      errors.producedQuantity = '请填写大于 0 的成品数量（kg）。'
+      formError.value = formError.value || errors.producedQuantity
+      valid = false
+    }
+  }
   if (!activeRows.length) {
     formError.value = formError.value || '至少保留一条原材料明细。'
     valid = false
@@ -829,6 +860,7 @@ const submitChanges = async () => {
       quantity: Number(firstRow?.quantity || 0),
       productId: Number(firstRow?.productId || 0),
       remark: form.remark,
+      ...(isTouchDraft.value ? { producedQuantity: Number(form.producedQuantity) } : {}),
       items: activeRows.map(row => ({
         ...(row.existingItemId != null ? { id: row.existingItemId } : {}),
         productId: Number(row.productId),

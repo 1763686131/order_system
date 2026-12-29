@@ -2232,6 +2232,7 @@ def _ensure_material_outbound_schema(conn):
                 status TEXT NOT NULL DEFAULT 'draft',
                 total_quantity REAL NOT NULL DEFAULT 0,
                 produced_quantity REAL NOT NULL DEFAULT 0,
+                touch_produced_quantity REAL,
                 remark TEXT NOT NULL DEFAULT '',
                 source TEXT NOT NULL DEFAULT 'touch',
                 created_by TEXT,
@@ -2260,6 +2261,7 @@ def _ensure_material_outbound_schema(conn):
             for row in cursor.execute("PRAGMA table_info(material_outbounds)")
         }
         outbound_columns_to_add = {
+            "touch_produced_quantity": "REAL",
             "finished_inbound_id": "INTEGER",
             "finished_product_id": "INTEGER",
             "finished_product_code": "TEXT NOT NULL DEFAULT ''",

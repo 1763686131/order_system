@@ -205,7 +205,7 @@
 
     <footer class="stock-in-footer">
       <label class="form-field clerk-field"><span>制单人</span><input :value="creatorName" type="text" readonly /></label>
-      <label class="form-field remark-field"><span>单据备注</span><input v-model.trim="form.remark" type="text" maxlength="200" placeholder="可选填" :disabled="saving" /></label>
+      <label class="form-field remark-field"><span>单据备注</span><input v-model.trim="form.remark" type="text" :maxlength="isLinkedInbound ? 500 : 200" placeholder="可选填" :disabled="saving" /></label>
       <div class="footer-actions">
         <button type="button" class="btn" :disabled="saving || loadingOptions" @click="requestClose">取消 / 关闭</button>
         <button v-if="canSave" type="button" class="btn secondary" :disabled="saving || loadingOptions" @click="saveDraftLocal">暂存草稿</button>

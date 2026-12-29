@@ -2669,10 +2669,10 @@ receipt_image: File (图片文件)
 
 | 入口 | 接口 | 用途 | 原材料范围 | 明细能力 |
 | --- | --- | --- | --- | --- |
-| 触屏端辅助输入 | `POST /api/material-outbounds` | 员工快速提交现场输入 | 受 `allowedProductIds` 触屏白名单约束 | 单行原材料出库，备注可先填写，成品信息可由后台补齐 |
-| 后台完整录入 | `POST /api/material-outbounds/admin` | 管理员从头填写完整出库单 | 不受触屏白名单约束，但商品、门店和仓库仍需有效且启用 | 多行原材料出库，并为每行填写成品商品、入库仓库和入库数量 |
+| 触屏端辅助输入 | `POST /api/material-outbounds` | 员工快速提交现场输入 | 受 `allowedProductIds` 触屏白名单约束 | 单行原材料出库，必填成品申报数量（kg），可在备注写成品名称等说明 |
+| 后台录入 | `POST /api/material-outbounds/admin` | 后台填写原材料出库单 | 不受触屏白名单约束，但商品、门店和仓库仍需有效且启用 | 多行原材料出库，不填写成品明细或申报数量 |
 
-后台修改草稿使用 `PUT /api/material-outbounds/{id}`，同样支持多行明细并不受触屏白名单约束。只有详情页审核滑块调用审核接口成功后，系统才会在同一事务中扣减原材料、创建成品入库和写入库存流水；反审核会回滚这两类库存变化并将单据恢复为 `draft`。已审核单据不能直接修改。
+后台修改草稿使用 `PUT /api/material-outbounds/{id}`，支持多行原材料明细，不受触屏白名单约束。原材料出库审核只扣减原材料；选择关联成品入库时，同时自动生成待补齐的成品入库单，完工入库由「库存 → 入库记录」另行补齐及审核。已审核单据不能直接修改。
 
 ### 8.1 获取原材料出库触屏设置
 - **URL**: `/api/material-outbound-settings`
@@ -2718,8 +2718,9 @@ receipt_image: File (图片文件)
   - `endDate`: 结束日期
   - `limit`: 返回数量，最大 1000
 
-每张单据包含门店、原材料出库仓库、原材料快照、出库数量、触屏备注、录入人、审核人与审核时间。
-关联成品入库时返回 `finishedInboundId`、`finishedInboundStatus`、成品商品和仓库信息。`declaredProducedQuantity` 是出库时申报或用于预填的数量；`actualProducedQuantity` 仅在关联成品入库单已审核时返回实际入库量，`producedQuantity` 为兼容字段，草稿阶段返回申报量，出库已审核后按已审核成品入库量返回。
+每张单据包含门店、原材料出库仓库、原材料快照、出库数量、原始自由备注 `remark`、录入人、审核人与审核时间。`touchProducedQuantity` 为触屏申报数量（kg），非触屏单或没有可靠录入值的旧单返回 `null`。客户端可将备注和申报量组合显示，不需要修改原始备注。
+
+关联成品入库时返回 `finishedInboundId` 和 `finishedInboundStatus`。`declaredProducedQuantity` 保留出库申报量的兼容字段；`actualProducedQuantity` 仅在关联成品入库已审核时返回实收合计，其他情况为 `0`；兼容字段 `producedQuantity` 在出库草稿阶段返回申报量，出库审核后按已审核成品入库的实收量返回。
 
 `items[]` 和 `primaryItem` 中的 `stockBefore`、`stockAfter` 为该明细审核扣减前、扣减后的原材料库存快照，按原材料、出库仓库和门店汇总全部批次与库位。快照在审核事务内逐行保存；同单据多行使用相同原材料时，后一行以前一行扣减后的库存为起点。后续入库、出库、反审核其他单据都不会改写已审核明细的快照。
 
@@ -2744,20 +2745,19 @@ receipt_image: File (图片文件)
 {
   "productId": 3,
   "quantity": 50,
-  "producedQuantity": null,
-  "remark": "粘钢胶"
+  "producedQuantity": 25.5,
+  "remark": "白管"
 }
 ```
 
-门店和仓库以提交时的触屏设置为准，并保存名称快照。`producedQuantity` 可暂不填写，
-此时由后台审核窗口补充成品商品、成品仓库和成品入库数量。新备注会自动进入出库备注标签表。
+门店和仓库以提交时的触屏设置为准，并保存名称快照。`producedQuantity` 必须大于 `0` 且为有限数值，缺失或无效返回 HTTP `400`。`remark` 选填，可填写成品名称和其他说明；非空自由备注会自动进入出库备注标签表，申报数量不作为标签保存。
 该接口的原材料必须属于当前触屏设置的 `allowedProductIds`，后台完整录入和后台修改不使用这项白名单校验。
 
 ### 8.4.1 后台录入原材料出库草稿
 - **URL**: `/api/material-outbounds/admin`
 - **Method**: `POST`
 - **权限**: 管理员
-- **说明**: 后台完整录入原材料出库草稿。每一行必须填写原材料和出库数量；成品商品、入库仓库和入库数量可先留空。`finishedLinked` 默认为 `true`，审核出库时会为整张出库单自动生成一张待审核的生产成品入库单；传 `false` 表示纯原材料出库，不生成成品单。接口只保存草稿，不改变库存。
+- **说明**: 后台录入原材料出库草稿。每一行必须填写原材料和出库数量，不录入成品信息。`finishedLinked` 默认为 `true`，审核出库时会为整张出库单自动生成一张待补齐的生产成品入库单；传 `false` 表示纯原材料出库，不生成成品单。接口只保存草稿，不改变库存。
 
 ```json
 {
@@ -2770,32 +2770,24 @@ receipt_image: File (图片文件)
     {
       "productId": 8,
       "quantity": 30,
-      "remark": "",
-      "finishedProductId": 18,
-      "finishedWarehouseId": 5,
-      "finishedQuantity": 120,
-      "finishedRemark": ""
+      "remark": ""
     },
     {
       "productId": 9,
       "quantity": 20,
-      "remark": "",
-      "finishedProductId": 19,
-      "finishedWarehouseId": 5,
-      "finishedQuantity": 80,
-      "finishedRemark": ""
+      "remark": ""
     }
   ]
 }
 ```
 
-- `items` 支持多行原材料及可选的成品预填信息；原材料出库审核只扣减原材料，并按一对一关系创建一张 `draft` 成品入库单。成品信息可在入库记录中补充或修改。
+- `items` 支持多行原材料；成品明细只在入库记录中录入。
 - 后台录入的单据来源保存为 `admin`；触屏端提交的单据来源保存为 `touch`。前端传入的来源文字不替代服务端来源判断。
 
 ### 8.4.2 修改原材料出库草稿
 - **URL**: `/api/material-outbounds/<int:outbound_id>`
 - **Method**: `PUT`
-- **权限**: 管理员
+- **权限**: `admin.inventory.material_outbound.edit`
 - **说明**: 仅允许修改 `draft` 状态的原材料出库单；修改只更新单据和明细快照，不扣减原材料库存，也不创建成品入库。审核仍需通过 `8.5` 接口完成。
 - **请求体**:
 
@@ -2804,25 +2796,20 @@ receipt_image: File (图片文件)
   "documentDate": "2026-10-03",
   "storeId": 1,
   "warehouseId": 2,
-  "productId": 8,
-  "quantity": 30,
-  "remark": "棒棒糖",
+  "remark": "白管",
+  "producedQuantity": 25.5,
   "items": [
     {
       "productId": 8,
       "quantity": 30,
-      "remark": "棒棒糖",
-      "finishedProductId": 18,
-      "finishedWarehouseId": 5,
-      "finishedQuantity": 120,
-      "finishedRemark": "棒棒糖"
+      "remark": "白管"
     }
   ]
 }
 ```
 
-- `items` 为批量明细数组；每一行都可以填写不同的原材料、出库数量、成品商品、成品仓库和入库数量。
-- `productId`、`quantity`、`remark` 以及成品字段仍保留在请求顶层，用于兼容旧版单行请求，顶层值对应第一行。
+- `items` 为原材料明细数组。`productId`、`quantity` 仍可放在请求顶层以兼容旧版单行请求。
+- 仅触屏来源草稿可用表头 `producedQuantity` 补录或修正成品申报量。传入时须为大于 `0` 的有限数值；省略时保留原值。后台新建出库单不读此字段。
 - 后台修改会重新读取所选原材料的编码、规格、单位和当前仓库库存；关闭「允许原材料负库存」且配置不允许保存库存不足草稿时，库存校验按同一原材料、门店和仓库汇总本次所有明细数量，审核时还会再次按当前负库存开关实时校验。
 - **返回**: 返回更新后的 `materialOutbound`，字段结构与 `8.3` 查询接口中的单据结构一致。
 
@@ -2833,30 +2820,13 @@ receipt_image: File (图片文件)
 
 ```json
 {
-  "items": [
-    {
-      "finishedWarehouseId": 5,
-      "finishedProductId": 18,
-      "finishedQuantity": 120,
-      "finishedRemark": "棒棒糖"
-    },
-    {
-      "finishedWarehouseId": 5,
-      "finishedProductId": 19,
-      "finishedQuantity": 80,
-      "finishedRemark": "棒棒糖"
-    }
-  ]
+  "finishedLinked": true
 }
 ```
 
 - **权限**: `touch.material.audit` 或 `admin.inventory.material_outbound.audit`
-- **说明**: `items` 按原材料出库明细逐行对应。已有成品信息会作为待审核成品入库单的预填值；成品信息可以暂缺，之后在入库记录中补齐。
-  仍可使用旧版顶层成品字段审核单行历史草稿。
-  后端在同一事务内校验实时原材料库存、按 FIFO 扣减 `stock_balances`、写入原材料出库流水，
-  并为每条原材料明细保存 `stockBefore`、`stockAfter` 库存快照，
-  自动创建一张一对一关联的 `finished-product` 待审核入库单，沿用出库日期作为初始日期并使用配置的入库单号规则；本接口不增加成品库存。
-  成品入库单需要在「库存 → 入库记录」单独审核，审核后才增加成品库存。纯原材料出库（`finishedLinked=false`）不会创建成品单。
+- **说明**: `finishedLinked` 可省略（沿用草稿设置），传 `false` 只出库。不在本接口录入成品数量或明细。触屏出库缺少有效的申报量时，两种审核方式都返回 HTTP `409`，应先通过修改草稿补录；旧触屏未审草稿有可靠的正数申报量可直接审核。
+- 后端在同一事务内按 FIFO 扣减原材料、写入出库流水，并为每条原材料明细保存 `stockBefore`、`stockAfter`。选择关联成品时会创建一张 `finished-product` 入库草稿（`needsCompletion: true`），沿用出库日期及配置的入库单号规则。首次生成时，触屏申报量与自由备注填入入库单 `remark`，例如 `白管｜成品数量：25.5 kg`，不预填仓库或明细。重新审核沿用原关联入库单及其备注（包括已清空的值）。后续须在入库记录独立补齐及审核，只有入库审核增加成品库存。
 
 原材料仓库和数量仍须有效；成品仓库、商品、正数实收数量和批次号会在成品入库审核时按普通入库规则校验。「允许原材料负库存」默认开启，先按 FIFO 扣除实际批次，缺口在同一门店、仓库的无货位、无批次余额记负，并生成对应出库流水。关闭时按净库存校验，已有的负余额也计入可用量；原材料库存不足返回 `409`。反审核原材料出库会作废仍为草稿的关联成品单；若关联成品单已审核，必须先单独反审核成品单，再撤回原材料出库。单独反审核成品单只撤回成品库存，不回补原材料。
 
@@ -3827,6 +3797,8 @@ taxAmount = totalAmount - amount
 - 可修改未审核或退回的独立单，重提后等待采购审核。关联采购订单的入库草稿保存时自动过账。
 
 请求字段与“新建入库单”相同。保存时会替换该单据的全部明细，不是局部合并明细。
+
+原材料出库自动生成的待补齐成品入库单通过此接口补齐仓库及成品明细；入库人员可以修改或清空表头 `remark`。此类关联入库单的 `remark` 最长 500 字符，其他入库单保持 200 字符；补齐保存不增加成品库存。
 
 已入库（`reviewed` 或 `posted`）的进货单不能直接改写，返回 HTTP `409`。修改未入库单据时应提交最新 `version` 和幂等键。
 

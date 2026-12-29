@@ -39,8 +39,12 @@
             <div class="material-name">
               <span class="column-label">{{ record.displayItem?.productCode || '原材料' }}</span>
               <strong>{{ record.displayItem?.productName || '-' }}</strong>
-              <small v-if="record.displayItem?.remark || record.remark" class="raw-remark"
-                :title="record.displayItem?.remark || record.remark">{{ record.displayItem?.remark || record.remark }}</small>
+              <small
+                v-if="record.displayRemark"
+                class="raw-remark"
+                :class="{ 'includes-produced-quantity': record.includesProducedQuantity }"
+                :title="record.displayRemark"
+              >{{ record.displayRemark }}</small>
             </div>
 
             <div class="quantity-block used">
@@ -82,6 +86,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import request from '@/api/request'
+import { touchProducedQuantityRemark } from '@/utils/materialOutboundRemark'
 import { finishedInboundProgress, relatedFinishedInboundNo } from '@/utils/materialOutboundStatus'
 
 const loading = ref(false)
@@ -165,10 +170,14 @@ const materialDisplayRecords = computed(() => records.value
 
   const isMultiItem = allItems.length > 1
   const parentDocumentNo = record.documentNo || '-'
+  const producedQuantityRemark = touchProducedQuantityRemark(record.touchProducedQuantity)
 
   return items.map((item, index) => {
     const lineNo = Number(item?.lineNo) > 0 ? Number(item.lineNo) : index + 1
     const lineSuffix = String(lineNo).padStart(2, '0')
+    const remark = producedQuantityRemark
+      ? [...new Set([record.remark, item?.remark].map(value => String(value || '').trim()).filter(Boolean))].join('、')
+      : (item?.remark || record.remark)
 
     return {
       ...record,
@@ -178,6 +187,8 @@ const materialDisplayRecords = computed(() => records.value
         : parentDocumentNo,
       parentDocumentNo,
       displayItem: item,
+      displayRemark: [remark, producedQuantityRemark].filter(Boolean).join('｜'),
+      includesProducedQuantity: Boolean(producedQuantityRemark),
       displayQuantity: item?.quantity ?? record.totalQuantity,
       lineNo,
       itemCount: allItems.length,
@@ -691,6 +702,11 @@ defineExpose({ refresh: fetchRecords })
   color: #667085;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.raw-remark.includes-produced-quantity {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .quantity-block strong {

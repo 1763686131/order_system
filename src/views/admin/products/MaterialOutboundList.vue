@@ -439,6 +439,9 @@
                 {{ statusLabel(displayStatus(detailRecord)) }}
               </span>
               <span v-if="detailRecord.deleteRequestedAt">等待管理员审批，库存尚未回退</span>
+              <span v-else-if="touchDraftNeedsQuantity(detailRecord)" class="warning-text">
+                {{ canEdit ? '请先在「修改」中补录大于 0 的成品数量（kg），再审核。' : '成品数量（kg）缺失或无效，请联系有权修改草稿的人员补录后再审核。' }}
+              </span>
               <span v-else-if="detailRecord.status === 'draft'">审核时只扣减原料库存，并选择是否生成成品单。</span>
               <span v-else-if="detailRecord.status === 'reviewed'">原材料库存已扣减，成品单在入库记录中处理。</span>
             </div>
@@ -510,7 +513,7 @@
                   v-if="!auditSlideVisible"
                   type="button"
                   class="button primary"
-                  :disabled="auditLoading"
+                  :disabled="auditLoading || touchDraftNeedsQuantity(detailRecord)"
                   @click="handleAuditOrder"
                 >
                   审核并扣减库存
@@ -619,6 +622,7 @@ import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
 import MaterialOutboundAuditModal from '@/components/admin/MaterialOutboundAuditModal.vue'
 import { useUserStore } from '@/stores/user'
+import { touchProducedQuantityRemark } from '@/utils/materialOutboundRemark'
 import { finishedInboundProgress, relatedFinishedInboundNo } from '@/utils/materialOutboundStatus'
 
 const route = useRoute()
@@ -739,6 +743,7 @@ const filteredRecords = computed(() => {
       record.primaryItem?.productName,
       record.primaryItem?.productCode,
       record.remark,
+      record.source === 'touch' ? touchProducedQuantityRemark(record.touchProducedQuantity) : '',
       record.createdBy,
       record.storeName,
       record.warehouseName,
@@ -858,9 +863,16 @@ const detailSummary = (values, fallback = '-') => {
   return uniqueValues.length ? uniqueValues.join('、') : fallback
 }
 
-const outboundRemarks = (record, fallback = '-') => detailSummary(
-  [record?.remark, ...detailItems(record).map(item => item.remark)], fallback
+const touchDraftNeedsQuantity = record => (
+  record?.status === 'draft' && record?.source === 'touch'
+  && !touchProducedQuantityRemark(record.touchProducedQuantity)
 )
+
+const outboundRemarks = (record, fallback = '-') => {
+  const remark = detailSummary([record?.remark, ...detailItems(record).map(item => item.remark)], '')
+  const produced = record?.source === 'touch' ? touchProducedQuantityRemark(record.touchProducedQuantity) : ''
+  return [remark, produced].filter(Boolean).join('｜') || fallback
+}
 
 const materialSummary = record => detailSummary(
   detailItems(record).map(item => item.productName),
@@ -1031,7 +1043,8 @@ const handleEditSuccess = async response => {
 }
 
 const handleAuditOrder = () => {
-  if (detailRecord.value?.status !== 'draft' || !canAuditOutbound.value || auditLoading.value) return
+  if (detailRecord.value?.status !== 'draft' || !canAuditOutbound.value || auditLoading.value
+    || touchDraftNeedsQuantity(detailRecord.value)) return
   detailActionError.value = ''
   auditFinishedLinked.value = detailRecord.value.finishedLinked !== false
   auditSlideValue.value = 0
@@ -1054,7 +1067,7 @@ const handleAuditSlideRelease = async () => {
 
   auditSlideValue.value = 100
   const record = detailRecord.value
-  if (record?.status !== 'draft') {
+  if (record?.status !== 'draft' || touchDraftNeedsQuantity(record)) {
     closeAuditSlider()
     return
   }
@@ -2216,6 +2229,10 @@ th.actions-column { width: 154px; }
 .detail-status-line > span:not(.status-badge) {
   color: #7a8698;
   font-size: 12px;
+}
+
+.detail-status-line > span.warning-text {
+  color: #b45309;
 }
 
 .detail-grid {

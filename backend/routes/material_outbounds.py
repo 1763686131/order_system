@@ -4,6 +4,7 @@ import json
 import threading
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from math import isfinite
 from uuid import uuid4
 
 from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
@@ -84,6 +85,50 @@ def _positive_number(value, label, allow_zero=False):
     elif number <= 0:
         raise ValueError(f"{label}必须大于 0")
     return float(number)
+
+
+def _parse_touch_produced_quantity(value):
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise ValueError("请填写成品数量（kg）")
+    if isinstance(value, bool) or (isinstance(value, str) and "_" in value):
+        raise ValueError("成品数量（kg）必须是有效数字")
+    try:
+        quantity = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("成品数量（kg）必须是有效数字")
+    if not isfinite(quantity):
+        raise ValueError("成品数量（kg）必须是有效数字")
+    if quantity <= 0:
+        raise ValueError("成品数量（kg）必须大于 0")
+    return quantity
+
+
+def _touch_produced_quantity(document, linked_inbound):
+    if document["source"] != "touch":
+        return None
+    quantity = document["touch_produced_quantity"]
+    if (
+        quantity is None
+        and document["status"] == "draft"
+        and not document["finished_inbound_id"]
+        and not linked_inbound
+    ):
+        # Old drafts kept the touch entry here, but the former combined audit
+        # could overwrite it with an actual receipt quantity.
+        quantity = document["produced_quantity"]
+    try:
+        return _parse_touch_produced_quantity(quantity)
+    except ValueError:
+        return None
+
+
+def _finished_inbound_touch_remark(document, quantity):
+    if quantity is None:
+        return ""
+    decimal = Decimal(str(quantity)).normalize()
+    amount = format(decimal, "f") if 1e-6 <= quantity < 1e21 else str(decimal).lower()
+    quantity_remark = f"成品数量：{amount} kg"
+    return "｜".join(filter(None, (_text(document["remark"]), quantity_remark)))
 
 
 def _optional_int(value, label):
@@ -399,6 +444,8 @@ def _serialize_document(conn, row, include_items=True, viewer=None):
     document["auditedBy"] = document.pop("audited_by", "") or ""
     document["auditedAt"] = document.pop("audited_at", None)
     linked_inbound = _linked_finished_inbound(conn, row)
+    document.pop("touch_produced_quantity", None)
+    document["touchProducedQuantity"] = _touch_produced_quantity(row, linked_inbound)
     linked_id = document.pop("finished_inbound_id", None)
     document["hasFinishedInbound"] = bool(linked_inbound or linked_id)
     document["finishedInboundId"] = linked_inbound["id"] if linked_inbound else linked_id
@@ -759,8 +806,9 @@ def _insert_draft(conn, values):
         INSERT INTO material_outbounds (
             document_no, document_date, store_id, store_name,
             warehouse_id, warehouse_name, status, total_quantity,
-            remark, source, created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, 'touch', ?, ?, ?)
+            produced_quantity, touch_produced_quantity, remark, source,
+            created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, 'touch', ?, ?, ?)
         """,
         (
             f"TEMP-{now.replace('-', '').replace(':', '').replace(' ', '')}-{threading.get_ident()}",
@@ -770,6 +818,8 @@ def _insert_draft(conn, values):
             values["warehouse_id"],
             values["warehouse_name"],
             values["quantity"],
+            values["touch_produced_quantity"],
+            values["touch_produced_quantity"],
             values["remark"],
             _operator(conn, "触屏员工"),
             now,
@@ -1201,8 +1251,8 @@ def _restart_receipt_warehouse_scope(conn, document, inbound):
     return warehouse_id, warehouse_ids
 
 
-def _create_finished_inbound_draft(conn, document):
-    """Prepare an empty receipt, or reactivate the same cancelled receipt."""
+def _create_finished_inbound_draft(conn, document, touch_produced_quantity):
+    """Prepare a receipt for completion, or reactivate the same cancelled one."""
     from routes.stock_inbounds import _inbound_has_stock_movements
 
     existing = _linked_finished_inbound(conn, document, strict=True)
@@ -1246,12 +1296,13 @@ def _create_finished_inbound_draft(conn, document):
                 workshop, inspector, quality_no, remark, attachments, needs_completion, status,
                 total_quantity, total_tax, total_amount, created_at, updated_at
             ) VALUES (?, ?, 'finished-product', ?, 'production', ?, ?,
-                      '', '', '', '', '[]', 1, 'draft', 0, 0, 0, ?, ?)
+                      '', '', '', ?, '[]', 1, 'draft', 0, 0, 0, ?, ?)
             """,
             (
                 f"TEMP-PRODUCTION-{document['id']}-{uuid4().hex}",
                 document["document_date"], document["store_id"],
-                document["id"], document["document_no"], now, now,
+                document["id"], document["document_no"],
+                _finished_inbound_touch_remark(document, touch_produced_quantity), now, now,
             ),
         )
         inbound_id = cursor.lastrowid
@@ -1601,10 +1652,14 @@ def create_admin_material_outbound():
 def create_material_outbound():
     data = request.get_json(silent=True) or {}
     try:
+        if not isinstance(data, dict):
+            raise ValueError("原材料出库参数无效")
+        touch_produced_quantity = _parse_touch_produced_quantity(data.get("producedQuantity"))
         with _write_lock:
             with get_db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 values = _resolve_draft_values(conn, data)
+                values["touch_produced_quantity"] = touch_produced_quantity
                 outbound_id, _item_id = _insert_draft(conn, values)
                 row = conn.execute(
                     "SELECT * FROM material_outbounds WHERE id = ?",
@@ -1643,6 +1698,8 @@ def create_material_outbound():
 def update_material_outbound(outbound_id):
     data = request.get_json(silent=True) or {}
     try:
+        if not isinstance(data, dict):
+            raise ValueError("原材料出库参数无效")
         with _write_lock:
             with get_db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -1660,6 +1717,9 @@ def update_material_outbound(outbound_id):
                     ), 409
                 if not _can_delete_outbound(get_current_user(), row):
                     return _deletion_forbidden()
+                touch_produced_quantity = None
+                if row["source"] == "touch" and "producedQuantity" in data:
+                    touch_produced_quantity = _parse_touch_produced_quantity(data["producedQuantity"])
                 old_items = conn.execute(
                     """
                     SELECT * FROM material_outbound_items
@@ -1671,6 +1731,8 @@ def update_material_outbound(outbound_id):
                 existing = dict(row)
                 if old_items:
                     existing.update(dict(old_items[0]))
+                    if row["source"] == "touch":
+                        existing["remark"] = row["remark"]
                 document_date = _text(
                     data.get("documentDate", existing.get("document_date", _today())),
                     10,
@@ -1704,7 +1766,9 @@ def update_material_outbound(outbound_id):
                     """
                     UPDATE material_outbounds SET
                         document_date = ?, store_id = ?, store_name = ?, warehouse_id = ?,
-                        warehouse_name = ?, total_quantity = ?, remark = ?, updated_at = ?
+                        warehouse_name = ?, total_quantity = ?, remark = ?,
+                        touch_produced_quantity = COALESCE(?, touch_produced_quantity),
+                        produced_quantity = COALESCE(?, produced_quantity), updated_at = ?
                     WHERE id = ?
                     """,
                     (
@@ -1715,6 +1779,8 @@ def update_material_outbound(outbound_id):
                         values["warehouse_name"],
                         total_quantity,
                         values["remark"],
+                        touch_produced_quantity,
+                        touch_produced_quantity,
                         _now(),
                         outbound_id,
                     ),
@@ -1779,6 +1845,13 @@ def audit_material_outbound(outbound_id):
                     ), 409
                 if not all(can_access_scope(get_current_user(), scope_type, scope_id) for scope_type, scope_id in _outbound_scope(document)):
                     return _deletion_forbidden()
+                touch_produced_quantity = None
+                if document["source"] == "touch":
+                    touch_produced_quantity = _touch_produced_quantity(
+                        document, _linked_finished_inbound(conn, document)
+                    )
+                    if touch_produced_quantity is None:
+                        raise ValueError("请先在「修改草稿」中补录大于 0 的成品数量（kg）")
                 movement_exists = conn.execute(
                     """
                     SELECT 1 FROM stock_movements
@@ -1810,7 +1883,7 @@ def audit_material_outbound(outbound_id):
                     _post_inventory(conn, document, item)
                 finished_inbound = None
                 if finished_linked:
-                    finished_inbound = _create_finished_inbound_draft(conn, document)
+                    finished_inbound = _create_finished_inbound_draft(conn, document, touch_produced_quantity)
                 elif _linked_finished_inbound(conn, document):
                     # A previous linked receipt remains historical on the raw-only branch.
                     _reverse_finished_inbound(conn, document)
@@ -1820,7 +1893,8 @@ def audit_material_outbound(outbound_id):
                     UPDATE material_outbounds SET
                         status = 'reviewed', audited_by = ?,
                         audited_at = ?, finished_inbound_id = COALESCE(?, finished_inbound_id),
-                        finished_linked = ?, updated_at = ?
+                        finished_linked = ?,
+                        touch_produced_quantity = COALESCE(?, touch_produced_quantity), updated_at = ?
                     WHERE id = ?
                     """,
                     (
@@ -1828,6 +1902,7 @@ def audit_material_outbound(outbound_id):
                         now,
                         finished_inbound["id"] if finished_inbound else None,
                         1 if finished_linked else 0,
+                        touch_produced_quantity,
                         now,
                         outbound_id,
                     ),
