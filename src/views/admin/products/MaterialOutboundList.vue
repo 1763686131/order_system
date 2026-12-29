@@ -130,6 +130,10 @@
         <button type="button" class="button secondary" :disabled="loading || actionLoading" @click="loadData">重试</button>
       </div>
       <div v-if="actionNotice" class="action-notice" role="status">{{ actionNotice }}</div>
+      <div v-if="saveNotice && !detailRecord" class="outbound-save-notice" role="status">
+        <strong>{{ saveNotice.title }}</strong>
+        <span>{{ saveNotice.message }}</span>
+      </div>
 
       <div v-if="loading || !filteredRecords.length" class="list-feedback workbench-feedback" role="status">
         <strong>{{ listFeedbackTitle }}</strong>
@@ -456,6 +460,10 @@
             </button>
           </header>
           <div class="detail-body">
+            <div v-if="saveNoticeForDetail" class="outbound-save-notice detail-save-notice" role="status">
+              <strong>{{ saveNotice.title }}</strong>
+              <span>{{ saveNotice.message }}</span>
+            </div>
             <div class="detail-status-line">
               <span :class="['status-badge', `status-${displayStatus(detailRecord)}`]">
                 {{ statusLabel(displayStatus(detailRecord)) }}
@@ -638,7 +646,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { MoveHorizontal, Plus, RefreshCw, RotateCcw, Search, Settings2, X } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
@@ -692,6 +700,8 @@ const pendingAction = ref(null)
 const actionLoading = ref(false)
 const actionError = ref('')
 const actionNotice = ref('')
+const saveNotice = ref(null)
+let saveNoticeTimer
 const selectedIds = ref([])
 const auditSlideVisible = ref(false)
 const auditSlideValue = ref(0)
@@ -699,6 +709,10 @@ const auditChoicePanel = ref(null)
 const auditFinishedLinked = ref(true)
 const auditLoading = ref(false)
 const detailActionError = ref('')
+const saveNoticeForDetail = computed(() => (
+  saveNotice.value && detailRecord.value
+  && String(detailRecord.value.id) === saveNotice.value.id
+))
 
 const canAuditOutbound = computed(() => (
   userStore.canAccessAdmin && userStore.hasPerm('admin.inventory.material_outbound.audit')
@@ -1190,6 +1204,38 @@ watch(
 )
 
 let notificationLoad = 0
+const savedHandoffKinds = new Set(['created', 'updated'])
+const savedHandoffIdPattern = /^[1-9]\d*$/
+
+const consumeSavedHandoff = () => {
+  if (route.name !== 'admin-inventory-material-outbounds' || typeof window === 'undefined') return null
+  const currentState = window.history?.state
+  const kind = currentState?.materialOutboundSaved
+  const id = String(currentState?.materialOutboundSavedId || '')
+  if (!savedHandoffKinds.has(kind) || !savedHandoffIdPattern.test(id)) return null
+
+  const remainingState = { ...currentState }
+  delete remainingState.materialOutboundSaved
+  delete remainingState.materialOutboundSavedId
+  try {
+    window.history.replaceState(remainingState, '', window.location.href)
+  } catch {
+    return null
+  }
+  return { kind, id }
+}
+
+const applySavedHandoff = handoff => {
+  if (!handoff || String(route.query.documentId || '') !== handoff.id) return
+  saveNotice.value = {
+    id: handoff.id,
+    title: handoff.kind === 'created' ? '出库草稿已保存' : '草稿修改已保存',
+    message: '等待审核，库存尚未扣减。'
+  }
+  window.clearTimeout(saveNoticeTimer)
+  saveNoticeTimer = window.setTimeout(() => { saveNotice.value = null }, 6500)
+}
+
 const openNotifiedDocument = async id => {
   const requestNumber = ++notificationLoad
   if (route.name !== 'admin-inventory-material-outbounds' || !/^\d+$/.test(String(id))) return
@@ -1210,9 +1256,12 @@ watch([() => route.query.settings, settingsLoaded], ([target, loaded]) => {
   if (route.name === 'admin-inventory-material-outbounds' && loaded && target === 'touch') openSettings()
 })
 onMounted(() => {
+  applySavedHandoff(consumeSavedHandoff())
   loadData()
   openNotifiedDocument(route.query.documentId)
 })
+
+onBeforeUnmount(() => window.clearTimeout(saveNoticeTimer))
 
 defineExpose({ reload: loadData })
 </script>
@@ -1643,6 +1692,28 @@ select:focus-visible {
   background: #f1faf7;
   border-bottom: 1px solid var(--border);
   font-size: 13px;
+}
+
+.outbound-save-notice {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px 9px;
+  padding: 8px 12px;
+  color: var(--accent-dark);
+  background: #eef9f4;
+  border-bottom: 1px solid var(--accent-border);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.outbound-save-notice strong { font-weight: 750; }
+.outbound-save-notice span { color: #3d6757; }
+
+.detail-save-notice {
+  margin: -4px -2px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: 7px;
 }
 
 .confirm-modal .confirm-error {

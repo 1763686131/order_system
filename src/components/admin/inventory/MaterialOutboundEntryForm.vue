@@ -1,10 +1,11 @@
 <template>
   <InventoryDocumentEditor
+    class="material-outbound-editor"
     kind="outbound"
     :title="isCreate ? '新建出库单' : '编辑出库单'"
     :title-id="titleId"
     status="draft"
-    status-label="草稿 · 待审核"
+    :status-label="editorStatusLabel"
     :busy="saving || optionsLoading"
     :close-disabled="saving"
     close-label="关闭出库单"
@@ -17,7 +18,7 @@
       <div class="field-stack">
         <label class="form-field" :class="{ invalid: errors.storeId }">
           <span>门店 <em>*</em></span>
-          <select v-model="form.storeId" aria-label="门店" :aria-invalid="Boolean(errors.storeId)"
+          <select id="outbound-store-input" v-model="form.storeId" aria-label="门店" :aria-invalid="Boolean(errors.storeId)"
             :aria-describedby="errors.storeId ? 'outbound-store-error' : undefined"
             :disabled="optionsDisabled || storeLocked || selectedStoreUnavailable"
             :title="storeLocked ? '已生成过关联成品单，不能变更来源门店' : undefined" @change="syncStore">
@@ -31,7 +32,7 @@
       <div class="field-stack">
         <label class="form-field" :class="{ invalid: errors.warehouseId }">
           <span>出库仓库 <em>*</em></span>
-          <select v-model="form.warehouseId" aria-label="出库仓库" :aria-invalid="Boolean(errors.warehouseId)"
+          <select id="outbound-warehouse-input" v-model="form.warehouseId" aria-label="出库仓库" :aria-invalid="Boolean(errors.warehouseId)"
             :aria-describedby="errors.warehouseId ? 'outbound-warehouse-error' : undefined"
             :disabled="optionsDisabled" @change="errors.warehouseId = ''">
             <option value="">请选择仓库</option>
@@ -44,7 +45,7 @@
       <div class="field-stack">
         <label class="form-field" :class="{ invalid: errors.documentDate }">
           <span>单据日期 <em>*</em></span>
-          <input v-model="form.documentDate" type="date" aria-label="单据日期" :aria-invalid="Boolean(errors.documentDate)"
+          <input id="outbound-date-input" v-model="form.documentDate" type="date" aria-label="单据日期" :aria-invalid="Boolean(errors.documentDate)"
             :aria-describedby="errors.documentDate ? 'outbound-date-error' : undefined" :disabled="fieldsDisabled"
             @input="errors.documentDate = ''" />
         </label>
@@ -65,12 +66,46 @@
     </template>
 
     <template #notice>
-      <p v-if="optionsLoading" class="stock-in-notice" role="status">正在加载门店、仓库、原材料和库存…</p>
-      <p v-else-if="optionsError" class="stock-in-notice notice-error" role="alert">
-        {{ optionsError }} <button type="button" class="btn retry-options" @click="loadOptions">重新加载</button>
-      </p>
-      <p v-else class="stock-in-notice">审核通过后才扣减库存；是否生成成品单由审核时选择。</p>
-      <p v-if="formError" class="stock-in-notice notice-error" role="alert">{{ formError }}</p>
+      <div v-if="optionsLoading" class="outbound-state-banner is-loading" role="status" aria-live="polite">
+        <span class="state-icon" aria-hidden="true"><LoaderCircle :size="16" /></span>
+        <span><strong>正在准备出库单</strong><small>正在加载门店、仓库、原材料和库存…</small></span>
+      </div>
+      <div v-else-if="optionsError" class="outbound-state-banner is-error" role="alert">
+        <span class="state-icon" aria-hidden="true"><AlertTriangle :size="16" /></span>
+        <span><strong>基础资料加载失败</strong><small>{{ optionsError }}</small></span>
+        <button type="button" class="btn retry-options" @click="loadOptions">重新加载</button>
+      </div>
+      <div v-else class="outbound-state-banner is-info">
+        <span class="state-icon" aria-hidden="true"><ShieldCheck :size="16" /></span>
+        <span><strong>草稿安全保存</strong><small>审核通过后才扣减库存；是否生成成品单由审核时选择。</small></span>
+      </div>
+      <div v-if="!canSave" class="outbound-state-banner is-warning" role="status">
+        <span class="state-icon" aria-hidden="true"><LockKeyhole :size="16" /></span>
+        <span><strong>当前账号没有编辑权限</strong><small>你可以查看已加载内容，请联系管理员完成录入或修改。</small></span>
+      </div>
+      <div v-if="submitAttempted && validationErrors.length" ref="validationSummaryRef" class="outbound-validation" role="alert" tabindex="-1" aria-labelledby="outbound-validation-title">
+        <div class="validation-heading"><AlertTriangle :size="16" aria-hidden="true" /><strong id="outbound-validation-title">请先完成 {{ validationErrors.length }} 项必填信息</strong></div>
+        <ul>
+          <li v-for="item in validationErrors" :key="item.id"><a :href="`#${item.target}`" @click.prevent="focusValidationTarget(item.target)">{{ item.label }}：{{ item.message }}</a></li>
+        </ul>
+      </div>
+      <div v-if="formError" class="outbound-state-banner is-error is-submit-error" role="alert" aria-live="assertive">
+        <span class="state-icon" aria-hidden="true"><AlertTriangle :size="16" /></span>
+        <span><strong>保存没有完成</strong><small>{{ formError }} 请确认后再次点击保存。</small></span>
+      </div>
+    </template>
+
+    <template #detail-toolbar>
+      <div class="outbound-detail-heading">
+        <div>
+          <h3>原材料明细 <span>{{ enteredRowCount }} 项</span></h3>
+          <p v-if="!rows.length">先选门店和出库仓库，再添加要出库的原材料。</p>
+          <p v-else>每行填写出库数量；库存只作为当前仓库的可用量参考。</p>
+        </div>
+        <button type="button" class="btn secondary add-material-button" :disabled="!canAddRow" :title="addRowHint" @click="addMaterial">
+          <Plus :size="15" aria-hidden="true" /> 添加原材料
+        </button>
+      </div>
     </template>
 
     <template #detail>
@@ -88,15 +123,15 @@
           <th scope="col">行备注</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody v-if="rows.length">
         <tr v-for="(row, index) in rows" :key="row.key"
           :class="{ 'row-invalid': rowErrors[row.key], 'row-pristine': !rowHasContent(row) }">
           <td class="center row-index">{{ index + 1 }}</td>
           <td class="center">
-            <InventoryDocumentRowActions :index="index" :disabled="optionsDisabled" @insert="addRow(index)" @remove="removeRow(index)" />
+            <InventoryDocumentRowActions :index="index" :disabled="!canEditRows" @insert="addRow(index)" @remove="removeRow(index)" />
           </td>
           <td>
-            <button type="button" class="product-trigger" :class="{ 'has-product': row.productId }"
+            <button :id="`${row.key}-product-input`" type="button" class="product-trigger" :class="{ 'has-product': row.productId }"
               :data-outbound-product-key="row.key" :title="row.productName || undefined"
               :aria-label="`第 ${index + 1} 行选择原材料${row.productName ? `（${row.productName}）` : ''}`"
               :aria-expanded="activePickerKey === row.key" aria-haspopup="dialog"
@@ -111,7 +146,7 @@
           </td>
           <td><span class="cell-text" :title="row.specification">{{ row.specification }}</span></td>
           <td v-if="showAttributeColumn">
-            <select v-if="variantsForRow(row).length" v-model="row.variantId" :disabled="optionsDisabled"
+            <select v-if="variantsForRow(row).length" :id="`${row.key}-variant-input`" v-model="row.variantId" :disabled="optionsDisabled"
               :aria-label="`第 ${index + 1} 行原材料属性`" :aria-required="variantRequired(row)"
               :aria-invalid="Boolean(rowErrors[row.key]?.variantId)" :class="{ invalid: rowErrors[row.key]?.variantId }"
               :aria-describedby="rowErrors[row.key]?.variantId ? `${row.key}-variant-error` : undefined" @change="selectVariant(row)">
@@ -125,9 +160,12 @@
           </td>
           <td><span class="cell-text" :title="row.unit">{{ row.unit }}</span></td>
           <td><span v-if="row.productId && form.warehouseId" class="cell-text" :title="warehouseName">{{ warehouseName }}</span></td>
-          <td class="numeric">{{ row.productId ? (optionsLoading || optionsError || !form.warehouseId || !form.storeId ? '—' : formatQuantity(stockFor(row))) : '' }}</td>
+          <td class="numeric" :class="{ 'stock-warning-cell': stockWarning(row) }">
+            <span>{{ row.productId ? (optionsLoading || optionsError || !form.warehouseId || !form.storeId ? '—' : formatQuantity(stockFor(row))) : '' }}</span>
+            <small v-if="stockWarning(row)" class="stock-warning">库存不足</small>
+          </td>
           <td class="numeric quantity-cell">
-            <input v-model="row.quantity" type="number" min="0" step="0.0001" inputmode="decimal"
+            <input :id="`${row.key}-quantity-input`" v-model="row.quantity" type="number" min="0" step="0.0001" inputmode="decimal"
               :placeholder="row.productId ? '填数量' : ''" :data-outbound-quantity-key="row.key"
               :aria-label="`第 ${index + 1} 行出库数量`" :aria-invalid="Boolean(rowErrors[row.key]?.quantity)"
               :aria-describedby="rowErrors[row.key]?.quantity ? `${row.key}-quantity-error` : undefined"
@@ -136,6 +174,18 @@
           </td>
           <td><input v-model.trim="row.remark" type="text" maxlength="200" :aria-label="`第 ${index + 1} 行原材料行备注`"
             :title="row.remark" :placeholder="row.productId ? '选填' : ''" :disabled="optionsDisabled" /></td>
+        </tr>
+      </tbody>
+      <tbody v-else>
+        <tr>
+          <td :colspan="9 + Number(showAttributeColumn)" class="empty-detail-cell">
+            <div id="outbound-detail-empty" class="outbound-detail-empty">
+              <span class="empty-detail-icon" aria-hidden="true"><PackageOpen :size="24" /></span>
+              <strong>{{ detailEmptyTitle }}</strong>
+              <p>{{ detailEmptyDescription }}</p>
+              <button v-if="canAddRow" type="button" class="btn secondary" @click="addMaterial"><Plus :size="14" aria-hidden="true" /> 添加第一条明细</button>
+            </div>
+          </td>
         </tr>
       </tbody>
       <tfoot>
@@ -153,7 +203,7 @@
       <div v-if="isTouchDraft" class="field-stack">
         <label class="form-field" :class="{ invalid: errors.producedQuantity }">
           <span>触屏成品数量（kg） <em>*</em></span>
-          <input v-model="form.producedQuantity" type="number" step="any" inputmode="decimal" placeholder="必填"
+          <input id="outbound-produced-input" v-model="form.producedQuantity" type="number" step="any" inputmode="decimal" placeholder="必填"
             aria-label="成品数量（kg）" aria-required="true" :aria-invalid="Boolean(errors.producedQuantity)"
             :aria-describedby="errors.producedQuantity ? 'outbound-produced-error' : undefined" :disabled="fieldsDisabled"
             @input="errors.producedQuantity = ''" />
@@ -167,12 +217,14 @@
     <template #actions>
       <button type="button" class="btn" :disabled="saving" @click="requestClose">{{ isCreate ? '取消录入' : '取消修改' }}</button>
       <button v-if="canSave" type="submit" class="btn primary" :disabled="optionsDisabled">
-        {{ saving ? '保存中…' : (isCreate ? '保存出库草稿' : '保存修改') }}
+        <LoaderCircle v-if="saving" :size="14" class="button-spinner" aria-hidden="true" />
+        {{ saving ? '正在保存…' : (isCreate ? '保存出库草稿' : '保存修改') }}
       </button>
     </template>
 
     <InventoryDocumentProductPicker ref="picker" v-model:active-key="activePickerKey" :id="pickerId"
       :products="eligibleProducts" :busy="optionsLoading" material :can-clear="Boolean(activeRow?.productId)"
+      panel-class="material-outbound-picker" :selected-id="activeRow?.productId || ''"
       @select="selectProduct" @clear="clearProduct" />
 
     <dialog ref="discardDialog" class="inventory-editor-confirm outbound-discard" role="alertdialog" aria-labelledby="outbound-discard-title"
@@ -189,7 +241,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { Search } from '@lucide/vue'
+import { AlertTriangle, LoaderCircle, LockKeyhole, PackageOpen, Plus, Search, ShieldCheck } from '@lucide/vue'
 import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
 import { filterActiveStores } from '@/utils/storeHelper'
@@ -206,7 +258,6 @@ const userStore = useUserStore()
 const titleId = 'material-outbound-document-title'
 const pickerId = 'material-outbound-product-picker'
 const sourcePickerKey = 'touch-source-product'
-const minimumRows = 6
 const formatQuantity = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 }).format
 
 const stores = ref([])
@@ -227,6 +278,8 @@ const snapshot = ref('')
 const picker = ref(null)
 const activePickerKey = ref('')
 const discardDialog = ref(null)
+const validationSummaryRef = ref(null)
+const submitAttempted = ref(false)
 let optionsController
 let leavePrompt
 let resolveLeave
@@ -238,6 +291,11 @@ const isTouchDraft = computed(() => !isCreate.value && props.record?.source === 
 const canSave = computed(() => userStore.hasPerm(`admin.inventory.material_outbound.${props.mode}`))
 const fieldsDisabled = computed(() => !canSave.value || saving.value || saved.value)
 const optionsDisabled = computed(() => fieldsDisabled.value || optionsLoading.value || Boolean(optionsError.value))
+const editorStatusLabel = computed(() => {
+  if (saving.value) return '正在保存'
+  if (saved.value) return '已保存'
+  return isCreate.value ? '待保存 · 草稿' : '草稿 · 待审核'
+})
 const operatorName = computed(() => userStore.name || userStore.username || '当前操作员')
 const createdBy = computed(() => isCreate.value ? operatorName.value : (props.record?.createdBy || '—'))
 const sourceLabel = computed(() => {
@@ -280,6 +338,40 @@ const rowHasContent = row => Boolean(row.productId || row.quantity !== '' || row
 const filledRows = computed(() => rows.value.filter(rowHasContent))
 const enteredRowCount = computed(() => rows.value.filter(row => row.productId).length)
 const totalQuantity = computed(() => rows.value.reduce((sum, row) => sum + (Number(row.quantity) || 0), 0))
+const canEditRows = computed(() => canSave.value && !saving.value && !saved.value && !optionsLoading.value && !optionsError.value)
+const canAddRow = computed(() => canEditRows.value && Boolean(form.storeId) && Boolean(form.warehouseId)
+  && (eligibleProducts.value.length > 0 || rows.value.some(row => row.productId)))
+const addRowHint = computed(() => {
+  if (!canSave.value) return '当前账号没有录入权限。'
+  if (optionsLoading.value) return '基础资料加载完成后才能添加原材料。'
+  if (optionsError.value) return '请先重新加载基础资料。'
+  if (!form.storeId || !form.warehouseId) return '请先选择门店和出库仓库。'
+  if (!eligibleProducts.value.length && !rows.value.some(row => row.productId)) return '当前门店暂无可用原材料，请检查原材料目录或门店绑定。'
+  return '添加一行原材料明细。'
+})
+const detailEmptyTitle = computed(() => {
+  if (canAddRow.value) return '还没有添加原材料'
+  if (form.storeId && form.warehouseId && !eligibleProducts.value.length) return '当前没有可用原材料'
+  return '先完成出库位置'
+})
+const detailEmptyDescription = computed(() => canAddRow.value
+  ? '点击右上角「添加原材料」，开始录入第一条明细。' : addRowHint.value)
+const validationErrors = computed(() => {
+  const items = []
+  if (errors.storeId) items.push({ id: 'store', target: 'outbound-store-input', label: '门店', message: errors.storeId })
+  if (errors.warehouseId) items.push({ id: 'warehouse', target: 'outbound-warehouse-input', label: '出库仓库', message: errors.warehouseId })
+  if (errors.documentDate) items.push({ id: 'date', target: 'outbound-date-input', label: '单据日期', message: errors.documentDate })
+  if (errors.producedQuantity) items.push({ id: 'produced', target: 'outbound-produced-input', label: '成品数量', message: errors.producedQuantity })
+  if (formError.value && !filledRows.value.length) items.push({ id: 'detail-empty', target: 'outbound-detail-empty', label: '原材料明细', message: formError.value })
+  rows.value.forEach((row, index) => {
+    const rowError = rowErrors.value[row.key]
+    if (!rowError) return
+    if (rowError.productId) items.push({ id: `${row.key}-product`, target: `${row.key}-product-input`, label: `第 ${index + 1} 行原材料`, message: rowError.productId })
+    if (rowError.variantId) items.push({ id: `${row.key}-variant`, target: `${row.key}-variant-input`, label: `第 ${index + 1} 行属性`, message: rowError.variantId })
+    if (rowError.quantity) items.push({ id: `${row.key}-quantity`, target: `${row.key}-quantity-input`, label: `第 ${index + 1} 行数量`, message: rowError.quantity })
+  })
+  return items
+})
 const variantsForRow = row => {
   const product = productMap.value.get(row.productId)
   const variants = product?.enableAttributes && Array.isArray(product.attributeCombinations) ? product.attributeCombinations : []
@@ -298,6 +390,8 @@ const scopedStock = computed(() => {
   return values
 })
 const stockFor = row => (variantRequired(row) && !row.variantId ? 0 : scopedStock.value.get(stockKey(row.productId, row.variantId)) || 0)
+const stockWarning = row => Boolean(row.productId && form.warehouseId && form.storeId && !optionsLoading.value && !optionsError.value
+  && Number(row.quantity) > 0 && Number(row.quantity) > stockFor(row))
 
 const makeRow = (item = {}) => ({
   key: `outbound-row-${++lastRowId}`,
@@ -312,7 +406,7 @@ const makeRow = (item = {}) => ({
   quantity: item.quantity ?? '',
   remark: item.remark || ''
 })
-const fillRows = () => { while (rows.value.length < minimumRows) rows.value.push(makeRow()) }
+const fillRows = () => {}
 const localDate = () => {
   const now = new Date()
   return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
@@ -329,6 +423,12 @@ const clearErrors = () => {
   Object.keys(errors).forEach(key => { errors[key] = '' })
   rowErrors.value = {}
   formError.value = ''
+}
+
+const focusValidationTarget = target => {
+  const element = document.getElementById(target)
+  if (!element) return
+  element.focus({ preventScroll: false })
 }
 
 const loadOptions = async () => {
@@ -374,6 +474,7 @@ const productUnit = product => product.unit || product.unitName
 const initialize = () => {
   picker.value?.close()
   clearErrors()
+  submitAttempted.value = false
   saved.value = false
   const record = isCreate.value ? null : props.record
   Object.assign(form, {
@@ -438,6 +539,18 @@ const addRow = index => {
   rows.value.splice(index + 1, 0, row)
   focusRow(row)
 }
+const addMaterial = () => {
+  if (!canAddRow.value) return
+  picker.value?.close()
+  const row = makeRow()
+  rows.value.push(row)
+  void nextTick(() => {
+    const trigger = document.getElementById(`${row.key}-product-input`)
+    if (!trigger) return
+    trigger.focus()
+    picker.value?.open(trigger, row.key)
+  })
+}
 const removeRow = index => {
   const row = rows.value[index]
   if (!row) return
@@ -445,10 +558,13 @@ const removeRow = index => {
   rows.value.splice(index, 1)
   clearRowError(row)
   fillRows()
-  focusRow(rows.value[Math.min(index, rows.value.length - 1)])
+  const nextRow = rows.value[Math.min(index, rows.value.length - 1)]
+  if (nextRow) focusRow(nextRow)
+  else void nextTick(() => document.querySelector('.add-material-button')?.focus())
 }
 
 const validate = () => {
+  submitAttempted.value = true
   clearErrors()
   if (!form.storeId) errors.storeId = '请选择门店。'
   if (!form.warehouseId) errors.warehouseId = '请选择出库仓库。'
@@ -464,7 +580,9 @@ const validate = () => {
     if (!Number.isFinite(Number(row.quantity)) || Number(row.quantity) <= 0) error.quantity = '数量必须大于 0'
     if (Object.keys(error).length) rowErrors.value[row.key] = error
   }
-  return !formError.value && !Object.values(errors).some(Boolean) && !Object.keys(rowErrors.value).length
+  const valid = !formError.value && !Object.values(errors).some(Boolean) && !Object.keys(rowErrors.value).length
+  if (!valid) void nextTick(() => validationSummaryRef.value?.focus())
+  return valid
 }
 
 const submitChanges = async () => {
@@ -545,6 +663,121 @@ defineExpose({ confirmLeave })
 <style scoped>
 .form-field > .product-trigger { border: 0; }
 .retry-options { margin-inline-start: 6px; }
+.material-outbound-editor :deep(.inventory-editor-header) {
+  padding-block: 11px;
+  color: #fff;
+  border-bottom-color: #1b6954;
+  background: linear-gradient(105deg, #0e473b, #14624d);
+}
+.material-outbound-editor :deep(.inventory-editor-heading) { color: #d9f7eb; }
+.material-outbound-editor :deep(.inventory-editor-heading h2) { color: #fff; }
+.material-outbound-editor :deep(.inventory-editor-heading .status-pill) {
+  color: #d9f7eb;
+  background: #ffffff1c;
+  border: 1px solid #ffffff38;
+}
+.material-outbound-editor :deep(.inventory-editor-heading .status-draft) { color: #fff3ca; background: #8c681c55; }
+.material-outbound-editor :deep(.inventory-editor-header .icon-button) { color: #e3f7ef; border-color: #ffffff52; background: #ffffff12; }
+.material-outbound-editor :deep(.inventory-editor-header .icon-button:hover:not(:disabled)) { background: #ffffff24; }
+.material-outbound-editor :deep(.inventory-editor-fields) {
+  padding-block: 14px 10px;
+  background: linear-gradient(180deg, #fbfdfc, #fff);
+}
+.material-outbound-editor :deep(.inventory-editor-fields > .field-stack:nth-child(-n+2) .form-field) {
+  border-color: #b9d9cb;
+  box-shadow: 0 0 0 2px #eaf7f1;
+}
+.material-outbound-editor :deep(.inventory-editor-fields > .field-stack:nth-child(-n+2) .form-field > span) {
+  color: #0d6954;
+  background: #eff9f4;
+  font-weight: 650;
+}
+.outbound-state-banner {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 0 14px 8px;
+  padding: 9px 11px;
+  border: 1px solid #d6e8df;
+  border-radius: 7px;
+  color: #275447;
+  background: #f2faf6;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.outbound-state-banner .state-icon { display: inline-grid; flex: 0 0 auto; place-items: center; margin-top: 1px; }
+.outbound-state-banner > span:nth-child(2) { display: grid; min-width: 0; gap: 1px; }
+.outbound-state-banner strong { color: #184638; font-weight: 700; }
+.outbound-state-banner small { color: #527168; font-size: inherit; overflow-wrap: anywhere; }
+.outbound-state-banner.is-loading { color: #3e6270; background: #f1f8fa; border-color: #d6e7ec; }
+.outbound-state-banner.is-loading .state-icon { animation: outbound-spin .9s linear infinite; }
+.outbound-state-banner.is-error,
+.outbound-state-banner.is-submit-error { color: #963932; background: #fff3f1; border-color: #f0c7c2; }
+.outbound-state-banner.is-error strong,
+.outbound-state-banner.is-submit-error strong { color: #852c27; }
+.outbound-state-banner.is-warning { color: #7d5a1d; background: #fff8e6; border-color: #ecd99d; }
+.outbound-state-banner.is-warning strong { color: #704d13; }
+.outbound-state-banner .retry-options { flex: 0 0 auto; margin: 0 0 0 auto; min-height: 30px; }
+.outbound-validation {
+  margin: 0 14px 8px;
+  padding: 10px 12px;
+  border: 1px solid #efc0bc;
+  border-radius: 7px;
+  color: #8e312c;
+  background: #fff4f2;
+}
+.outbound-validation:focus-visible { outline: 2px solid #0f9f78; outline-offset: 2px; }
+.validation-heading { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.outbound-validation ul { display: grid; gap: 3px; margin: 6px 0 0; padding-inline-start: 22px; }
+.outbound-validation a { color: #9b3029; text-decoration: underline; text-underline-offset: 2px; }
+.outbound-detail-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 7px;
+  padding: 10px 12px;
+  border: 1px solid #d9e8e1;
+  border-radius: 7px;
+  background: #f7fbf9;
+}
+.outbound-detail-heading h3 { margin: 0; color: #173c31; font-size: 14px; }
+.outbound-detail-heading h3 span { margin-inline-start: 6px; color: #0d6954; font-size: 12px; font-weight: 500; }
+.outbound-detail-heading p { margin: 3px 0 0; color: #627871; font-size: 12px; }
+.add-material-button { flex: 0 0 auto; min-height: 34px; }
+.outbound-detail-empty { display: grid; justify-items: center; gap: 6px; padding: 32px 16px; color: #526578; }
+.empty-detail-icon { display: grid; width: 46px; height: 46px; place-items: center; border-radius: 12px; color: #0d6954; background: #e7f5ef; }
+.outbound-detail-empty strong { color: #183128; font-size: 14px; }
+.outbound-detail-empty p { margin: 0; max-width: 420px; color: #687c77; font-size: 12px; text-align: center; }
+.empty-detail-cell { padding: 0 !important; }
+.button-spinner { animation: outbound-spin .9s linear infinite; }
+.material-outbound-editor :deep(.detail-table tbody tr.row-invalid) { background: #fff8f7; }
+.material-outbound-editor :deep(.detail-table .quantity-cell input:not(:placeholder-shown)) { background: #f8fcfa; }
+.material-outbound-editor :deep(.detail-table tfoot) { font-variant-numeric: tabular-nums; }
+.material-outbound-editor :deep(.stock-warning-cell) { color: #99442b; }
+.material-outbound-editor :deep(.stock-warning) { display: block; margin-top: 2px; color: #a0442e; font-size: 10px; font-weight: 650; white-space: nowrap; }
+@keyframes outbound-spin { to { transform: rotate(360deg); } }
+
+@media (max-width: 620px) {
+  .outbound-state-banner,
+  .outbound-validation { margin-inline: 9px; }
+  .outbound-state-banner { flex-wrap: wrap; }
+  .outbound-state-banner .retry-options { width: 100%; margin-inline-start: 25px; }
+  .outbound-detail-heading { align-items: stretch; flex-direction: column; padding: 9px; }
+  .add-material-button { width: 100%; min-height: 40px; }
+  .outbound-detail-empty { min-height: 150px; padding-inline: 9px; }
+}
+@media (pointer: coarse) {
+  .material-outbound-editor :deep(.inventory-editor-header .icon-button),
+  .material-outbound-editor :deep(.row-button) { min-width: 40px; min-height: 40px; }
+  .material-outbound-editor :deep(.inventory-editor-footer .btn) { min-height: 42px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .outbound-state-banner.is-loading .state-icon,
+  .button-spinner { animation: none; }
+}
 .outbound-discard {
   box-sizing: border-box;
   width: min(380px, calc(100% - 28px));
