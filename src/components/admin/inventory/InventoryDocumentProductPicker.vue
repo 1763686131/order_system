@@ -272,18 +272,19 @@ defineExpose({ open, close, getAnchor: () => anchor })
 
 /* The outbound editor opts into this denser, more explicit catalog treatment. */
 .inventory-document-picker.is-material-outbound {
-  --picker-ink: #222421;
-  --picker-muted: #5b5d58;
-  --picker-paper: #faf8f2;
-  --picker-line: #dcd7cc;
-  --picker-amber: #89410c;
-  --picker-amber-line: #b45d17;
-  --picker-selection: #fff0d2;
+  --picker-ink: #17212b;
+  --picker-muted: #526372;
+  --picker-surface: #f8fafb;
+  --picker-line: #dce5e8;
+  --picker-accent: #08765a;
+  --picker-focus: #0f9f78;
+  --picker-selection: #eaf7f2;
+  --picker-selection-line: #c7e1d8;
   border-color: var(--picker-line);
   border-radius: 10px;
   color: var(--picker-ink);
-  background: var(--picker-paper);
-  box-shadow: 0 14px 36px rgba(34, 36, 33, .2);
+  background: var(--picker-surface);
+  box-shadow: 0 14px 36px #17212b33;
 }
 
 .inventory-document-picker.picker-viewport-fit {
@@ -341,15 +342,15 @@ defineExpose({ open, close, getAnchor: () => anchor })
 .is-material-outbound .picker-search {
   min-height: 38px;
   padding-inline: 9px;
-  border-color: #aaa296;
+  border-color: #7d8e99;
   border-radius: 7px;
   color: var(--picker-muted);
   background: #fff;
 }
 
 .is-material-outbound .picker-search:focus-within {
-  border-color: var(--picker-amber-line);
-  box-shadow: 0 0 0 2px var(--picker-amber-line);
+  border-color: var(--picker-focus);
+  box-shadow: 0 0 0 2px var(--picker-focus);
 }
 
 .is-material-outbound .picker-search input {
@@ -372,8 +373,8 @@ defineExpose({ open, close, getAnchor: () => anchor })
 
 .is-material-outbound .picker-toolbar .btn:hover:not(:disabled),
 .is-material-outbound .picker-toolbar .btn:focus-visible {
-  color: var(--picker-amber);
-  border-color: var(--picker-amber-line);
+  color: var(--picker-accent);
+  border-color: var(--picker-focus);
   background: var(--picker-selection);
 }
 
@@ -413,9 +414,9 @@ defineExpose({ open, close, getAnchor: () => anchor })
 }
 
 .is-material-outbound .picker-current.has-selection {
-  border-color: #e7bd8a;
-  border-inline-start: 3px solid var(--picker-amber-line);
-  color: var(--picker-amber);
+  border-color: var(--picker-selection-line);
+  border-inline-start: 3px solid var(--picker-focus);
+  color: var(--picker-accent);
   background: var(--picker-selection);
 }
 
@@ -430,20 +431,20 @@ defineExpose({ open, close, getAnchor: () => anchor })
 .is-material-outbound .picker-results :is(th, td) {
   height: 42px;
   padding: 4px 10px;
-  border-color: #eeeae2;
+  border-color: #e8edf0;
   font-size: 12px;
 }
 
 .is-material-outbound .picker-results th {
   height: 36px;
   color: var(--picker-muted);
-  background: #f1eee6;
+  background: #f4f7f8;
 }
 
 .is-material-outbound .picker-results th:first-child { width: 42%; }
-.is-material-outbound .picker-results tbody tr:is(:hover, :focus-within, .picker-active) { background: #f5f3ee; }
+.is-material-outbound .picker-results tbody tr:is(:hover, :focus-within, .picker-active) { background: #f4fbf8; }
 .is-material-outbound .picker-results tbody tr.picker-selected { background: var(--picker-selection); }
-.is-material-outbound .picker-results tbody tr.picker-active td:first-child { box-shadow: inset 3px 0 0 var(--picker-amber-line); }
+.is-material-outbound .picker-results tbody tr.picker-active td:first-child { box-shadow: inset 3px 0 0 var(--picker-focus); }
 
 .is-material-outbound .picker-product {
   display: flex;
@@ -460,7 +461,7 @@ defineExpose({ open, close, getAnchor: () => anchor })
 .is-material-outbound .picker-product:focus-visible {
   position: relative;
   z-index: 1;
-  outline: 2px solid var(--picker-amber-line);
+  outline: 2px solid var(--picker-focus);
   outline-offset: -2px;
 }
 
@@ -468,8 +469,8 @@ defineExpose({ open, close, getAnchor: () => anchor })
   flex: 0 0 auto;
   padding: 2px 5px;
   border-radius: 999px;
-  color: var(--picker-amber);
-  background: #f8dba3;
+  color: var(--picker-accent);
+  background: #d8eee5;
   font-size: 11px;
   font-weight: 700;
   line-height: 1.2;
@@ -491,16 +492,16 @@ defineExpose({ open, close, getAnchor: () => anchor })
   justify-content: center;
   margin: 0 auto 12px;
   padding: 0 10px;
-  border: 1px solid #e7bd8a;
+  border: 1px solid var(--picker-selection-line);
   border-radius: 7px;
-  color: var(--picker-amber);
+  color: var(--picker-accent);
   background: var(--picker-selection);
   cursor: pointer;
   font-size: 12px;
 }
 
 .is-material-outbound :is(.picker-empty-action, .picker-toolbar .btn):focus-visible {
-  outline: 2px solid var(--picker-amber-line);
+  outline: 2px solid var(--picker-focus);
   outline-offset: 2px;
 }
 

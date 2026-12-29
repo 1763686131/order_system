@@ -287,7 +287,7 @@ try {
   ] })
   app.mount('#app')
   const findEditor = saveText => {
-    const form = document.querySelector('form.inventory-document-editor')
+    const form = document.querySelector('form.inventory-document-editor.material-outbound-editor')
     return form && button(saveText, form) ? form : null
   }
   const openCreate = async () => {
@@ -298,17 +298,41 @@ try {
   const abandonedForm = await openCreate()
   await setValue(abandonedForm.querySelector('[aria-label="门店"]'), 1, 'change')
   button('取消录入', abandonedForm).click()
-  const discard = await waitFor(() => abandonedForm.querySelector('dialog[open]'), 'Cancel warns about unsaved changes')
+  const footerDiscard = await waitFor(() => abandonedForm.querySelector('dialog[open]'), 'Cancel warns about unsaved changes')
+  button('继续编辑', footerDiscard).click()
+  await nextTick()
+  const closeEntry = abandonedForm.querySelector('.inventory-editor-header [aria-label="关闭出库单"]')
+  assert(closeEntry && !closeEntry.disabled, 'The shared header has an accessible close action')
+  closeEntry.click()
+  const discard = await waitFor(() => abandonedForm.querySelector('dialog[open]'), 'Closing the header warns about unsaved changes')
   button('放弃修改', discard).click()
   await waitFor(() => router.currentRoute.value.path === listPath, 'Discard returns to the outbound list')
   const form = await openCreate()
   assert(router.currentRoute.value.path === listPath + '/new' && form.closest('#app')
     && !form.closest('[aria-modal="true"]') && !document.querySelector('.detail-modal'), 'Create is a standalone inline editor')
+  assert(form.querySelector('.inventory-editor-header h1')?.textContent.trim() === '新建出库单'
+    && form.querySelector('.inventory-editor-fields')?.contains(form.querySelector('[aria-label="门店"]'))
+    && form.querySelector('.inventory-editor-footer')?.contains(button('保存出库草稿', form)), 'Create uses the shared document heading, fields and action footer')
+  const rows = () => [...form.querySelectorAll('tbody tr')]
+  const selectedRow = index => form.querySelector('input[aria-label="选择第 ' + index + ' 行"]')
+  const selectAll = form.querySelector('input[aria-label="选择全部出库行"]')
+  const totalText = selector => form.querySelector('tfoot ' + selector)?.textContent.replace(/\\s+/g, '')
+  assert(rows().length === 6 && rows().every(line => line.matches('.row-pristine')
+    && line.querySelector('[data-outbound-product-key]') && line.querySelector('[data-outbound-quantity-key]')?.value === ''),
+    'A new outbound presents six empty, usable detail rows')
+  assert(selectAll?.disabled && rows().every((_, index) => selectedRow(index + 1)?.disabled)
+    && totalText('th') === '合计已录入0行' && totalText('.quantity-total') === '0',
+    'Empty detail rows cannot be selected and are not counted in the table total')
   const producedEditor = 'input[aria-label="成品数量（kg）"]'
   assert(!form.querySelector('[aria-label="成品商品"]') && !form.querySelector('[aria-label="入库仓库"]')
     && !form.querySelector(producedEditor), 'Admin create contains no finished product, quantity or warehouse fields')
   await setValue(form.querySelector('[aria-label="门店"]'), 1, 'change')
   await setValue(form.querySelector('[aria-label="出库仓库"]'), 1, 'change')
+  button('保存出库草稿', form).click()
+  const emptySummary = await waitFor(() => form.querySelector('#outbound-validation-title')?.closest('[role="alert"]'),
+    'Saving the empty grid opens the validation summary')
+  assert(emptySummary.textContent.includes('请添加至少一条原材料') && document.activeElement === emptySummary && !adminPayload,
+    'Six empty detail rows still need a product, and validation blocks the draft request')
   const pendingNavigation = router.push(inboundPath)
   const navigationWarning = await waitFor(() => form.querySelector('dialog[open]'), 'Navigation warns about unsaved changes')
   button('继续编辑', navigationWarning).click()
@@ -326,7 +350,7 @@ try {
   await nextTick()
   const row = trigger.closest('tr')
   const variant = row.querySelector('[aria-label$="原材料属性"]')
-  const stockCell = row.querySelector('td.numeric')
+  const stockCell = row.querySelector('.stock-value')
   assert(variant.value === '21' && stockCell.textContent.trim() === '40', 'Raw picker shows stock for the selected default attribute')
   await setValue(variant, 22, 'change')
   assert(stockCell.textContent.trim() === '70', 'Changing material attribute updates raw stock')
@@ -343,6 +367,32 @@ try {
   assert(form.querySelectorAll('tbody tr').length === initialRows, 'Inserted blank row can be removed')
   await setValue(row.querySelector('[aria-label$="出库数量"]'), 25)
   await setValue(row.querySelector('[aria-label$="原材料行备注"]'), '蓝色批次')
+  const secondRow = rows()[1]
+  secondRow.querySelector('[data-outbound-product-key]').click()
+  const secondProduct = await waitFor(() => [...document.querySelectorAll('.inventory-document-picker [data-picker-option]')]
+    .find(option => option.textContent.includes('Test material')), 'A second placeholder can pick a raw material')
+  secondProduct.click()
+  await nextTick()
+  await setValue(secondRow.querySelector('[data-outbound-quantity-key]'), 5)
+  assert(totalText('th small') === '已录入2行' && totalText('.quantity-total') === '30kg',
+    'The table footer counts and totals populated rows by unit')
+  selectedRow(1).click()
+  await nextTick()
+  assert(selectAll.indeterminate && button('批量删除（1）', form), 'Selecting one filled row enables contextual bulk actions')
+  selectAll.click()
+  await nextTick()
+  assert(selectedRow(1).checked && selectedRow(2).checked && selectedRow(3).disabled && !selectedRow(3).checked
+    && button('批量删除（2）', form), 'Select all includes only filled rows')
+  selectAll.click()
+  await nextTick()
+  assert(!selectedRow(1).checked && !selectedRow(2).checked && !button('批量删除（2）', form), 'Clearing the selection removes the bulk action')
+  selectedRow(2).click()
+  await nextTick()
+  button('批量删除（1）', form).click()
+  await nextTick()
+  assert(rows().length === 6 && rows()[0] === row && rows()[1].matches('.row-pristine')
+    && totalText('th small') === '已录入1行' && totalText('.quantity-total') === '25kg',
+    'Bulk deletion keeps the other item and replenishes the six-row grid')
   await setValue(form.querySelector('[aria-label="单据日期"]'), '2026-11-16')
   await setValue(form.querySelector('input[placeholder="可选填"]'), '原料出库备注')
   button('保存出库草稿', form).click()
@@ -430,7 +480,7 @@ try {
   const reloadedQuantity = await waitFor(() => findEditor('保存修改')?.querySelector(producedEditor), 'Saved touch quantity reloads in the editor')
   assert(reloadedQuantity.value === '6.25', 'A stored touch quantity is populated from the fetched draft')
   assert(result.errors.length === 0, 'Rendering and refresh must not report runtime errors')
-  result.checks = ['per-line snapshots', 'zero balance', 'missing legacy history', 'live draft estimates', 'stock changes', 'remount', 'live stock unavailable', 'reverse and re-audit', 'filtered history', 'read-only finished receipt progress', 'live receipt progress', 'touch output quantity keypad, validation and remarks', 'inline admin raw-only create and edit', 'unsaved navigation', 'scoped admin catalog, attribute stock and one warehouse', 'locked source store', 'both outbound audit branches', 'permission-gated receipt link', 'legacy touch draft quantity supplementation and permissions']
+  result.checks = ['per-line snapshots', 'zero balance', 'missing legacy history', 'live draft estimates', 'stock changes', 'remount', 'live stock unavailable', 'reverse and re-audit', 'filtered history', 'read-only finished receipt progress', 'live receipt progress', 'touch output quantity keypad, validation and remarks', 'inline admin raw-only create and edit', 'shared outbound layout, six-row grid and empty validation', 'filled-row selection, bulk removal and unit totals', 'unsaved navigation', 'scoped admin catalog, attribute stock and one warehouse', 'locked source store', 'both outbound audit branches', 'permission-gated receipt link', 'legacy touch draft quantity supplementation and permissions']
   result.pass = true
 } catch (error) {
   result.errors.push(String(error.stack || error))

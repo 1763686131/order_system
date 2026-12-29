@@ -3,7 +3,9 @@
     <header class="inventory-editor-header">
       <div class="inventory-editor-heading">
         <component :is="kind === 'outbound' ? PackageMinus : PackagePlus" :size="19" aria-hidden="true" />
-        <h2 :id="titleId">{{ title }}</h2>
+        <component :is="headingTag" :id="titleId" class="inventory-editor-title" :tabindex="headingTag === 'h1' ? -1 : undefined">
+          {{ title }}
+        </component>
         <span v-if="statusLabel" :class="['status-pill', `status-${status}`]">{{ statusLabel }}</span>
       </div>
       <button
@@ -18,7 +20,7 @@
       </button>
     </header>
 
-    <div class="inventory-editor-fields"><slot name="fields" /></div>
+    <div v-if="$slots.fields" class="inventory-editor-fields"><slot name="fields" /></div>
     <slot name="notice" />
 
     <div v-if="$slots.detail || $slots['detail-toolbar']" class="inventory-editor-detail">
@@ -31,7 +33,7 @@
     </div>
 
     <slot name="extra" />
-    <footer class="inventory-editor-footer">
+    <footer v-if="$slots['footer-fields'] || $slots.actions" class="inventory-editor-footer">
       <slot name="footer-fields" />
       <div class="footer-actions"><slot name="actions" /></div>
     </footer>
@@ -46,6 +48,7 @@ defineProps({
   kind: { type: String, default: 'inbound' },
   title: { type: String, required: true },
   titleId: { type: String, required: true },
+  headingTag: { type: String, default: 'h2', validator: value => ['h1', 'h2'].includes(value) },
   status: { type: String, default: 'draft' },
   statusLabel: { type: String, default: '' },
   busy: Boolean,

@@ -2443,10 +2443,6 @@ const logout = async () => {
   padding: 8px 10px;
 }
 
-.main-content.material-outbound-entry-content {
-  background: #f3f1eb;
-}
-
 /* These lists manage horizontal overflow inside their tables. */
 :global(body:has(.purchase-workbench-content, .inventory-workbench-content, .material-outbound-entry-content)) {
   min-width: 0 !important;
@@ -2456,10 +2452,6 @@ const logout = async () => {
   .main-content.dashboard-content,
   .main-content:is(.purchase-workbench-content, .inventory-workbench-content, .material-outbound-entry-content) {
     padding: 12px 16px;
-  }
-
-  .main-content.material-outbound-entry-content {
-    padding: 18px 16px;
   }
 }
 
