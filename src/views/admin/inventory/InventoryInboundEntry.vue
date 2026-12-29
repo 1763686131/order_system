@@ -8,12 +8,12 @@
     :loading="loading"
     loading-text="正在加载入库单…"
     :error="loadError"
+    :context-before-title="needsCompletion"
     @back="goBack"
   >
-    <InboundMaterialSource
-      v-if="entry?.data.sourceMaterialOutboundId || entry?.data.sourceMaterialOutboundNo"
-      :receipt="entry.data"
-    />
+    <template v-if="entry?.data.sourceMaterialOutboundId || entry?.data.sourceMaterialOutboundNo" #context>
+      <InboundMaterialSource :receipt="entry.data" :default-open="needsCompletion" />
+    </template>
     <StockInOrderModal v-if="entry" :key="id" ref="form" @close="goBack" />
   </InventoryDocumentEntryPage>
 </template>
@@ -39,7 +39,8 @@ const form = ref(null)
 const entry = ref(null)
 const loading = ref(true)
 const loadError = ref('')
-const pageTitle = computed(() => entry.value?.data.needsCompletion ? '补齐成品入库单' : '修改成品入库单')
+const needsCompletion = computed(() => Boolean(entry.value?.data.needsCompletion))
+const pageTitle = computed(() => needsCompletion.value ? '补齐成品入库单' : '修改成品入库单')
 
 function goBack() {
   return router.replace({ name: 'admin-inventory-finished-product-inbounds' })

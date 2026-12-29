@@ -1,7 +1,7 @@
 <template>
-  <section v-if="sourceId || sourceNo" class="inbound-material-source">
+  <section v-if="sourceId || sourceNo" class="inbound-material-source" aria-label="来源原材料出库单">
     <header class="source-header">
-      <h2>来源原材料出库单</h2>
+      <p class="source-title">来源原材料出库单</p>
       <RouterLink
         v-if="source"
         class="source-link"
@@ -29,7 +29,7 @@
       </template>
     </dl>
 
-    <details v-if="source" class="inbound-material-source__details">
+    <details v-if="source" class="inbound-material-source__details" :open="defaultOpen">
       <summary>原材料出库明细</summary>
       <div v-if="source.items.length" class="source-table-scroll" role="region" aria-label="原材料出库明细表" tabindex="0">
         <table class="source-table" aria-label="原材料出库明细">
@@ -67,7 +67,10 @@ import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
 import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
 
-const props = defineProps({ receipt: { type: Object, required: true } })
+const props = defineProps({
+  receipt: { type: Object, required: true },
+  defaultOpen: Boolean,
+})
 
 function documentId(value) {
   return (typeof value === 'string' || typeof value === 'number')
@@ -142,7 +145,7 @@ watch([sourceId, inboundId, storeId, canReadOutbound, () => userStore.id], async
   justify-content: space-between;
   gap: 6px 16px;
 }
-.source-header h2 { margin: 0; font-size: 15px; line-height: 1.4; }
+.source-title { margin: 0; font-size: 15px; font-weight: 700; line-height: 1.4; }
 .source-link { color: #08765a; text-underline-offset: 3px; }
 .source-metadata { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 8px 0 0; }
 .source-metadata > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
@@ -151,10 +154,10 @@ watch([sourceId, inboundId, storeId, canReadOutbound, () => userStore.id], async
 .inbound-material-source__details { margin-top: 9px; }
 .inbound-material-source__details summary { width: fit-content; color: #08765a; cursor: pointer; }
 .inbound-material-source__details summary, .source-link { min-height: 24px; line-height: 24px; }
-.source-table-scroll { overflow: auto; margin-top: 5px; }
+.source-table-scroll { max-height: min(35vh, 17rem); overflow: auto; margin-top: 5px; }
 .source-table { width: 100%; min-width: 34rem; border-collapse: collapse; }
 .source-table :is(th, td) { padding: 7px 10px; border-bottom: 1px solid #e1e8eb; text-align: left; overflow-wrap: anywhere; }
-.source-table th { color: #334452; background: #f3f7f8; white-space: nowrap; }
+.source-table th { position: sticky; top: 0; color: #334452; background: #f3f7f8; white-space: nowrap; }
 .source-table .source-quantity { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .source-empty { margin: 6px 0 0; }
 </style>

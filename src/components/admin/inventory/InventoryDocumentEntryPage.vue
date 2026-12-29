@@ -1,5 +1,6 @@
 <template>
   <div class="inventory-document-entry-page">
+    <slot v-if="contextBeforeTitle && !loading && !error" name="context" />
     <header class="entry-page-header">
       <div>
         <p class="entry-eyebrow">{{ label }}</p>
@@ -11,7 +12,10 @@
 
     <div v-if="loading" class="entry-state" role="status">{{ loadingText }}</div>
     <div v-else-if="error" class="entry-state entry-error" role="alert">{{ error }}</div>
-    <div v-else class="entry-content"><slot /></div>
+    <div v-else class="entry-content">
+      <slot v-if="!contextBeforeTitle" name="context" />
+      <slot />
+    </div>
   </div>
 </template>
 
@@ -23,15 +27,16 @@ defineProps({
   backLabel: { type: String, required: true },
   loading: Boolean,
   loadingText: { type: String, default: '正在加载单据…' },
-  error: { type: String, default: '' }
+  error: { type: String, default: '' },
+  contextBeforeTitle: Boolean,
 })
 
 defineEmits(['back'])
 </script>
 
 <style scoped>
-.inventory-document-entry-page { min-width: 0; color: #17212b; }
-.entry-page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
+.inventory-document-entry-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; color: #17212b; }
+.entry-page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
 .entry-eyebrow { margin: 0 0 3px; color: #08765a; font-size: 12px; font-weight: 650; }
 .entry-page-header h1 { margin: 0; font-size: 23px; line-height: 1.35; }
 .entry-page-header p:not(.entry-eyebrow) { margin: 5px 0 0; color: #62717f; font-size: 12px; }

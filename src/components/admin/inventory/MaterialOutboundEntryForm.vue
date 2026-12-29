@@ -158,7 +158,7 @@
               :aria-describedby="rowErrors[row.key]?.productId ? row.key + '-product-error' : undefined"
               :disabled="!canEditRows" :title="row.productName || undefined"
               @click="openPicker(row, $event)" @keydown.down.prevent="openPicker(row, $event)">
-              <span class="cell-text">{{ row.productName || '选择原材料' }}</span><Search :size="13" aria-hidden="true" />
+              <span class="cell-text">{{ row.productName }}</span><Search :size="13" aria-hidden="true" />
             </button>
             <small v-if="row.productCode" class="row-code cell-text" :title="row.productCode">{{ row.productCode }}</small>
             <small v-if="rowErrors[row.key]?.productId" :id="row.key + '-product-error'" class="row-error">{{ rowErrors[row.key].productId }}</small>

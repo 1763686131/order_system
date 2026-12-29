@@ -2443,8 +2443,8 @@ const logout = async () => {
   padding: 8px 10px;
 }
 
-/* These lists manage horizontal overflow inside their tables. */
-:global(body:has(.purchase-workbench-content, .inventory-workbench-content, .material-outbound-entry-content)) {
+/* Workbench lists and inline stock forms scroll inside their own tables. */
+:global(body:has(.purchase-workbench-content, .inventory-workbench-content, .material-outbound-entry-content, .inbound-entry-page)) {
   min-width: 0 !important;
 }
 

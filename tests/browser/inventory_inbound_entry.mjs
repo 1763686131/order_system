@@ -109,10 +109,17 @@ const enter = async (element, value) => {
 const field = (name, selector = 'input, select, textarea') => [...sheet().querySelectorAll('label')]
   .find(label => label.querySelector('span')?.textContent.trim().startsWith(name))?.querySelector(selector)
 const cellInput = (i, label) => lines()[i].querySelector('[aria-label="第 ' + (i + 1) + ' 行' + label + '"]')
+const productTrigger = i => lines()[i].querySelector('[data-inbound-product-key]')
+const assertBlankProductTrigger = i => {
+  const trigger = productTrigger(i)
+  assert(trigger?.textContent.trim() === '' && trigger.querySelector('svg[aria-hidden="true"]') &&
+    trigger.getAttribute('aria-label') === '第 ' + (i + 1) + ' 行选择商品' && trigger.getAttribute('aria-haspopup') === 'dialog' &&
+    !trigger.disabled, 'An empty product cell has no placeholder text, but keeps an enabled, named search control')
+}
 const option = name => [...document.querySelectorAll('.stock-in-picker [data-picker-option]')]
   .find(element => element.textContent.includes(name))
 const selectProduct = async (i, name, search, ...filteredOut) => {
-  lines()[i].querySelector('[data-inbound-product-key]').click()
+  productTrigger(i).click()
   const searchInput = await waitFor(() => document.querySelector('.stock-in-picker input[aria-label="搜索商品"]'), 'Row picker must open')
   await enter(searchInput, search)
   const product = await waitFor(() => option(name), 'Search must find ' + name + ' by ' + search)
@@ -131,8 +138,12 @@ const recordRow = record => button(record.documentNo, recordsTable())?.closest('
 const recordCell = (record, key) => recordRow(record).querySelector('td[data-column-key="' + key + '"]')
 const headerCell = key => recordsTable().querySelector('th[data-column-key="' + key + '"]')
 const columnSettings = () => document.querySelector('.column-order-dialog')
+const pageHeading = () => document.querySelector('.inbound-entry-page h1')
 const sourcePanel = () => document.querySelector('.inbound-material-source')
 const sourceDetails = () => sourcePanel()?.querySelector('details.inbound-material-source__details')
+const appearsAbove = (above, below) => above && below
+  && (above.compareDocumentPosition(below) & Node.DOCUMENT_POSITION_FOLLOWING)
+  && above.getBoundingClientRect().bottom <= below.getBoundingClientRect().top
 const shownDocuments = () => [...document.querySelectorAll('.records-table .document-link')]
   .map(element => element.textContent.trim()).sort()
 const searchNumber = async number => {
@@ -168,7 +179,7 @@ const draft = {
 const completionDraft = {
   id: 95, documentNo: 'RK20261228000095', documentDate: '2026-12-28', status: 'draft', type: 'finished-product',
   documentSource: 'production', sourceMaterialOutboundId: 315, sourceMaterialOutboundNo: 'CLCK20261228000315',
-  needsCompletion: true, storeId: 1, warehouseId: null, version: 1, items: [],
+  needsCompletion: true, storeId: 1, warehouseId: null, workshop: '小车间', version: 1, items: [],
   remark: '白管'.repeat(100) + '｜成品数量：25.5 kg'
 }
 const withdrawn = { ...completionDraft, id: 97, documentNo: 'RK20261228000097', sourceMaterialOutboundId: 317,
@@ -501,7 +512,10 @@ try {
   assert(sourcePanel()?.textContent.includes(draft.sourceMaterialOutboundNo) && !sourceDetails() && !sourcePanel().querySelector('a'),
     'An out-of-scope source must not expose details or a link')
   assert(sheet().querySelector('.quality-toggle').getAttribute('aria-expanded') === 'true' && sheet().textContent.includes('report.pdf'), 'Existing quality details and attachments must be visible')
+  assert(!field('生产车间') && productTrigger(0).textContent.trim() === draft.items[0].name,
+    'Ordinary draft editing hides the workshop control and keeps the selected product name')
   same(lines().length, 6, 'Existing lines count toward the six-row minimum')
+  assertBlankProductTrigger(1)
   const table = sheet().querySelector('.detail-table')
   if (window.innerWidth < 760) assert(table.parentElement.scrollWidth > table.parentElement.clientWidth,
     'The narrow viewport must scroll the details horizontally')
@@ -566,6 +580,7 @@ try {
   await waitList()
   same([editPayload.id, editPayload.documentNo, editPayload.sourceMaterialOutboundId, editPayload.sourceMaterialOutboundNo, editPayload.status],
     [91, draft.documentNo, 311, draft.sourceMaterialOutboundNo, 'draft'], 'Editing must update the same pending record and preserve its inbound source and number')
+  same(editPayload.workshop, draft.workshop, 'The hidden workshop value must survive saving and restoring a local draft and then updating the record')
   same(editPayload.items.map(line => [Number(line.productId), line.receivedQty, line.batchNo, line.remark]),
     [[10, 5, 'B-91', '修改明细']], 'Untouched placeholders must never reach the inbound payload')
   assert(!calls.some(call => call.url.endsWith('/audit')), 'Editing must not audit any document')
@@ -597,17 +612,25 @@ try {
   assert(router.currentRoute.value.params.id === '95' && !document.querySelector('.detail-drawer'),
     'Direct completion must open the same receipt without opening the drawer')
   const materials = await waitFor(sourceDetails, 'Authorized users must see the collapsible material source details')
-  assert(!materials.open && materials.querySelector('summary').textContent.trim() === '原材料出库明细' &&
+  assert(pageHeading()?.textContent.trim() === '补齐成品入库单' && appearsAbove(sourcePanel(), pageHeading()) &&
+    appearsAbove(pageHeading(), sheet()) && document.querySelectorAll('.inbound-material-source').length === 1,
+    'Completion puts one source document before the page title and editable receipt, in reading and visual order')
+  const sourceSummary = materials.querySelector('summary')
+  assert(materials.open && sourceSummary.textContent.trim() === '原材料出库明细' &&
     sourcePanel().textContent.includes(completionDraft.sourceMaterialOutboundNo) &&
     sourcePanel().querySelector('a')?.getAttribute('href').includes('documentId=315'),
-    'Keep the source number and the specific original document link visible with source details collapsed')
-  materials.querySelector('summary').click()
-  assert(materials.open && ['测试原料', 'RM-050', '25kg/袋', 'A 型', '25.5 公斤', '领料备注']
-    .every(value => materials.textContent.includes(value)), 'Expand the raw material data without treating it as inbound product lines')
+    'Open the source details by default and keep the source number and specific original document link visible')
+  assert(['测试原料', 'RM-050', '25kg/袋', 'A 型', '25.5 公斤', '领料备注']
+    .every(value => materials.textContent.includes(value)), 'The expanded source displays raw materials without treating them as inbound product lines')
+  sourceSummary.click()
+  assert(!materials.open, 'The initially open source can be collapsed')
+  sourceSummary.click()
+  assert(materials.open, 'A collapsed source can be opened again')
   const sourceRequestCount = countRequests('get', '/material-outbounds/315')
   setPermissions(originalPermissions.filter(permission => permission !== materialOutboundPermission), completionScopes)
   await waitFor(() => !sourceDetails(), 'Removing source permission must immediately hide privileged details')
   assert(sourcePanel().textContent.includes(completionDraft.sourceMaterialOutboundNo) && !sourcePanel().querySelector('a') &&
+    !sourcePanel().textContent.includes('测试原料') && appearsAbove(sourcePanel(), pageHeading()) &&
     countRequests('get', '/material-outbounds/315') === sourceRequestCount, 'Without source access retain only the receipt’s source number')
   await router.push({ name: inboundRoute })
   await waitList()
@@ -628,6 +651,8 @@ try {
   await waitFor(() => button('提交审核', sheet())?.disabled === false, 'The incomplete sheet must finish loading')
   assert(sheet().querySelector('.status-pill').textContent === '待补齐' && field('门店')?.readOnly,
     'Incomplete editor must keep source store locked and show its distinct status')
+  assert(!field('生产车间') && lines().length === 6, 'Completion hides the workshop control and renders the complete blank grid')
+  lines().forEach((_, index) => assertBlankProductTrigger(index))
   same([field('门店').value, field('制单人').value, field('原材料出库来源').value],
     ['测试门店', '系统生成', completionDraft.sourceMaterialOutboundNo], 'Generated source data must be populated read-only')
   same([field('单据备注').value, field('单据备注').maxLength],
@@ -638,13 +663,19 @@ try {
   assert(!completionPayload && sheet().textContent.includes('请选择目标仓库'), 'Completing requires both a target warehouse and product details')
   await enter(field('目标仓库', 'select'), '11')
   await selectProduct(0, '测试成品胶', 'fp-10', '其他成品', '外部成品')
-  assert(lines()[0].textContent.includes('F-100'), 'Scoped product selection by code must autofill the model')
+  assert(productTrigger(0).textContent.trim() === products[0].name && lines()[0].textContent.includes('F-100'),
+    'Scoped product selection by code must display the selected name and autofill the model')
+  productTrigger(0).click()
+  await click('清空已选', await waitFor(() => document.querySelector('.stock-in-picker'), 'A selected product can be reopened'))
+  assertBlankProductTrigger(0)
+  await selectProduct(0, '测试成品胶', 'fp-10', '其他成品', '外部成品')
   await enter(cellInput(0, '实收数量'), '5')
   await enter(cellInput(0, '批次号'), 'B-95')
   await click('提交审核', sheet())
   await waitList()
   same([completionPayload.id, completionPayload.storeId, completionPayload.warehouseId, completionPayload.status, completionPayload.items.length],
     [95, 1, 11, 'draft', 1], 'Completion PUT must update the same pending receipt without posting stock')
+  same(completionPayload.workshop, completionDraft.workshop, 'Completing a receipt must also preserve an existing workshop value')
   same(completionPayload.remark, completionDraft.remark, 'The prefilled remark reaches the completion payload without truncation')
   assert(!calls.some(call => call.url.endsWith('/audit')), 'Completion does not automatically audit')
   await router.push(oldInboundPath + '?documentId=95&documentNo=' + completionDraft.documentNo + '#old-list')
@@ -652,6 +683,12 @@ try {
   same([router.currentRoute.value.name, router.currentRoute.value.query.documentNo, router.currentRoute.value.hash],
     [inboundRoute, completionDraft.documentNo, '#old-list'], 'The old list URL must preserve its receipt query and hash')
   assert(button('审核', drawer()) && !button('补齐成品入库', drawer()), 'Only the submitted receipt offers audit')
+  await router.push({ name: inboundEditRoute, params: { id: 95 } })
+  await waitEditor('A linked receipt may still be edited before inventory audit')
+  const regularSource = await waitFor(sourceDetails, 'The regular editor must retain the authorized source details')
+  assert(pageHeading()?.textContent.trim() === '修改成品入库单' && !regularSource.open &&
+    appearsAbove(pageHeading(), sourcePanel()) && appearsAbove(sourcePanel(), sheet()),
+    'Ordinary linked edits keep their title first and source details collapsed')
   await router.push({ name: inboundRoute, query: { documentId: '96' } })
   await waitFor(() => document.querySelector('.load-message[role="alert"]')?.textContent.includes('无权'), 'A notification must not bypass warehouse authorization')
   assert(!drawer() || !drawer().textContent.includes(completionDraft.documentNo) || !document.querySelector('.drawer-layer:not(.drawer-leave-active)'),
@@ -662,7 +699,7 @@ try {
     !button('重新启用', drawer()) && !button('删除', drawer()), 'Withdrawn receipts preserve source and cannot independently restart or be deleted')
   await click('关闭', drawer())
   await waitFor(() => !router.currentRoute.value.query.documentId, 'Closing notification details clears the consumed link')
-  result.checks.push('direct production completion and permission guards, authorized collapsible raw-material source, safe source fallback, scoped notification, completion PUT then audit, withdrawn history')
+  result.checks.push('direct production completion and permission guards, source-first completion with expanded authorized details, regular collapsed source, safe source fallback, icon-only empty product cells, preserved hidden workshop, scoped notification, completion PUT then audit, withdrawn history')
 
   setPermissions(originalPermissions, { allStores: false, storeIds: [1], allWarehouses: false, warehouseIds: [11, 12, 14, 15] })
   const openReopened = async () => {

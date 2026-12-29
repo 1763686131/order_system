@@ -340,6 +340,8 @@ try {
   assert(router.currentRoute.value.path === listPath + '/new' && !adminPayload
     && form.querySelector('[aria-label="出库仓库"]').value === '1', 'Continuing editing keeps the selected location')
   const trigger = form.querySelector('[data-outbound-product-key]')
+  assert(trigger.textContent.trim() === '' && trigger.querySelector('svg[aria-hidden="true"]')
+    && trigger.getAttribute('aria-label') === '第 1 行选择原材料', 'A blank row keeps an accessible search icon without placeholder text')
   trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
   const search = await waitFor(() => document.querySelector('.inventory-document-picker [aria-label="搜索商品"]'), 'Raw product picker opens via keyboard')
   const picker = search.closest('.inventory-document-picker')

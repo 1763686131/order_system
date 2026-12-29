@@ -55,13 +55,6 @@
         </label>
         <small v-if="errors.supplierId" class="field-error">{{ errors.supplierId }}</small>
       </div>
-      <label v-else class="form-field">
-        <span>生产车间 / 班组</span>
-        <select v-model="form.workshop" :disabled="saving">
-          <option value="">请选择车间（选填）</option>
-          <option v-for="workshop in workshops" :key="workshop" :value="workshop">{{ workshop }}</option>
-        </select>
-      </label>
       <label v-if="isLinkedInbound || sourceMaterialOutboundNo" class="form-field">
         <span>原材料出库来源</span><input :value="sourceMaterialOutboundNo || `#${sourceMaterialOutboundId}`" type="text" readonly />
       </label>
@@ -115,7 +108,7 @@
               :aria-describedby="!row.productId && rowErrors[index] ? `${row._key}-error` : undefined"
               :disabled="saving || loadingOptions" :title="row.name || undefined"
               @click="openPicker(row, $event)" @keydown.down.prevent="openPicker(row, $event)">
-              <span class="cell-text">{{ row.name || (isRawMaterial ? '选择物料' : '选择商品') }}</span>
+              <span class="cell-text">{{ row.name }}</span>
               <Search :size="13" aria-hidden="true" />
             </button>
             <small v-if="row.code" class="row-code cell-text" :title="row.code">{{ row.code }}</small>
@@ -286,7 +279,6 @@ const completionPending = ref(false)
 const reviewSubmitted = ref(false)
 const errors = reactive({ storeId: '', documentDate: '', warehouseId: '', supplierId: '', items: '' })
 const rowErrors = ref([])
-const workshops = ['大车间', '小车间']
 const taxRates = [0, 6, 9, 13]
 const minimumRows = 6
 const defaultTaxRate = 13
