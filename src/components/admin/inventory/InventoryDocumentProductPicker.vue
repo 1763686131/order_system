@@ -4,8 +4,8 @@
       v-if="activeKey"
       :id="id"
       ref="panel"
-      :class="['inventory-document-picker', panelClass, { 'is-material-outbound': isMaterialOutbound }]"
-      :style="pickerStyle"
+      :class="['inventory-document-picker', panelClass, { 'is-material-outbound': isMaterialOutbound, 'picker-viewport-fit': fitViewport }]"
+      :style="fitViewport ? undefined : pickerStyle"
       role="dialog"
       :aria-label="material ? '选择原材料' : '选择入库商品'"
       :aria-labelledby="isMaterialOutbound ? `${id}-title` : undefined"
@@ -16,9 +16,9 @@
       <div v-if="isMaterialOutbound" class="picker-heading">
         <div>
           <strong :id="`${id}-title`">选择原材料</strong>
-          <span :id="`${id}-description`">为当前明细选择可出库的原材料</span>
+          <span :id="`${id}-description`">选择后继续填写这行的出库数量</span>
         </div>
-        <span class="picker-heading-hint">支持名称、编码、型号</span>
+        <span v-if="!busy" class="picker-heading-hint">{{ matchedProducts.length }} 项结果</span>
       </div>
       <div class="picker-toolbar">
         <label class="picker-search">
@@ -39,7 +39,7 @@
           <X :size="17" aria-hidden="true" />
         </button>
       </div>
-      <p v-if="isMaterialOutbound" class="picker-current" role="status" aria-live="polite">
+      <p v-if="isMaterialOutbound" class="picker-current" :class="{ 'has-selection': selectedProduct }" role="status" aria-live="polite" aria-atomic="true">
         <template v-if="selectedProduct">
           当前已选：<strong>{{ selectedProduct.name }}</strong>
           <span v-if="selectedProduct.code">（{{ selectedProduct.code }}）</span>
@@ -48,7 +48,7 @@
         <template v-else>尚未选择原材料</template>
       </p>
       <div class="picker-results">
-        <p v-if="busy" class="picker-state" role="status">正在加载商品…</p>
+        <p v-if="busy" class="picker-state" role="status">{{ isMaterialOutbound ? '正在加载原材料…' : '正在加载商品…' }}</p>
         <template v-else-if="!visibleProducts.length">
           <p v-if="isMaterialOutbound && !props.products.length" class="picker-state" role="status">暂无可用原材料目录</p>
           <p v-else class="picker-state" role="status">{{ query.trim() ? (isMaterialOutbound ? '未找到匹配的原材料' : '未找到匹配商品') : (isMaterialOutbound ? '没有可选原材料' : '没有可选商品') }}</p>
@@ -69,7 +69,7 @@
                   @click.stop="select(product)"
                 >
                   <span class="picker-option-name">{{ product.name }}</span>
-                  <small v-if="isMaterialOutbound && isSelected(product)" class="picker-selected-label">当前</small>
+                  <small v-if="isMaterialOutbound && isSelected(product)" class="picker-selected-label" aria-hidden="true">已选</small>
                 </button>
               </td>
               <td :title="product.code || product.productCode">{{ product.code || product.productCode || '—' }}</td>
@@ -77,7 +77,7 @@
             </tr>
           </tbody>
         </table>
-        <p v-if="!busy && matchedProducts.length > limit" class="picker-state">仅显示前 {{ limit }} 条；可搜索缩小范围</p>
+        <p v-if="!busy && matchedProducts.length > limit" class="picker-state picker-result-limit">仅显示前 {{ limit }} 条；可搜索缩小范围</p>
       </div>
     </section>
   </Teleport>
@@ -108,6 +108,8 @@ const { pickerStyle, anchorPicker, detachPicker } = useInventoryProductPickerPos
 let anchor = null
 
 const isMaterialOutbound = computed(() => Boolean(props.material && props.panelClass.split(/\s+/).includes('material-outbound-picker')))
+// The anchored picker can be shorter than the search controls plus one result.
+const fitViewport = computed(() => isMaterialOutbound.value && Number.parseFloat(pickerStyle.value.maxHeight) < 240)
 const selectedProduct = computed(() => {
   if (props.selectedId === '' || props.selectedId === null || props.selectedId === undefined) return null
   const selected = String(props.selectedId)
@@ -270,11 +272,25 @@ defineExpose({ open, close, getAnchor: () => anchor })
 
 /* The outbound editor opts into this denser, more explicit catalog treatment. */
 .inventory-document-picker.is-material-outbound {
-  max-height: 430px;
-  border-color: #c7ddd5;
+  --picker-ink: #222421;
+  --picker-muted: #5b5d58;
+  --picker-paper: #faf8f2;
+  --picker-line: #dcd7cc;
+  --picker-amber: #89410c;
+  --picker-amber-line: #b45d17;
+  --picker-selection: #fff0d2;
+  border-color: var(--picker-line);
   border-radius: 10px;
-  color: #183128;
-  box-shadow: 0 14px 34px rgba(20, 51, 41, .18);
+  color: var(--picker-ink);
+  background: var(--picker-paper);
+  box-shadow: 0 14px 36px rgba(34, 36, 33, .2);
+}
+
+.inventory-document-picker.picker-viewport-fit {
+  inset: 12px;
+  width: calc(100% - 24px);
+  max-width: 840px;
+  margin: auto;
 }
 
 .is-material-outbound .picker-heading {
@@ -283,9 +299,8 @@ defineExpose({ open, close, getAnchor: () => anchor })
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 11px 12px 8px;
-  border-bottom: 1px solid #e1ebe6;
-  background: linear-gradient(110deg, #f0f8f4, #fff 76%);
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--picker-line);
 }
 
 .is-material-outbound .picker-heading > div {
@@ -295,22 +310,25 @@ defineExpose({ open, close, getAnchor: () => anchor })
 }
 
 .is-material-outbound .picker-heading strong {
-  color: #183128;
-  font-size: 14px;
+  color: var(--picker-ink);
+  font-size: 15px;
   font-weight: 750;
   line-height: 1.35;
 }
 
 .is-material-outbound .picker-heading span {
-  color: #526578;
-  font-size: 11px;
+  color: var(--picker-muted);
+  font-size: 12px;
   line-height: 1.4;
 }
 
 .is-material-outbound .picker-heading-hint {
   flex: 0 0 auto;
-  color: #0d6954;
-  font-size: 11px;
+  padding: 3px 7px;
+  border: 1px solid var(--picker-line);
+  border-radius: 4px;
+  background: #fff;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -323,29 +341,29 @@ defineExpose({ open, close, getAnchor: () => anchor })
 .is-material-outbound .picker-search {
   min-height: 38px;
   padding-inline: 9px;
-  border-color: #cbd8d3;
+  border-color: #aaa296;
   border-radius: 7px;
-  color: #526578;
+  color: var(--picker-muted);
   background: #fff;
 }
 
 .is-material-outbound .picker-search:focus-within {
-  border-color: #0d6954;
-  box-shadow: 0 0 0 3px rgba(13, 105, 84, .12);
+  border-color: var(--picker-amber-line);
+  box-shadow: 0 0 0 2px var(--picker-amber-line);
 }
 
 .is-material-outbound .picker-search input {
   min-height: 36px;
-  color: #183128;
+  color: var(--picker-ink);
   font-size: 14px;
 }
 
 .is-material-outbound .picker-toolbar .btn {
   min-height: 38px;
   padding: 0 9px;
-  border: 1px solid #cbd8d3;
+  border: 1px solid var(--picker-line);
   border-radius: 7px;
-  color: #355047;
+  color: var(--picker-ink);
   background: #fff;
   cursor: pointer;
   font-size: 12px;
@@ -354,9 +372,9 @@ defineExpose({ open, close, getAnchor: () => anchor })
 
 .is-material-outbound .picker-toolbar .btn:hover:not(:disabled),
 .is-material-outbound .picker-toolbar .btn:focus-visible {
-  color: #0d6954;
-  border-color: #8dc6b4;
-  background: #f0f8f4;
+  color: var(--picker-amber);
+  border-color: var(--picker-amber-line);
+  background: var(--picker-selection);
 }
 
 .is-material-outbound .picker-toolbar .picker-clear-selection:not(:disabled) {
@@ -385,41 +403,47 @@ defineExpose({ open, close, getAnchor: () => anchor })
   display: block;
   margin: 0 10px 7px;
   padding: 7px 9px;
-  border: 1px solid #dbe9e3;
+  border: 1px solid var(--picker-line);
   border-radius: 7px;
-  color: #526578;
-  background: #f8fbfa;
+  color: var(--picker-muted);
+  background: #fff;
   font-size: 12px;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-.is-material-outbound .picker-current strong { color: #0d6954; }
-
-.is-material-outbound .picker-results {
-  min-height: 130px;
-  border-top: 1px solid #e1ebe6;
-  overscroll-behavior: contain;
+.is-material-outbound .picker-current.has-selection {
+  border-color: #e7bd8a;
+  border-inline-start: 3px solid var(--picker-amber-line);
+  color: var(--picker-amber);
+  background: var(--picker-selection);
 }
 
-.is-material-outbound .picker-results table { min-width: 470px; }
+.is-material-outbound .picker-results {
+  min-height: 0;
+  border-top: 1px solid var(--picker-line);
+  background: #fff;
+  overscroll-behavior: contain;
+  scroll-padding-block-start: 36px;
+}
+
 .is-material-outbound .picker-results :is(th, td) {
   height: 42px;
-  padding: 6px 10px;
-  border-color: #edf2ef;
+  padding: 4px 10px;
+  border-color: #eeeae2;
   font-size: 12px;
 }
 
 .is-material-outbound .picker-results th {
-  color: #526578;
-  background: #f5f9f7;
+  height: 36px;
+  color: var(--picker-muted);
+  background: #f1eee6;
 }
 
 .is-material-outbound .picker-results th:first-child { width: 42%; }
-.is-material-outbound .picker-results tbody tr { transition: background .15s ease; }
-.is-material-outbound .picker-results tbody tr.picker-selected { background: #e8f5ef; }
-.is-material-outbound .picker-results tbody tr.picker-active { background: #f1f6ff; }
-.is-material-outbound .picker-results tbody tr.picker-active.picker-selected { background: #dfeee8; }
+.is-material-outbound .picker-results tbody tr:is(:hover, :focus-within, .picker-active) { background: #f5f3ee; }
+.is-material-outbound .picker-results tbody tr.picker-selected { background: var(--picker-selection); }
+.is-material-outbound .picker-results tbody tr.picker-active td:first-child { box-shadow: inset 3px 0 0 var(--picker-amber-line); }
 
 .is-material-outbound .picker-product {
   display: flex;
@@ -427,7 +451,7 @@ defineExpose({ open, close, getAnchor: () => anchor })
   min-height: 30px;
   align-items: center;
   padding: 0;
-  color: #0d6954;
+  color: var(--picker-ink);
   font-size: 13px;
   font-weight: 700;
   text-align: left;
@@ -436,61 +460,60 @@ defineExpose({ open, close, getAnchor: () => anchor })
 .is-material-outbound .picker-product:focus-visible {
   position: relative;
   z-index: 1;
-  outline: 2px solid #158368;
-  outline-offset: 2px;
+  outline: 2px solid var(--picker-amber-line);
+  outline-offset: -2px;
 }
 
 .is-material-outbound .picker-selected-label {
   flex: 0 0 auto;
   padding: 2px 5px;
   border-radius: 999px;
-  color: #0d6954;
-  background: #d2ecdf;
-  font-size: 10px;
+  color: var(--picker-amber);
+  background: #f8dba3;
+  font-size: 11px;
   font-weight: 700;
   line-height: 1.2;
 }
 
 .is-material-outbound .picker-state {
-  display: grid;
-  justify-items: center;
-  gap: 5px;
-  min-height: 126px;
-  place-content: center;
-  padding: 18px 12px 5px;
-  color: #526578;
+  padding: 20px 12px;
+  color: var(--picker-muted);
   line-height: 1.5;
 }
 
+.is-material-outbound .picker-result-limit { padding: 9px 12px; }
+
 .is-material-outbound .picker-empty-action {
-  display: inline-flex;
+  display: flex;
+  width: fit-content;
   min-height: 34px;
   align-items: center;
   justify-content: center;
   margin: 0 auto 12px;
   padding: 0 10px;
-  border: 1px solid #b8d9cd;
+  border: 1px solid #e7bd8a;
   border-radius: 7px;
-  color: #0d6954;
-  background: #f0f8f4;
+  color: var(--picker-amber);
+  background: var(--picker-selection);
   cursor: pointer;
   font-size: 12px;
 }
 
-.is-material-outbound :is(.picker-empty-action, .picker-toolbar .btn, .picker-search):focus-visible {
-  outline: 2px solid #158368;
+.is-material-outbound :is(.picker-empty-action, .picker-toolbar .btn):focus-visible {
+  outline: 2px solid var(--picker-amber-line);
   outline-offset: 2px;
 }
 
 @media (max-width: 640px) {
   .inventory-document-picker.is-material-outbound {
-    inset-inline: 12px;
+    inset-inline: 12px !important;
     top: max(12px, env(safe-area-inset-top)) !important;
     bottom: max(12px, env(safe-area-inset-bottom)) !important;
     width: auto !important;
     max-width: none;
     max-height: calc(100vh - 24px) !important;
     max-height: calc(100dvh - 24px) !important;
+    margin: 0;
     border-radius: 12px;
   }
 
@@ -504,16 +527,26 @@ defineExpose({ open, close, getAnchor: () => anchor })
   .is-material-outbound .picker-toolbar .icon-button { order: 2; width: 44px; flex-basis: 44px; min-height: 44px; }
   .is-material-outbound .picker-current { margin: 0 10px 8px; }
   .is-material-outbound .picker-results { flex: 1 1 auto; min-height: 0; overflow-x: hidden; }
-  .is-material-outbound .picker-results table { min-width: 0; table-layout: fixed; }
   .is-material-outbound .picker-results :is(th, td) {
-    height: 48px;
+    height: 44px;
     padding-inline: 8px;
     white-space: normal;
   }
   .is-material-outbound .picker-results th:first-child { width: 45%; }
   .is-material-outbound .picker-results td:nth-child(2),
   .is-material-outbound .picker-results td:nth-child(3) { overflow-wrap: anywhere; }
-  .is-material-outbound .picker-product { min-height: 40px; font-size: 14px; }
+  .is-material-outbound .picker-option-name { overflow-wrap: anywhere; }
+  .is-material-outbound .picker-product { font-size: 14px; }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .is-material-outbound .picker-product,
   .is-material-outbound .picker-empty-action { min-height: 44px; }
+}
+
+@media (max-height: 460px) {
+  .is-material-outbound .picker-heading { padding-block: 6px; }
+  .is-material-outbound .picker-toolbar { padding-block: 6px; }
+  .is-material-outbound .picker-current { margin-block-end: 5px; padding-block: 5px; }
 }
 </style>
