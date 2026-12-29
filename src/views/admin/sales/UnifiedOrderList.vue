@@ -278,7 +278,7 @@
           </div>
 
           <!-- 状态筛选滑块 -->
-          <div class="status-filter-slider" role="tablist" aria-label="订单状态筛选">
+          <div ref="orderStatusFilters" class="status-filter-slider" role="tablist" aria-label="订单状态筛选">
             <button
               :class="['slider-tab', { active: filters.status === '' }]"
               type="button"
@@ -439,6 +439,16 @@
           </div>
         </div>
       </header>
+
+      <div v-if="dashboardTodo" class="dashboard-todo-context" role="group" aria-label="首页待办筛选">
+        <span>首页待办：<strong>{{ dashboardTodo.label }}</strong></span>
+        <button
+          class="dashboard-todo-clear"
+          type="button"
+          :aria-label="`清除首页待办筛选：${dashboardTodo.label}`"
+          @click="clearDashboardTodo"
+        >清除</button>
+      </div>
 
       <div class="table-scroll">
         <table
@@ -1829,6 +1839,7 @@ import { useOrderDraftStore } from '@/stores/orderDraft'
 import { useOrderSelectionStore } from '@/stores/orderSelection'
 import { useUserStore } from '@/stores/user'
 import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
+import { getDashboardSalesTodo } from '@/utils/dashboard'
 import {
   ADMIN_SALES_ORDER_PERMISSIONS,
   filterAccessibleOptions,
@@ -1867,6 +1878,20 @@ const props = defineProps({
     validator: (value) => ['finance', 'logistics'].includes(value)
   }
 })
+
+const dashboardTodo = computed(() => getDashboardSalesTodo(route.query.dashboardTodo, props.mode))
+const orderStatusFilters = ref(null)
+const clearDashboardTodo = async (event) => {
+  if (!dashboardTodo.value) return
+  const restoreFocus = event?.currentTarget === document.activeElement
+  const query = { ...route.query }
+  delete query.dashboardTodo
+  await router.replace({ path: route.path, query, hash: route.hash })
+  if (restoreFocus && !dashboardTodo.value) {
+    await nextTick()
+    orderStatusFilters.value?.querySelector('.slider-tab.active')?.focus({ preventScroll: true })
+  }
+}
 
 const orderStore = useOrderStore()
 const orderDraftStore = useOrderDraftStore()
@@ -2174,6 +2199,9 @@ const inactiveStoreIds = computed(() => new Set(accessibleStores.value
   .filter(store => store.status !== undefined && store.status !== 'active')
   .map(store => Number(store.id))))
 const visibleOrders = computed(() => orders.value.filter(order => !inactiveStoreIds.value.has(getOrderStoreId(order))))
+const todoScopedOrders = computed(() => dashboardTodo.value
+  ? visibleOrders.value.filter(dashboardTodo.value.matches)
+  : visibleOrders.value)
 
 const getStoreName = order => storesById.value.get(getOrderStoreId(order))?.name || '未知门店'
 
@@ -2255,9 +2283,19 @@ const selectedShippingMethodText = computed(() => {
 })
 
 // 选中的订单
+// Keep normal list selections separate from a dashboard to-do's bulk actions.
+const dashboardTodoSelection = ref([])
+watch([dashboardTodo, () => userStore.id], () => { dashboardTodoSelection.value = [] })
 const selectedOrders = computed({
-  get: () => orderSelectionStore.selectedIdsFor(props.mode, userStore.id),
-  set: ids => orderSelectionStore.setSelectedIds(props.mode, userStore.id, ids)
+  get: () => {
+    if (!dashboardTodo.value) return orderSelectionStore.selectedIdsFor(props.mode, userStore.id)
+    const availableIds = new Set(todoScopedOrders.value.map(order => order.id))
+    return dashboardTodoSelection.value.filter(id => availableIds.has(id))
+  },
+  set: ids => {
+    if (dashboardTodo.value) dashboardTodoSelection.value = ids
+    else orderSelectionStore.setSelectedIds(props.mode, userStore.id, ids)
+  }
 })
 
 // 展开弹窗状态
@@ -2272,7 +2310,7 @@ const currentPage = ref(1)
 const pageSize = ref(30)
 const showAll = ref(false) // 是否显示全部
 
-watch([filters, pageSize], () => {
+watch([filters, pageSize, dashboardTodo], () => {
   currentPage.value = 1
 }, { deep: true })
 
@@ -2292,6 +2330,7 @@ const searchPlaceholder = computed(() => {
 })
 
 const emptyMessage = computed(() => {
+  if (dashboardTodo.value) return '暂无符合当前待办筛选的订单'
   return props.mode === 'logistics' ? '暂无物流订单数据' : '暂无订单数据'
 })
 
@@ -2493,7 +2532,7 @@ const hasReceipt = (order) => {
 
 // 计算过滤后的订单
 const filteredOrders = computed(() => {
-  let result = [...visibleOrders.value]
+  let result = [...todoScopedOrders.value]
 
   // 关键词搜索（扩展支持新字段）
   if (filters.value.keyword) {
@@ -3312,6 +3351,7 @@ const handleReset = () => {
     startDate: '',
     endDate: ''
   }
+  void clearDashboardTodo()
 }
 
 // 获取各状态的订单数量（基于当前所有筛选后的订单）
@@ -5265,6 +5305,39 @@ svg {
   padding: 9px 18px;
   background: #fff;
   border-bottom: 1px solid var(--border);
+}
+
+.dashboard-todo-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 4px 16px;
+  border-bottom: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  font-size: 13px;
+}
+
+.dashboard-todo-clear {
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.dashboard-todo-clear:hover {
+  background: var(--panel-bg);
+}
+
+.dashboard-todo-clear:focus-visible {
+  outline-color: var(--accent-dark);
 }
 
 .toolbar-filters {
@@ -7926,6 +7999,14 @@ textarea.mobile-order-inline-input {
     flex-direction: column;
     gap: 8px;
     padding: 10px 12px;
+  }
+
+  .dashboard-todo-context {
+    padding: 0 12px;
+  }
+
+  .dashboard-todo-clear {
+    min-height: 44px;
   }
 
   .toolbar-filters {

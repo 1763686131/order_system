@@ -1,287 +1,324 @@
 <template>
-  <main class="dashboard-page">
+  <div class="dashboard-page">
     <header class="dashboard-header">
-      <div>
+      <div class="hero-copy">
+        <p class="hero-eyebrow"><LayoutDashboard :size="15" aria-hidden="true" />业务工作台</p>
         <h1>经营概览</h1>
-        <p>{{ todayLabel }}<span v-if="refreshedAt"> · 更新于 {{ formatTime(refreshedAt) }}</span></p>
+        <p class="hero-meta">
+          <span>{{ todayLabel }}</span>
+          <span v-if="refreshedAt" class="hero-updated">上次整页更新 · {{ formatTime(refreshedAt) }}</span>
+        </p>
       </div>
-      <button
-        class="icon-button"
-        type="button"
-        title="刷新数据"
-        aria-label="刷新数据"
-        :disabled="loading"
-        @click="loadDashboard"
-      >
-        <RefreshCw :size="17" :class="{ spinning: loading }" aria-hidden="true" />
-      </button>
+      <div v-if="canRefresh || canCreateOrder" class="hero-actions">
+        <RouterLink v-if="canCreateOrder" class="hero-action primary-action" to="/admin/sales/create">
+          <Plus :size="18" aria-hidden="true" />
+          新增订单
+        </RouterLink>
+        <button
+          v-if="canRefresh"
+          class="hero-action refresh-action"
+          type="button"
+          :disabled="loading"
+          @click="refreshDashboard"
+        >
+          <RefreshCw :size="16" :class="{ spinning: refreshing }" aria-hidden="true" />
+          {{ refreshing ? '刷新中…' : '刷新数据' }}
+        </button>
+      </div>
+      <p class="visually-hidden" role="status">{{ refreshStatus }}</p>
     </header>
 
-    <div v-if="!canReadOrders" class="access-notice" role="status">
-      当前账号没有订单读取权限，订单指标暂不可用。
-    </div>
-
-    <section class="summary-grid" aria-label="经营摘要" :aria-busy="loading">
-      <article v-for="stat in summaryStats" :key="stat.label" class="summary-item">
-        <span class="summary-icon" :class="`tone-${stat.tone}`">
-          <component :is="stat.icon" :size="19" aria-hidden="true" />
-        </span>
-        <div class="summary-copy">
+    <section class="summary-grid" aria-label="经营摘要" :aria-busy="ordersLoading || inventoryLoading">
+      <article v-for="stat in summaryStats" :key="stat.key" class="summary-item">
+        <div class="summary-top">
           <span class="summary-label">{{ stat.label }}</span>
-          <strong class="summary-value">{{ stat.value }}</strong>
-          <small>{{ stat.detail }}</small>
+          <span class="summary-icon" :class="`tone-${stat.tone}`">
+            <component :is="stat.icon" :size="18" aria-hidden="true" />
+          </span>
+        </div>
+        <strong class="summary-value">{{ stat.value }}</strong>
+        <div class="summary-detail" :class="{ 'error-text': stat.error }">
+          <small :role="stat.key === 'inventory' && stat.error && !canReadFinishedProducts ? 'alert' : undefined">
+            {{ stat.detail }}
+          </small>
+          <button
+            v-if="stat.key === 'inventory' && stat.error && !canReadFinishedProducts"
+            class="retry-action"
+            type="button"
+            :disabled="inventoryLoading"
+            @click="retrySection('inventory')"
+          >{{ inventoryLoading ? '重试中…' : '重试库存' }}</button>
         </div>
       </article>
     </section>
 
-    <div v-if="orderError" class="load-error" role="alert">
-      <span>{{ orderError }}</span>
-      <button type="button" :disabled="loading" @click="loadDashboard">重试</button>
-    </div>
-    <div v-if="inventoryError" class="load-error" role="alert">
-      <span>{{ inventoryError }}</span>
-      <button type="button" :disabled="loading" @click="loadDashboard">重试</button>
-    </div>
-    <div v-if="purchaseTodoError" class="load-error" role="alert">
-      <span>{{ purchaseTodoError }}</span>
-      <button type="button" :disabled="loading" @click="loadDashboard">重试</button>
-    </div>
-
-    <section class="dashboard-columns">
-      <section class="dashboard-panel trend-panel">
+    <div class="dashboard-columns work-grid">
+      <section class="dashboard-panel todo-panel" aria-labelledby="dashboard-todo-title">
         <header class="panel-header">
           <div>
-            <h2>订单趋势</h2>
+            <h2 id="dashboard-todo-title">业务待办</h2>
+            <p>按当前账号权限展示，查看对应记录</p>
+          </div>
+          <span class="panel-emblem todo-emblem"><ClipboardList :size="19" aria-hidden="true" /></span>
+        </header>
+
+        <p v-if="!todoGroups.length" class="panel-message">当前账号没有业务待办的查看权限。</p>
+        <div v-for="group in todoGroups" :key="group.key" class="todo-group" :aria-busy="group.loading">
+          <h3>{{ group.label }}</h3>
+          <template v-if="group.error">
+            <div v-if="group.key === 'purchase'" class="todo-group-state error-state">
+              <span role="alert">{{ group.error }}</span>
+              <button
+                class="retry-action"
+                type="button"
+                :disabled="group.loading"
+                @click="retrySection('purchase')"
+              >{{ group.loading ? '重试中…' : '重试采购待办' }}</button>
+            </div>
+            <p v-else class="todo-group-state error-text">暂不可用，可在「{{ group.retryLocation }}」重试。</p>
+          </template>
+          <p v-else-if="!group.ready" class="todo-group-state" role="status">正在加载{{ group.label }}…</p>
+          <p v-else-if="!group.items.some(item => item.count > 0)" class="todo-group-state">
+            <CircleCheck :size="16" aria-hidden="true" />
+            {{ group.emptyText }}
+          </p>
+          <ul v-else class="todo-list">
+            <li v-for="item in group.items" :key="item.label">
+              <component
+                :is="item.path ? RouterLink : 'div'"
+                :to="item.path || undefined"
+                class="todo-row"
+                :class="{ 'todo-row-link': item.path }"
+              >
+                <span class="todo-icon" :class="`tone-${item.tone}`">
+                  <component :is="item.icon" :size="16" aria-hidden="true" />
+                </span>
+                <span class="todo-label">
+                  {{ item.label }}
+                  <small v-if="!item.path">无对应页面权限</small>
+                </span>
+                <strong class="todo-count" :class="item.count ? `tone-${item.tone}` : 'tone-neutral'">
+                  {{ formatCount(item.count) }}
+                </strong>
+                <span v-if="item.path" class="todo-open">查看 <ChevronRight :size="15" aria-hidden="true" /></span>
+              </component>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="dashboard-panel trend-panel" aria-labelledby="dashboard-trend-title">
+        <header class="panel-header">
+          <div>
+            <h2 id="dashboard-trend-title">订单趋势</h2>
             <p>{{ trendRangeLabel }}</p>
           </div>
-          <div class="range-control" role="group" aria-label="趋势周期">
+          <div v-if="canReadOrders && !orderError" class="range-control" role="group" aria-label="趋势周期">
             <button
               v-for="option in rangeOptions"
               :key="option.value"
               type="button"
-              :class="{ active: selectedRange === option.value }"
               :aria-pressed="selectedRange === option.value"
               @click="selectedRange = option.value"
-            >
-              {{ option.label }}
-            </button>
+            >{{ option.label }}</button>
           </div>
         </header>
-
-        <div v-if="loading && orders === null" class="chart-message" role="status">正在加载订单数据…</div>
-        <div v-else-if="!canReadOrders" class="chart-message">暂无可显示的数据</div>
-        <div v-else-if="orderError" class="chart-message">订单数据加载失败</div>
-        <div v-else class="chart-content">
-          <svg
-            class="trend-chart"
-            viewBox="0 0 720 240"
-            role="img"
-            :aria-label="`${trendRangeLabel}订单数量趋势`"
-          >
-            <line v-for="line in gridLines" :key="line.y" x1="42" :y1="line.y" x2="704" :y2="line.y" />
-            <text v-for="line in gridLines" :key="`label-${line.y}`" x="32" :y="line.y + 4" text-anchor="end">
-              {{ line.value }}
-            </text>
-            <polyline v-if="chartPolyline" :points="chartPolyline" />
-            <circle
-              v-for="point in chartPoints"
-              :key="point.key"
-              :cx="point.x"
-              :cy="point.y"
-              r="3.5"
-            >
-              <title>{{ point.label }}：{{ formatCount(point.count) }} 单</title>
-            </circle>
-            <text
-              v-for="tick in chartTicks"
-              :key="tick.key"
-              class="axis-label"
-              :x="tick.x"
-              y="228"
-              text-anchor="middle"
-            >
-              {{ tick.label }}
-            </text>
-          </svg>
-          <div v-if="rangeOrderCount === 0" class="empty-range">所选周期暂无订单</div>
-          <div class="trend-footer">
-            <span><i class="legend-dot" aria-hidden="true"></i>订单数量</span>
-            <strong>{{ formatCount(rangeOrderCount) }} 单</strong>
-            <span class="trend-divider"></span>
-            <span>订单金额</span>
-            <strong>{{ formatMoney(rangeOrderAmount) }}</strong>
-          </div>
-        </div>
-      </section>
-
-      <section class="dashboard-panel todo-panel">
-        <header class="panel-header">
-          <div>
-            <h2>订单待办</h2>
-            <p>当前可见订单</p>
-          </div>
-          <ClipboardList :size="19" class="panel-heading-icon" aria-hidden="true" />
-        </header>
-
-        <div v-if="!canReadOrders && !canReadFinishedProducts" class="panel-message">暂无可显示的数据</div>
-        <div v-else-if="!todoItems.length" class="panel-message" role="status">
-          {{ loading ? '正在加载…' : (orderError || inventoryError ? '待办数据加载失败' : '暂无可显示的数据') }}
-        </div>
-        <div v-else class="todo-list">
+        <div v-if="!canReadOrders" class="panel-message">当前账号没有订单读取权限。</div>
+        <div v-else-if="orderError" class="panel-message error-state">
+          <span role="alert">{{ orderError }}</span>
           <button
-            v-for="item in todoItems"
-            :key="item.label"
+            class="retry-action"
             type="button"
-            class="todo-row"
-            :disabled="!item.path"
-            :title="item.path ? `打开${item.label}` : '当前账号没有对应页面权限'"
-            @click="item.path && navigate(item.path)"
-          >
-            <span class="todo-icon" :class="`tone-${item.tone}`">
-              <component :is="item.icon" :size="17" aria-hidden="true" />
-            </span>
-            <span class="todo-label">{{ item.label }}</span>
-            <strong class="todo-count">{{ formatCount(item.count) }}</strong>
-            <ArrowUpRight v-if="item.path" :size="15" class="todo-arrow" aria-hidden="true" />
-          </button>
+            :disabled="ordersLoading"
+            @click="retrySection('orders')"
+          >{{ ordersLoading ? '重试中…' : '重试订单' }}</button>
         </div>
-      </section>
-    </section>
-
-    <section class="dashboard-columns lower-columns">
-      <section class="dashboard-panel product-panel">
-        <header class="panel-header">
-          <div>
-            <h2>商品概览</h2>
-            <p>成品档案与库存状态</p>
-          </div>
-          <PackageCheck :size="19" class="panel-heading-icon" aria-hidden="true" />
-        </header>
-        <div v-if="!canReadFinishedProducts" class="panel-message">当前账号没有成品库存读取权限。</div>
-        <div v-else-if="inventoryError" class="panel-message error-text" role="alert">
-          {{ inventoryError }}
-          <button type="button" :disabled="loading" @click="loadDashboard">重试</button>
-        </div>
-        <div v-else-if="loading && inventorySummary === null" class="panel-message" role="status">正在加载…</div>
-        <div v-else class="product-overview">
-          <div class="product-metrics">
+        <div v-else-if="orders === null" class="panel-message" role="status">正在加载订单数据…</div>
+        <template v-else>
+          <div class="trend-metrics">
             <div>
-              <span>商品档案</span>
-              <strong>{{ formatCount(inventorySummary?.products?.total || 0) }}</strong>
+              <span><i class="legend-dot" aria-hidden="true"></i>订单数量</span>
+              <strong>{{ formatCount(rangeOrderCount) }} <small>单</small></strong>
             </div>
             <div>
-              <span>启用商品</span>
-              <strong>{{ formatCount(activeInventoryProductCount) }}</strong>
-            </div>
-            <div>
-              <span>库存预警</span>
-              <strong>{{ formatCount(lowStockProductCount) }}</strong>
+              <span>订单应收额</span>
+              <strong>{{ formatMoney(rangeOrderAmount) }}</strong>
             </div>
           </div>
-          <div class="product-bar-list">
-            <div v-for="item in productOverviewBars" :key="item.label" class="product-bar-row">
-              <span>{{ item.label }}</span>
-              <div class="product-bar-track">
-                <span :class="`tone-${item.tone}`" :style="{ width: `${item.width}%` }"></span>
+          <template v-if="rangeOrderCount > 0">
+            <div
+              class="trend-chart"
+              role="img"
+              :aria-label="`${trendRangeLabel}，订单数量趋势，共 ${formatCount(rangeOrderCount)} 单`"
+            >
+              <div class="chart-y-axis" aria-hidden="true">
+                <span v-for="line in gridLines" :key="line.y">{{ formatCount(line.value) }}</span>
               </div>
-              <strong>{{ formatCount(item.value) }}</strong>
+              <div class="chart-plot" aria-hidden="true">
+                <svg :viewBox="`0 0 ${plotWidth} ${plotHeight}`" preserveAspectRatio="none">
+                  <line v-for="line in gridLines" :key="line.y" x1="0" :y1="line.y" :x2="plotWidth" :y2="line.y" />
+                  <path v-if="chartArea" :d="chartArea" />
+                  <polyline v-if="chartPolyline" :points="chartPolyline" />
+                </svg>
+                <span
+                  v-for="point in chartPoints"
+                  :key="point.key"
+                  class="chart-point"
+                  :style="{ left: `${point.x / plotWidth * 100}%`, top: `${point.y / plotHeight * 100}%` }"
+                  :title="`${point.label}：${formatCount(point.count)} 单`"
+                ></span>
+              </div>
+              <div class="chart-x-axis" aria-hidden="true">
+                <span
+                  v-for="tick in chartTicks"
+                  :key="tick.key"
+                  :class="`tick-${tick.align}`"
+                  :style="{ left: `${tick.x / plotWidth * 100}%` }"
+                >{{ tick.label }}</span>
+              </div>
             </div>
-          </div>
-        </div>
+            <details class="trend-details">
+              <summary>查看趋势数据</summary>
+              <table>
+                <caption class="visually-hidden">{{ trendRangeLabel }}订单数据</caption>
+                <thead><tr><th scope="col">时段</th><th scope="col">订单量</th><th scope="col">应收额</th></tr></thead>
+                <tbody>
+                  <tr v-for="bucket in chartBuckets" :key="bucket.key">
+                    <th scope="row">{{ bucket.label }}</th>
+                    <td>{{ formatCount(bucket.count) }} 单</td>
+                    <td>{{ formatMoney(bucket.amount) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </details>
+          </template>
+          <p v-else class="panel-message chart-empty">所选周期暂无订单。</p>
+        </template>
       </section>
+    </div>
 
-      <section class="dashboard-panel staff-panel">
+    <div class="dashboard-columns lower-columns">
+      <section v-if="canReadFinishedProducts" class="dashboard-panel" aria-labelledby="dashboard-product-title">
         <header class="panel-header">
           <div>
-            <h2>员工概览</h2>
-            <p>员工档案数据</p>
+            <h2 id="dashboard-product-title">商品概览</h2>
+            <p>成品档案与启用状态</p>
           </div>
-          <Users :size="19" class="panel-heading-icon" aria-hidden="true" />
+          <span class="panel-emblem"><PackageCheck :size="19" aria-hidden="true" /></span>
         </header>
-        <div v-if="!canReadEmployees" class="panel-message">当前账号没有员工读取权限。</div>
-        <div v-else-if="employeeError" class="panel-message error-text" role="alert">
-          {{ employeeError }}
-          <button type="button" :disabled="loading" @click="loadDashboard">重试</button>
-        </div>
-        <div v-else-if="loading && employees === null" class="panel-message" role="status">正在加载…</div>
-        <div v-else class="staff-metrics">
-          <div>
-            <span>员工档案</span>
-            <strong>{{ formatCount(employees?.length || 0) }}</strong>
-          </div>
-          <div>
-            <span>在职员工</span>
-            <strong>{{ formatCount(activeEmployeeCount) }}</strong>
-          </div>
-          <div>
-            <span>启用账号</span>
-            <strong>{{ formatCount(activeAccountCount) }}</strong>
-          </div>
-        </div>
-      </section>
-
-      <section class="dashboard-panel links-panel">
-        <header class="panel-header">
-          <div>
-            <h2>快捷入口</h2>
-            <p>常用业务页面</p>
-          </div>
-        </header>
-        <div v-if="quickLinks.length" class="quick-links">
+        <div v-if="inventoryError" class="panel-message error-state">
+          <span role="alert">{{ inventoryError }}</span>
           <button
-            v-for="link in quickLinks"
-            :key="link.label"
+            class="retry-action"
             type="button"
-            class="quick-link"
-            @click="navigate(link.path)"
-          >
-            <component :is="link.icon" :size="17" aria-hidden="true" />
-            <span>{{ link.label }}</span>
-            <ArrowUpRight :size="14" class="quick-link-arrow" aria-hidden="true" />
-          </button>
+            :disabled="inventoryLoading"
+            @click="retrySection('inventory')"
+          >{{ inventoryLoading ? '重试中…' : '重试库存' }}</button>
         </div>
-        <div v-else class="panel-message">暂无可用入口</div>
+        <div v-else-if="inventorySummary === null" class="panel-message" role="status">正在加载库存数据…</div>
+        <template v-else>
+          <dl class="overview-metrics">
+            <div>
+              <dt>商品档案</dt>
+              <dd>{{ formatCount(inventorySummary.products.total) }}</dd>
+            </div>
+            <div>
+              <dt>启用商品</dt>
+              <dd>{{ formatCount(inventorySummary.products.enabled) }}</dd>
+            </div>
+            <div>
+              <dt>停用商品</dt>
+              <dd>{{ formatCount(inventorySummary.products.disabled) }}</dd>
+            </div>
+          </dl>
+          <div v-if="inventorySummary.products.total > 0" class="product-track" aria-hidden="true">
+            <span :style="{ width: `${enabledProductShare}%` }"></span>
+          </div>
+        </template>
       </section>
-    </section>
-  </main>
+
+      <section v-if="canReadEmployees" class="dashboard-panel" aria-labelledby="dashboard-staff-title">
+        <header class="panel-header">
+          <div>
+            <h2 id="dashboard-staff-title">员工概览</h2>
+            <p>员工档案与账号状态</p>
+          </div>
+          <span class="panel-emblem"><Users :size="19" aria-hidden="true" /></span>
+        </header>
+        <div v-if="employeeError" class="panel-message error-state">
+          <span role="alert">{{ employeeError }}</span>
+          <button
+            class="retry-action"
+            type="button"
+            :disabled="employeesLoading"
+            @click="retrySection('employees')"
+          >{{ employeesLoading ? '重试中…' : '重试员工数据' }}</button>
+        </div>
+        <div v-else-if="employees === null" class="panel-message" role="status">正在加载员工数据…</div>
+        <dl v-else class="overview-metrics">
+          <div>
+            <dt>员工档案</dt>
+            <dd>{{ formatCount(employees.length) }}</dd>
+          </div>
+          <div>
+            <dt>在职员工</dt>
+            <dd>{{ formatCount(activeEmployeeCount) }}</dd>
+          </div>
+          <div>
+            <dt>启用账号</dt>
+            <dd>{{ formatCount(activeAccountCount) }}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section v-if="quickLinks.length" class="dashboard-panel links-panel" aria-labelledby="dashboard-links-title">
+        <header class="panel-header">
+          <div>
+            <h2 id="dashboard-links-title">快捷入口</h2>
+            <p>前往常用业务页面</p>
+          </div>
+          <span class="panel-emblem"><PanelsTopLeft :size="19" aria-hidden="true" /></span>
+        </header>
+        <ul class="quick-links">
+          <li v-for="link in quickLinks" :key="link.label">
+            <RouterLink class="quick-link" :to="link.path">
+              <component :is="link.icon" :size="16" aria-hidden="true" />
+              <span>{{ link.label }}</span>
+              <ChevronRight :size="14" class="quick-link-arrow" aria-hidden="true" />
+            </RouterLink>
+          </li>
+        </ul>
+      </section>
+    </div>
+  </div>
 </template>
 
 <script setup>
 import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import {
-  ArrowUpRight,
   BadgeCheck,
+  ChevronRight,
+  CircleCheck,
   ClipboardList,
+  LayoutDashboard,
   PackageCheck,
+  PanelsTopLeft,
+  Plus,
   RefreshCw,
   ShoppingCart,
   Truck,
   Users
 } from '@lucide/vue'
-import request from '@/api/request'
+import { useDashboardData } from '@/composables/useDashboardData'
 import { useUserStore } from '@/stores/user'
 import { ADMIN_SALES_ORDER_PERMISSIONS, ADMIN_EMPLOYEE_PERMISSIONS } from '@/utils/accessControl'
 import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
 import { PERMISSIONS } from '@/utils/constants'
-import { getOrderGroups, getOrderTrend, sumOrderAmounts } from '@/utils/dashboard'
+import { getDashboardSalesTodo, getOrderGroups, getOrderTrend, sumOrderAmounts } from '@/utils/dashboard'
 
 const setHeaderActions = inject('setHeaderActions', null)
-const router = useRouter()
 const userStore = useUserStore()
-const orders = ref(null)
-const employees = ref(null)
-const inventorySummary = ref(null)
-const purchaseTodos = ref(null)
-const loading = ref(false)
-const orderError = ref('')
-const employeeError = ref('')
-const inventoryError = ref('')
-const purchaseTodoError = ref('')
-const refreshedAt = ref(null)
-const now = ref(new Date())
-let loadVersion = 0
-let disposed = false
 const selectedRange = ref('week')
 const rangeOptions = [
   { value: 'day', label: '日' },
@@ -291,78 +328,88 @@ const rangeOptions = [
 
 const canReadOrders = computed(() => userStore.hasPerm(PERMISSIONS.ORDER_READ))
 const canReadEmployees = computed(() => userStore.hasPerm(ADMIN_EMPLOYEE_PERMISSIONS.READ))
-const canReadInventory = computed(() => (
-  userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.PRODUCTS)
-  || userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.MATERIALS)
-))
+const canOpenSales = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.SALES.ORDERS))
+const canOpenLogistics = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.SALES.LOGISTICS))
+const canCreateOrder = computed(() => canOpenSales.value && userStore.hasPerm(ADMIN_SALES_ORDER_PERMISSIONS.CREATE))
 const canReadFinishedProducts = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.PRODUCTS))
+const canReadMaterials = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.MATERIALS))
+const canReadInventory = computed(() => canReadFinishedProducts.value || canReadMaterials.value)
 const canReadPurchaseOrders = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.PURCHASE.ORDERS))
 const canReadPurchaseInbound = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.PURCHASE.INBOUND))
-const todayLabel = computed(() => new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric',
-  month: 'long',
-  day: 'numeric',
-  weekday: 'long'
-}).format(now.value))
-const numberValue = value => {
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? parsed : 0
-}
-const orderGroups = computed(() => getOrderGroups(orders.value || [], now.value))
+const canRefresh = computed(() => canReadOrders.value || canReadEmployees.value
+  || canReadInventory.value || canReadPurchaseInbound.value)
 
+const {
+  orders, employees, inventorySummary, purchaseTodos,
+  orderError, employeeError, inventoryError, purchaseTodoError,
+  ordersLoading, employeesLoading, inventoryLoading, purchaseLoading, loading,
+  now, refreshedAt, loadDashboard, retrySection, resetDashboard
+} = useDashboardData({ canReadOrders, canReadEmployees, canReadInventory, canReadFinishedProducts, canReadPurchaseInbound })
+
+const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: 'long', day: 'numeric', weekday: 'long'
+})
+const timeFormatter = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' })
 const moneyFormatter = new Intl.NumberFormat('zh-CN', {
-  style: 'currency',
-  currency: 'CNY',
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2
+  style: 'currency', currency: 'CNY', minimumFractionDigits: 2, maximumFractionDigits: 2
 })
 const countFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 })
-const formatMoney = value => moneyFormatter.format(numberValue(value))
-const formatCount = value => countFormatter.format(numberValue(value))
-const formatTime = date => new Intl.DateTimeFormat('zh-CN', {
-  hour: '2-digit',
-  minute: '2-digit'
-}).format(date)
+const todayLabel = computed(() => dateFormatter.format(now.value))
+const formatTime = date => timeFormatter.format(date)
+const formatMoney = value => moneyFormatter.format(value)
+const formatCount = value => countFormatter.format(value)
+const orderGroups = computed(() => getOrderGroups(orders.value || [], now.value))
 
+const orderSummaryDetail = detail => {
+  if (!canReadOrders.value) return '无订单读取权限'
+  if (orderError.value) return '订单数据加载失败'
+  if (orders.value === null) return '正在加载订单…'
+  return detail
+}
 const summaryStats = computed(() => [
   {
+    key: 'today-orders',
     label: '今日订单',
-    value: canReadOrders.value && orders.value ? formatCount(orderGroups.value.today.length) : '--',
-    detail: '按订单日期',
+    value: canReadOrders.value && orders.value !== null ? formatCount(orderGroups.value.today.length) : '—',
+    detail: orderSummaryDetail('按订单日期 · 单'),
+    error: Boolean(orderError.value),
     icon: ShoppingCart,
     tone: 'green'
   },
   {
+    key: 'today-amount',
     label: '今日订单额',
-    value: canReadOrders.value && orders.value
-      ? formatMoney(sumOrderAmounts(orderGroups.value.today))
-      : '--',
-    detail: '订单应收金额（非实收）',
+    value: canReadOrders.value && orders.value !== null ? formatMoney(sumOrderAmounts(orderGroups.value.today)) : '—',
+    detail: orderSummaryDetail('订单应收金额（非实收）'),
+    error: Boolean(orderError.value),
     icon: ClipboardList,
     tone: 'blue'
   },
   {
+    key: 'inventory',
     label: '库存总值',
-    value: canReadInventory.value && inventorySummary.value !== null
-      ? formatMoney(inventorySummary.value.inventoryAmount)
-      : '--',
-    detail: inventoryError.value ? '库存加载失败' : '已入账库存成本（不含税）',
+    value: canReadInventory.value && inventorySummary.value !== null ? formatMoney(inventorySummary.value.inventoryAmount) : '—',
+    detail: !canReadInventory.value ? '无库存读取权限'
+      : inventoryError.value ? (canReadFinishedProducts.value ? '加载失败 · 可在商品概览重试' : inventoryError.value)
+        : inventorySummary.value === null ? '正在加载库存…' : '已入账库存成本（不含税）',
+    error: Boolean(inventoryError.value),
     icon: PackageCheck,
     tone: 'amber'
   },
   {
+    key: 'month-completed',
     label: '本月完成订单额',
-    value: canReadOrders.value && orders.value
-      ? formatMoney(sumOrderAmounts(orderGroups.value.completed))
-      : '--',
-    detail: '已完成及已发货',
+    value: canReadOrders.value && orders.value !== null ? formatMoney(sumOrderAmounts(orderGroups.value.completed)) : '—',
+    detail: orderSummaryDetail('已完成及已发货'),
+    error: Boolean(orderError.value),
     icon: BadgeCheck,
     tone: 'coral'
   }
 ])
 
+const plotWidth = 640
+const plotHeight = 180
 const chartBuckets = computed(() => getOrderTrend(orders.value || [], selectedRange.value, now.value))
-
 const trendRangeLabel = computed(() => {
   if (selectedRange.value === 'day') return '今日 · 按小时'
   if (selectedRange.value === 'week') return '本周 · 按日'
@@ -371,87 +418,107 @@ const trendRangeLabel = computed(() => {
 const rangeOrderCount = computed(() => chartBuckets.value.reduce((sum, bucket) => sum + bucket.count, 0))
 const rangeOrderAmount = computed(() => sumOrderAmounts(chartBuckets.value.map(bucket => ({ should_receive: bucket.amount }))))
 const chartMaximum = computed(() => Math.max(3, Math.ceil(Math.max(0, ...chartBuckets.value.map(bucket => bucket.count)) / 3) * 3))
-const gridLines = computed(() => {
-  return [0, 1, 2, 3].map(index => ({
-    y: 28 + index * 52,
-    value: chartMaximum.value * (3 - index) / 3
-  }))
-})
+const gridLines = computed(() => Array.from({ length: 4 }, (_, index) => ({
+  y: plotHeight * index / 3,
+  value: chartMaximum.value * (3 - index) / 3
+})))
 const chartPoints = computed(() => {
   const buckets = chartBuckets.value
-  if (!buckets.length) return []
-  const span = 662 / Math.max(1, buckets.length - 1)
   return buckets.map((bucket, index) => ({
     ...bucket,
-    x: buckets.length === 1 ? 373 : 42 + index * span,
-    y: 184 - (bucket.count / chartMaximum.value) * 156
+    x: buckets.length === 1 ? plotWidth / 2 : plotWidth * index / (buckets.length - 1),
+    y: plotHeight * (1 - bucket.count / chartMaximum.value)
   }))
 })
 const chartPolyline = computed(() => chartPoints.value.map(point => `${point.x},${point.y}`).join(' '))
+const chartArea = computed(() => {
+  const points = chartPoints.value
+  return points.length > 1
+    ? `M ${points[0].x} ${plotHeight} L ${chartPolyline.value} L ${points.at(-1).x} ${plotHeight} Z`
+    : ''
+})
 const chartTicks = computed(() => {
   const points = chartPoints.value
   if (!points.length) return []
-  const indexes = [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])]
-  return indexes.map(index => ({
-    key: points[index].key,
-    x: points[index].x,
-    label: points[index].label
+  return [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])].map(index => ({
+    ...points[index],
+    align: points.length === 1 ? 'middle' : index === 0 ? 'start' : index === points.length - 1 ? 'end' : 'middle'
   }))
 })
 
-const todoItems = computed(() => [
+const salesTodos = [
+  { key: 'pending', mode: 'finance', icon: ClipboardList, tone: 'amber' },
+  { key: 'logistics', mode: 'logistics', icon: Truck, tone: 'blue' },
+  { key: 'audit', mode: 'finance', icon: BadgeCheck, tone: 'coral' }
+]
+const todoGroups = computed(() => [
   {
-    label: '待处理订单',
-    count: orderGroups.value.pending.length,
-    icon: ClipboardList,
-    tone: 'amber',
-    path: userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.SALES.ORDERS) ? '/admin/sales' : null
+    key: 'sales',
+    label: '销售订单',
+    allowed: canReadOrders.value,
+    ready: orders.value !== null,
+    loading: ordersLoading.value,
+    error: orderError.value,
+    retryLocation: '订单趋势',
+    emptyText: '暂无销售待办',
+    items: salesTodos.map(({ key, mode, icon, tone }) => {
+      const isLogistics = mode === 'logistics'
+      const allowed = isLogistics ? canOpenLogistics.value : canOpenSales.value
+      return {
+        label: getDashboardSalesTodo(key, mode).label,
+        count: orderGroups.value[key].length,
+        icon,
+        tone,
+        path: allowed ? {
+          path: isLogistics ? '/admin/sales/logistics' : '/admin/sales',
+          query: { dashboardTodo: key }
+        } : null
+      }
+    })
   },
   {
-    label: '待补充物流',
-    count: orderGroups.value.logistics.length,
-    icon: Truck,
-    tone: 'blue',
-    path: userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.SALES.LOGISTICS) ? '/admin/sales/logistics' : null
-  },
-  {
-    label: '待过账销售单',
-    count: orderGroups.value.audit.length,
-    icon: BadgeCheck,
-    tone: 'coral',
-    path: userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.SALES.ORDERS) ? '/admin/sales' : null
-  }
-].filter(() => canReadOrders.value && orders.value !== null).concat(
-  canReadFinishedProducts.value && inventorySummary.value?.products
-    ? [{
-        label: '商品库存预警',
-        count: lowStockProductCount.value,
-        icon: PackageCheck,
-        tone: 'amber',
-        path: '/admin/inventory?stockStatus=alert'
-      }]
-    : []
-).concat(
-  purchaseTodos.value && canReadPurchaseOrders.value && canReadPurchaseInbound.value
-    && Number.isInteger(purchaseTodos.value.overdueReceipts)
-    ? [{
+    key: 'purchase',
+    label: '采购入库',
+    allowed: canReadPurchaseInbound.value,
+    ready: purchaseTodos.value !== null,
+    loading: purchaseLoading.value,
+    error: purchaseTodoError.value,
+    emptyText: '暂无采购待办',
+    items: [
+      {
         label: '采购超期未收齐',
-        count: purchaseTodos.value.overdueReceipts,
+        count: canReadPurchaseOrders.value ? purchaseTodos.value?.overdueReceipts : null,
         icon: Truck,
         tone: 'coral',
         path: '/admin/purchase/inbound?status=outstanding&todo=overdue'
-      }]
-    : [],
-  purchaseTodos.value && canReadPurchaseInbound.value && Number.isInteger(purchaseTodos.value.pendingSupplier)
-    ? [{
+      },
+      {
         label: '已入库待补供应商',
-        count: purchaseTodos.value.pendingSupplier,
+        count: purchaseTodos.value?.pendingSupplier,
         icon: ShoppingCart,
         tone: 'amber',
         path: '/admin/purchase/inbound?status=received_pending_review&todo=pending-supplier'
-      }]
-    : []
-))
+      }
+    ].filter(item => Number.isInteger(item.count))
+  },
+  {
+    key: 'inventory',
+    label: '成品库存',
+    allowed: canReadFinishedProducts.value,
+    ready: inventorySummary.value !== null,
+    loading: inventoryLoading.value,
+    error: inventoryError.value,
+    retryLocation: '商品概览',
+    emptyText: '暂无商品库存预警',
+    items: [{
+      label: '商品库存预警',
+      count: inventorySummary.value?.products?.lowStock ?? 0,
+      icon: PackageCheck,
+      tone: 'amber',
+      path: '/admin/inventory?stockStatus=alert'
+    }]
+  }
+].filter(group => group.allowed))
 
 const activeEmployeeCount = computed(() => employees.value?.filter(employee => (
   ['active', 'probation'].includes(employee.employmentStatus)
@@ -459,133 +526,38 @@ const activeEmployeeCount = computed(() => employees.value?.filter(employee => (
 const activeAccountCount = computed(() => employees.value?.filter(employee => (
   employee.accountStatus === 'active'
 )).length || 0)
-const activeInventoryProductCount = computed(() => inventorySummary.value?.products?.enabled || 0)
-const lowStockProductCount = computed(() => inventorySummary.value?.products?.lowStock || 0)
-const productOverviewBars = computed(() => {
-  const total = inventorySummary.value?.products?.total || 0
-  const enabled = activeInventoryProductCount.value
-  const disabled = inventorySummary.value?.products?.disabled || 0
-  const maximum = Math.max(1, total)
-  return [
-    { label: '启用商品', value: enabled, width: enabled / maximum * 100, tone: 'green' },
-    { label: '库存预警', value: lowStockProductCount.value, width: lowStockProductCount.value / maximum * 100, tone: 'amber' },
-    { label: '停用商品', value: disabled, width: disabled / maximum * 100, tone: 'coral' }
-  ]
+const enabledProductShare = computed(() => {
+  const products = inventorySummary.value?.products
+  return products?.total ? products.enabled / products.total * 100 : 0
 })
+const quickLinks = computed(() => [
+  { allowed: canOpenSales.value, label: '订单列表', path: '/admin/sales', icon: ClipboardList },
+  { allowed: canOpenLogistics.value, label: '物流订单', path: '/admin/sales/logistics', icon: Truck },
+  { allowed: canReadFinishedProducts.value, label: '库存管理', path: '/admin/inventory', icon: PackageCheck },
+  { allowed: canReadMaterials.value, label: '原材料库存', path: '/admin/inventory/materials', icon: PackageCheck },
+  { allowed: canReadEmployees.value, label: '员工管理', path: '/admin/hr/employees', icon: Users }
+].filter(link => link.allowed))
 
-const quickLinks = computed(() => {
-  const links = []
-  if (userStore.hasPerm(ADMIN_SALES_ORDER_PERMISSIONS.CREATE)
-    && userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.SALES.ORDERS)) {
-    links.push({ label: '新增订单', path: '/admin/sales/create', icon: ShoppingCart })
-  }
-  if (userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.SALES.ORDERS)) {
-    links.push({ label: '订单列表', path: '/admin/sales', icon: ClipboardList })
-  }
-  if (userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.SALES.LOGISTICS)) {
-    links.push({ label: '物流订单', path: '/admin/sales/logistics', icon: Truck })
-  }
-  if (canReadEmployees.value) {
-    links.push({ label: '员工管理', path: '/admin/hr/employees', icon: Users })
-  }
-  if (userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.PRODUCTS)) {
-    links.push({ label: '库存管理', path: '/admin/inventory', icon: PackageCheck })
-  }
-  if (userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.MATERIALS)) {
-    links.push({ label: '原材料库存', path: '/admin/inventory/materials', icon: PackageCheck })
-  }
-  return links
-})
+const refreshing = ref(false)
+const refreshStatus = ref('')
+let refreshToken = null
+const refreshDashboard = async () => {
+  if (loading.value) return
+  const token = Symbol()
+  refreshToken = token
+  refreshing.value = true
+  refreshStatus.value = ''
+  const success = await loadDashboard()
+  if (refreshToken !== token) return
+  refreshing.value = false
+  refreshStatus.value = success ? '经营概览已刷新。' : '有数据未能刷新，请查看对应模块。'
+}
 
-const navigate = path => router.push(path)
-
-const loadDashboard = async () => {
-  const version = ++loadVersion
-  const current = () => !disposed && version === loadVersion
-  now.value = new Date()
-  loading.value = true
-  orderError.value = ''
-  employeeError.value = ''
-  inventoryError.value = ''
-  purchaseTodoError.value = ''
-  const tasks = []
-  if (canReadOrders.value) {
-    tasks.push(request.get('/orders').then(data => {
-      if (!current()) return
-      if (!Array.isArray(data)) throw new Error('订单数据格式无效')
-      orders.value = data
-      orderError.value = ''
-    }).catch(error => {
-      if (!current()) return
-      orders.value = null
-      orderError.value = error?.response?.data?.message || error.message || '订单数据加载失败，请重试。'
-    }))
-  } else {
-    orders.value = null
-    orderError.value = ''
-  }
-
-  if (canReadEmployees.value) {
-    tasks.push(request.get('/admin/employees').then(data => {
-      if (!current()) return
-      if (!data || !Array.isArray(data.employees)) throw new Error('员工数据格式无效')
-      employees.value = data.employees
-      employeeError.value = ''
-    }).catch(error => {
-      if (!current()) return
-      employees.value = null
-      employeeError.value = error?.response?.data?.message || error.message || '员工数据加载失败，请重试。'
-    }))
-  } else {
-    employees.value = null
-    employeeError.value = ''
-  }
-
-  if (canReadInventory.value) {
-    tasks.push(request.get('/admin/dashboard/inventory').then(data => {
-      if (!current()) return
-      if (!data?.success || !Number.isFinite(data.inventoryAmount)
-        || (canReadFinishedProducts.value && !['total', 'enabled', 'disabled', 'lowStock']
-          .every(key => Number.isInteger(data.products?.[key]) && data.products[key] >= 0))) {
-        throw new Error('库存概览数据格式无效')
-      }
-      inventorySummary.value = data
-    }).catch(error => {
-      if (!current()) return
-      inventorySummary.value = null
-      inventoryError.value = error?.response?.data?.message || error.message || '库存数据加载失败，请重试。'
-    }))
-  } else {
-    inventorySummary.value = null
-  }
-
-  if (canReadPurchaseInbound.value) {
-    tasks.push(request.get('/admin/dashboard/purchase-todos').then(data => {
-      if (!current()) return
-      if (!data?.success
-        || (data.overdueReceipts !== null && !Number.isInteger(data.overdueReceipts))
-        || (data.pendingSupplier !== null && !Number.isInteger(data.pendingSupplier))) {
-        throw new Error('采购待办数据格式无效')
-      }
-      purchaseTodos.value = data
-      purchaseTodoError.value = ''
-    }).catch(error => {
-      if (!current()) return
-      purchaseTodos.value = null
-      purchaseTodoError.value = error?.response?.data?.message || error.message || '采购待办加载失败，请重试。'
-    }))
-  } else {
-    purchaseTodos.value = null
-  }
-
-  try {
-    await Promise.all(tasks)
-    if (current() && tasks.length && !orderError.value && !employeeError.value && !inventoryError.value && !purchaseTodoError.value) {
-      refreshedAt.value = new Date()
-    }
-  } finally {
-    if (current()) loading.value = false
-  }
+const resetView = () => {
+  refreshToken = null
+  refreshing.value = false
+  refreshStatus.value = ''
+  resetDashboard()
 }
 
 onMounted(() => {
@@ -593,595 +565,713 @@ onMounted(() => {
   void loadDashboard()
 })
 
-watch(() => [userStore.id, userStore.isSuperAdmin, userStore.permissions, userStore.storeIds, userStore.warehouseIds, userStore.allStores, userStore.allWarehouses], () => {
-  orders.value = null
-  employees.value = null
-  inventorySummary.value = null
-  purchaseTodos.value = null
-  refreshedAt.value = null
+watch(() => [
+  userStore.id, userStore.isSuperAdmin, userStore.permissions,
+  userStore.storeIds, userStore.warehouseIds, userStore.allStores, userStore.allWarehouses
+], () => {
+  resetView()
   void loadDashboard()
 }, { deep: true })
 
-onUnmounted(() => {
-  disposed = true
-  loadVersion += 1
-})
+onUnmounted(resetView)
 </script>
 
 <style scoped>
 .dashboard-page {
-  display: flex;
+  --dash-surface: var(--panel-bg, #fff);
+  --dash-ink: var(--text, #172033);
+  --dash-muted: var(--text-secondary, #596579);
+  --dash-green: var(--accent-dark, #08745a);
+  --dash-green-soft: #eaf6f1;
+  --dash-border: #dce6e3;
+  --dash-divider: #e8efec;
+  --dash-wash: #f5f9f7;
+  --dash-danger: #96343b;
+  --dash-hero-text: #e4f4ee;
+  --dash-radius: 12px;
+  --dash-shadow: 0 1px 2px rgba(20, 57, 49, 0.05);
+
+  container: dashboard / inline-size;
+  display: grid;
+  gap: 16px;
   width: 100%;
-  flex-direction: column;
-  gap: 18px;
-  color: #172033;
+  min-width: 0;
+  color: var(--dash-ink);
+  line-height: 1.45;
 }
 
-.dashboard-header,
-.panel-header {
+.dashboard-header {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 16px 24px;
+  padding: 20px;
+  border-radius: var(--dash-radius);
+  background: linear-gradient(106deg, #123a32 0%, #174a40 64%, #20594a 100%);
+  color: #fff;
+}
+
+.dashboard-header::before {
+  position: absolute;
+  z-index: -1;
+  top: -126px;
+  right: -70px;
+  width: 320px;
+  aspect-ratio: 1;
+  border: 1px solid rgba(229, 255, 243, 0.18);
+  border-radius: 50%;
+  box-shadow: 0 0 0 30px rgba(229, 255, 243, 0.06), 0 0 0 60px rgba(229, 255, 243, 0.04);
+  pointer-events: none;
+  content: '';
+}
+
+.hero-copy { min-width: 0; }
+
+.hero-eyebrow,
+.hero-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--dash-hero-text);
+}
+
+.hero-eyebrow {
+  gap: 7px;
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
 }
 
 .dashboard-header h1 {
   margin: 0;
-  font-size: 22px;
-  font-weight: 700;
+  font-size: clamp(25px, 3.5cqi, 34px);
+  line-height: 1.2;
+  font-weight: 750;
 }
 
-.dashboard-header p,
-.panel-header p {
-  margin: 5px 0 0;
-  color: #718096;
+.hero-meta {
+  gap: 4px 12px;
+  margin: 8px 0 0;
   font-size: 13px;
 }
 
-.icon-button {
-  display: inline-grid;
-  width: 38px;
-  height: 38px;
-  flex: 0 0 38px;
-  place-items: center;
-  border: 1px solid #dbe3eb;
-  border-radius: 6px;
-  background: #fff;
-  color: #526174;
+.hero-updated {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hero-updated::before,
+.legend-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #95dec4;
+  content: '';
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.hero-action {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 13px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  text-decoration: none;
   cursor: pointer;
 }
 
-.icon-button:hover:not(:disabled) {
-  border-color: #0f9f78;
-  color: #08745a;
+.primary-action {
+  border-color: #dff7ec;
+  background: #eafbf3;
+  color: #0e5141;
 }
 
-.icon-button:disabled {
-  cursor: wait;
-  opacity: 0.65;
+.primary-action:hover { background: #c9f1e2; }
+
+.refresh-action {
+  border-color: #84ad9f;
+  background: transparent;
+  color: #fff;
 }
 
-.spinning {
-  animation: spin 0.9s linear infinite;
+.refresh-action:hover:not(:disabled) { background: rgba(255, 255, 255, 0.13); }
+.hero-action:disabled { cursor: wait; opacity: 0.75; }
+
+.hero-action:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
 }
 
-.access-notice,
-.load-error {
+.summary-grid,
+.dashboard-columns {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dashboard-columns { grid-template-columns: minmax(0, 1fr); }
+
+.summary-item,
+.dashboard-panel {
+  box-sizing: border-box;
+  min-width: 0;
+  border: 1px solid var(--dash-border);
+  border-radius: var(--dash-radius);
+  background: var(--dash-surface);
+  box-shadow: var(--dash-shadow);
+}
+
+.summary-item {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 12px;
+}
+
+.summary-top,
+.panel-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 13px;
-  border: 1px solid #f2d19d;
-  border-radius: 6px;
-  background: #fff9ed;
-  color: #87560d;
+  gap: 8px;
+}
+
+.summary-label {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.summary-icon,
+.todo-icon,
+.panel-emblem {
+  display: grid;
+  flex: none;
+  place-items: center;
+  border-radius: 8px;
+}
+
+.summary-icon,
+.panel-emblem {
+  width: 36px;
+  height: 36px;
+}
+
+.summary-value {
+  font-size: clamp(17px, 2.7cqi, 29px);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.summary-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  color: var(--dash-muted);
+}
+
+.summary-detail small { font-size: 12px; }
+
+.tone-green { background: var(--dash-green-soft); color: var(--dash-green); }
+.tone-blue { background: #eaf2fc; color: #28547f; }
+.tone-amber { background: #fdf2dd; color: #80521a; }
+.tone-coral { background: #fceeea; color: #963f33; }
+.tone-neutral { background: var(--dash-wash); color: var(--dash-muted); }
+
+.dashboard-panel { padding: 16px; }
+.panel-header { margin-bottom: 12px; }
+.panel-header > div:first-child { min-width: 0; }
+
+.panel-header h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.panel-header p {
+  margin: 4px 0 0;
+  color: var(--dash-muted);
   font-size: 13px;
 }
 
-.load-error {
-  border-color: #f0c4c4;
-  background: #fff5f5;
-  color: #a33333;
+.panel-emblem { background: var(--dash-wash); color: var(--dash-green); }
+.todo-emblem { background: var(--dash-green-soft); }
+
+.todo-group h3 {
+  margin: 0;
+  padding: 6px 2px;
+  color: var(--dash-muted);
+  font-size: 13px;
+  font-weight: 700;
 }
 
-.load-error button,
-.panel-message button {
+.todo-group + .todo-group {
+  margin-top: 6px;
+  border-top: 1px solid var(--dash-divider);
+}
+
+.todo-list,
+.quick-links {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.todo-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto 45px;
+  align-items: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 4px;
+  border-radius: 7px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.todo-icon { width: 30px; height: 30px; }
+.todo-row-link:hover { background: var(--dash-wash); }
+.todo-row-link:active { background: var(--dash-green-soft); }
+
+.todo-label {
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.todo-label small {
+  display: block;
+  color: var(--dash-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.todo-count {
+  min-width: 2ch;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.todo-open {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  color: var(--dash-green);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.todo-group-state,
+.panel-message {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 8px;
+  color: var(--dash-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.todo-group-state {
+  justify-content: flex-start;
+  min-height: 33px;
+  margin: 0;
+}
+
+.todo-group-state svg { color: var(--dash-green); }
+
+.panel-message {
+  min-height: 70px;
+  margin: 0;
+  border-radius: 8px;
+  background: var(--dash-wash);
+  text-align: center;
+}
+
+.error-state {
+  background: #fff4f4;
+  color: var(--dash-danger);
+  border-radius: 8px;
+}
+
+.error-text { color: var(--dash-danger); }
+
+.retry-action {
+  min-height: 44px;
+  padding: 4px 8px;
   border: 0;
+  border-radius: 6px;
   background: transparent;
-  color: #08745a;
+  color: var(--dash-green);
   font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.retry-action:hover:not(:disabled) { background: var(--dash-green-soft); }
+.retry-action:disabled { cursor: wait; opacity: 0.7; }
+
+.range-control {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--dash-border);
+  border-radius: 9px;
+  background: var(--dash-wash);
+}
+
+.range-control button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dash-muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.range-control button:hover { color: var(--dash-green); }
+.range-control button[aria-pressed='true'] {
+  border-color: #bad8cd;
+  background: var(--dash-surface);
+  color: var(--dash-green);
+  font-weight: 700;
+  box-shadow: var(--dash-shadow);
+}
+
+.trend-metrics {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: 8px;
+  margin: 0 0 20px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--dash-wash);
+}
+
+.trend-metrics > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.trend-metrics > div + div {
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--dash-border);
+}
+
+.trend-metrics span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dash-muted);
+  font-size: 13px;
+}
+
+.legend-dot { background: var(--dash-green); }
+
+.trend-metrics strong,
+.overview-metrics dd {
+  font-size: clamp(18px, 2.6cqi, 25px);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.trend-metrics small { color: var(--dash-muted); font-size: 13px; }
+
+.trend-chart {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-rows: clamp(138px, 22cqi, 194px) auto;
+  gap: 8px 10px;
+  margin: 0 4px 0 0;
+  color: var(--dash-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-y-axis {
+  display: flex;
+  margin-block: -0.72em;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.chart-plot { position: relative; }
+.chart-plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.chart-plot line { stroke: var(--dash-border); vector-effect: non-scaling-stroke; }
+.chart-plot path { fill: var(--dash-green-soft); }
+.chart-plot polyline {
+  fill: none;
+  stroke: var(--dash-green);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-point {
+  position: absolute;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--dash-green);
+  border-radius: 50%;
+  background: var(--dash-surface);
+  transform: translate(-50%, -50%);
+}
+
+.chart-x-axis {
+  position: relative;
+  grid-column: 2;
+  min-height: 18px;
+}
+
+.chart-x-axis span { position: absolute; white-space: nowrap; }
+.tick-middle { transform: translateX(-50%); }
+.tick-end { transform: translateX(-100%); }
+.trend-panel > .panel-message { min-height: 150px; }
+
+.trend-details {
+  margin-top: 8px;
+  border-top: 1px solid var(--dash-divider);
+}
+
+.trend-details summary {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 11px 4px;
+  border-radius: 6px;
+  color: var(--dash-green);
+  font-size: 13px;
   font-weight: 650;
   cursor: pointer;
 }
 
-.load-error button:disabled,
-.panel-message button:disabled {
-  cursor: wait;
-  opacity: 0.6;
-}
-
-.summary-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.summary-item {
-  display: flex;
-  min-width: 0;
-  min-height: 105px;
-  align-items: center;
-  gap: 13px;
-  padding: 16px;
-  border: 1px solid #e1e7ee;
-  border-radius: 7px;
-  background: #fff;
-}
-
-.summary-icon,
-.todo-icon {
-  display: inline-grid;
-  flex: 0 0 40px;
-  width: 40px;
-  height: 40px;
-  place-items: center;
-  border-radius: 7px;
-}
-
-.summary-copy {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.summary-label {
-  color: #64748b;
-  font-size: 12px;
-}
-
-.summary-value {
-  color: #172033;
-  font-size: 21px;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
-.summary-copy small {
-  color: #8a96a6;
-  font-size: 11px;
-}
-
-.tone-green {
-  background: #e7f6f0;
-  color: #08745a;
-}
-
-.tone-blue {
-  background: #e9f2fb;
-  color: #286496;
-}
-
-.tone-amber {
-  background: #fff3df;
-  color: #a45c0a;
-}
-
-.tone-coral {
-  background: #fff0eb;
-  color: #bd513b;
-}
-
-.dashboard-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1.8fr) minmax(280px, 1fr);
-  gap: 14px;
-}
-
-.lower-columns {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.dashboard-panel {
-  min-width: 0;
-  padding: 18px;
-  border: 1px solid #e1e7ee;
-  border-radius: 7px;
-  background: #fff;
-}
-
-.panel-header {
-  min-height: 38px;
-  margin-bottom: 16px;
-}
-
-.panel-header h2 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-}
-
-.panel-header p {
-  font-size: 12px;
-}
-
-.panel-heading-icon {
-  flex: 0 0 auto;
-  color: #748397;
-}
-
-.range-control {
-  display: inline-flex;
-  flex: 0 0 auto;
-  padding: 3px;
-  border: 1px solid #e1e7ee;
-  border-radius: 6px;
-  background: #f7f9fb;
-}
-
-.range-control button {
-  min-width: 38px;
-  min-height: 30px;
-  padding: 4px 9px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: #64748b;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.range-control button.active {
-  background: #fff;
-  color: #08745a;
-  box-shadow: 0 1px 3px rgba(23, 32, 51, 0.12);
-}
-
-.range-control button:focus-visible,
-.todo-row:focus-visible,
-.quick-link:focus-visible,
-.icon-button:focus-visible {
-  outline: 2px solid #0f9f78;
-  outline-offset: 2px;
-}
-
-.chart-message,
-.panel-message {
-  display: flex;
-  min-height: 170px;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: #8290a1;
-  font-size: 13px;
-  text-align: center;
-}
-
-.chart-content {
-  position: relative;
-}
-
-.trend-chart {
-  display: block;
+.trend-details table {
   width: 100%;
-  height: 240px;
-  overflow: visible;
-}
-
-.trend-chart line {
-  stroke: #e8edf2;
-  stroke-width: 1;
-}
-
-.trend-chart > text {
-  fill: #8a96a6;
-  font-size: 10px;
-}
-
-.trend-chart .axis-label {
-  fill: #69788a;
-  font-size: 11px;
-}
-
-.trend-chart polyline {
-  fill: none;
-  stroke: #0f9f78;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 2.5;
-}
-
-.trend-chart circle {
-  fill: #fff;
-  stroke: #0f9f78;
-  stroke-width: 2;
-}
-
-.empty-range {
-  position: absolute;
-  inset: 72px 0 auto;
-  color: #9aa5b3;
-  font-size: 12px;
-  text-align: center;
-  pointer-events: none;
-}
-
-.trend-footer {
-  display: flex;
-  min-height: 40px;
-  align-items: center;
-  gap: 9px;
-  padding-top: 11px;
-  border-top: 1px solid #edf0f4;
-  color: #69788a;
-  font-size: 12px;
-}
-
-.trend-footer strong {
-  color: #172033;
+  border-collapse: collapse;
+  table-layout: fixed;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 
-.legend-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 5px;
-  border-radius: 50%;
-  background: #0f9f78;
-}
-
-.trend-divider {
-  width: 1px;
-  height: 16px;
-  margin: 0 4px;
-  background: #dce3ea;
-}
-
-.todo-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.todo-row {
-  display: flex;
-  min-width: 0;
-  min-height: 56px;
-  align-items: center;
-  gap: 11px;
-  padding: 7px 2px;
-  border: 0;
-  border-bottom: 1px solid #edf0f4;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-}
-
-.todo-row:last-child {
-  border-bottom: 0;
-}
-
-.todo-row:not(:disabled) {
-  cursor: pointer;
-}
-
-.todo-row:not(:disabled):hover .todo-label,
-.quick-link:hover span {
-  color: #08745a;
-}
-
-.todo-row:disabled {
-  cursor: default;
-}
-
-.todo-icon {
-  flex-basis: 34px;
-  width: 34px;
-  height: 34px;
-}
-
-.todo-label {
-  min-width: 0;
-  flex: 1;
-  overflow-wrap: anywhere;
-  color: #465568;
-  font-size: 13px;
-}
-
-.todo-count {
-  min-width: 26px;
-  color: #172033;
-  font-size: 15px;
-  font-variant-numeric: tabular-nums;
+.trend-details th,
+.trend-details td {
+  padding: 6px 4px;
+  border-top: 1px solid var(--dash-divider);
   text-align: right;
+  overflow-wrap: anywhere;
 }
 
-.todo-arrow,
-.quick-link-arrow {
-  flex: 0 0 auto;
-  color: #9aa5b3;
-}
+.trend-details th:first-child { width: 28%; text-align: left; }
+.trend-details thead th { color: var(--dash-muted); }
+.trend-details tbody th { font-weight: 500; }
 
-.staff-metrics,
-.product-metrics {
+.overview-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
 }
 
-.staff-metrics > div,
-.product-metrics > div {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 7px;
-  padding: 7px 14px;
-  border-right: 1px solid #edf0f4;
-}
+.overview-metrics > div { min-width: 0; padding: 6px 0; }
+.overview-metrics > div + div { border-inline-start: 1px solid var(--dash-divider); padding-inline-start: 8px; }
+.overview-metrics dt { color: var(--dash-muted); font-size: 13px; }
+.overview-metrics dd { margin: 4px 0 0; font-weight: 700; }
 
-.staff-metrics > div:first-child,
-.product-metrics > div:first-child {
-  padding-left: 0;
-}
-
-.staff-metrics > div:last-child,
-.product-metrics > div:last-child {
-  padding-right: 0;
-  border-right: 0;
-}
-
-.staff-metrics span,
-.product-metrics span {
-  color: #718096;
-  font-size: 12px;
-}
-
-.staff-metrics strong,
-.product-metrics strong {
-  color: #172033;
-  font-size: 22px;
-  font-variant-numeric: tabular-nums;
-}
-
-.error-text {
-  color: #a33333;
-}
-
-.product-bar-list {
-  display: grid;
-  gap: 12px;
-  margin-top: 18px;
-}
-
-.product-bar-row {
-  display: grid;
-  grid-template-columns: 62px minmax(0, 1fr) 36px;
-  gap: 10px;
-  align-items: center;
-  font-size: 12px;
-  color: #64748b;
-}
-
-.product-bar-row strong {
-  text-align: right;
-  color: #172033;
-  overflow-wrap: anywhere;
-}
-
-.product-bar-track {
-  height: 6px;
+.product-track {
   overflow: hidden;
-  border-radius: 3px;
-  background: #edf0f4;
+  height: 6px;
+  margin-block: 12px 8px;
+  border-radius: 5px;
+  background: var(--dash-divider);
 }
 
-.product-bar-track > span {
-  display: block;
-  height: 100%;
-  background: currentColor;
-}
+.product-track span { display: block; height: 100%; background: var(--dash-green); }
 
 .quick-links {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
 }
 
 .quick-link {
   display: flex;
   min-width: 0;
-  min-height: 42px;
+  min-height: 44px;
   align-items: center;
-  gap: 9px;
-  padding: 8px 10px;
-  border: 1px solid #e1e7ee;
-  border-radius: 5px;
-  background: #fff;
-  color: #64748b;
-  cursor: pointer;
-  text-align: left;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  color: var(--dash-ink);
+  font-size: 13px;
+  font-weight: 550;
+  text-decoration: none;
 }
 
-.quick-link > svg:first-child {
-  flex: 0 0 auto;
-  color: #08745a;
+.quick-link svg { flex: none; color: var(--dash-green); }
+.quick-link span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.quick-link:hover { background: var(--dash-wash); color: var(--dash-green); }
+.quick-link-arrow { margin-inline-start: auto; }
+
+.todo-row-link:focus-visible,
+.quick-link:focus-visible,
+.range-control button:focus-visible,
+.retry-action:focus-visible,
+.trend-details summary:focus-visible {
+  outline: 2px solid var(--dash-green);
+  outline-offset: 2px;
 }
 
-.quick-link span {
-  min-width: 0;
-  flex: 1;
-  overflow-wrap: anywhere;
-  color: #465568;
-  font-size: 12px;
+.hero-action,
+.todo-row-link,
+.quick-link,
+.range-control button,
+.retry-action {
+  touch-action: manipulation;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
-.quick-link:hover {
-  border-color: #a9e5d2;
-  background: #f7fcfa;
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-@keyframes spin {
-  to { transform: rotate(360deg); }
+.spinning { animation: dashboard-spin 0.9s linear infinite; }
+@keyframes dashboard-spin { to { transform: rotate(360deg); } }
+
+@container dashboard (min-width: 560px) {
+  .lower-columns { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
 }
 
-@media (max-width: 1000px) {
-  .summary-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@container dashboard (min-width: 820px) {
+  .dashboard-header { padding: 24px 28px; }
+  .summary-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .summary-grid,
+  .dashboard-columns { gap: 16px; }
+  .summary-item { padding: 14px 16px; }
+  .dashboard-panel { padding: 18px; }
+  .work-grid { grid-template-columns: minmax(300px, 0.95fr) minmax(0, 1.25fr); }
+}
+
+@media (min-width: 1080px) {
+  .dashboard-page { row-gap: 12px; }
+}
+
+@container dashboard (min-width: 1040px) {
+  .dashboard-header { padding: 12px 20px; }
+  .hero-copy {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    gap: 4px 16px;
   }
+  .hero-eyebrow { grid-column: 1 / -1; margin: 0; }
+  .dashboard-header h1 { font-size: 30px; }
+  .hero-meta { margin: 0; }
 
-  .dashboard-columns {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 620px) {
-  .dashboard-page {
-    gap: 12px;
-  }
-
-  .dashboard-header h1 {
-    font-size: 19px;
-  }
-
-  .summary-grid {
-    gap: 8px;
-  }
+  .summary-grid,
+  .dashboard-columns { gap: 12px; }
 
   .summary-item {
-    min-height: 94px;
-    gap: 9px;
-    padding: 11px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 12px;
+    padding: 10px 14px;
   }
+  .summary-top { display: contents; }
+  .summary-icon { grid-area: 1 / 2 / 4 / 3; align-self: center; }
+  .summary-label,
+  .summary-value,
+  .summary-detail { grid-column: 1; }
 
-  .summary-icon {
-    flex-basis: 34px;
-    width: 34px;
-    height: 34px;
+  .dashboard-panel { padding: 14px; }
+  .panel-header { margin-bottom: 8px; }
+
+  .todo-group {
+    display: grid;
+    grid-template-columns: 76px minmax(0, 1fr);
+    align-items: start;
+    gap: 8px;
   }
+  .todo-group h3 { padding: 12px 2px; }
+  .todo-group + .todo-group { margin-top: 4px; padding-top: 4px; }
+  .todo-row { min-height: 44px; }
+  .todo-group-state { min-height: 44px; }
 
-  .summary-value {
-    font-size: 17px;
-  }
-
-  .dashboard-panel {
-    padding: 14px;
-  }
-
-  .trend-chart {
-    height: 210px;
-  }
-
-  .trend-footer {
+  .trend-metrics { margin-bottom: 12px; padding: 8px 12px; }
+  .trend-metrics > div {
+    display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    align-items: baseline;
+    gap: 2px 12px;
   }
+  .trend-chart { grid-template-rows: clamp(136px, 18dvh, 216px) auto; }
+  .trend-details { margin-top: 4px; }
+
+  .lower-columns:has(> :nth-child(3)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.45fr);
+  }
+  .quick-links { grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); }
+}
+
+@container dashboard (max-width: 330px) {
+  .dashboard-header,
+  .dashboard-panel { padding: 12px; }
+  .summary-item { padding: 8px; }
+  .summary-icon { width: 30px; height: 30px; }
+  .todo-row { gap: 6px; }
+  .todo-count { padding-inline: 6px; }
+  .quick-link-arrow { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .spinning {
-    animation: none;
-  }
+  .spinning { animation: none; }
+
+  .hero-action,
+  .todo-row-link,
+  .quick-link,
+  .range-control button,
+  .retry-action { transition: none; }
 }
 </style>

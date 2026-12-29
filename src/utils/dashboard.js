@@ -54,6 +54,29 @@ export const sumOrderAmounts = orders => orders.reduce(
   (sum, order) => sum.plus(getOrderAmount(order)), new Decimal(0)
 ).toDecimalPlaces(2).toNumber()
 
+const salesTodo = (mode, label, matches) => ({
+  mode,
+  label,
+  // The logistics list also contains standalone shipments, which are not sales orders.
+  matches: order => !order.shipmentId && matches(order)
+})
+
+const salesTodos = {
+  pending: salesTodo('finance', '待处理订单', order => order.status === 'pending'),
+  logistics: salesTodo('logistics', '待补充物流', order => order.status === 'completed'),
+  audit: salesTodo('finance', '待过账销售单', order => (
+    order.status === 'shipped' && Number(order.audit_state) === 0
+    && String(order.order_number || '').trim()
+    && Array.isArray(order.order_goods) && order.order_goods.length > 0
+  ))
+}
+
+export function getDashboardSalesTodo(type, mode) {
+  if (typeof type !== 'string' || !Object.hasOwn(salesTodos, type)) return null
+  const todo = salesTodos[type]
+  return todo.mode === mode ? todo : null
+}
+
 export function getOrderGroups(orders, now) {
   const today = dateKey(now)
   const month = today.slice(0, 7)
@@ -62,13 +85,9 @@ export function getOrderGroups(orders, now) {
       const date = getOrderDate(order)
       return date && dateKey(date) === today
     }),
-    pending: orders.filter(order => order.status === 'pending'),
-    logistics: orders.filter(order => order.status === 'completed'),
-    audit: orders.filter(order => (
-      order.status === 'shipped' && Number(order.audit_state) === 0
-      && String(order.order_number || '').trim()
-      && Array.isArray(order.order_goods) && order.order_goods.length > 0
-    )),
+    pending: orders.filter(salesTodos.pending.matches),
+    logistics: orders.filter(salesTodos.logistics.matches),
+    audit: orders.filter(salesTodos.audit.matches),
     completed: orders.filter(order => {
       if (!['completed', 'shipped'].includes(order.status)) return false
       const date = parseDashboardDate(order.completed_date || order.shipped_date)

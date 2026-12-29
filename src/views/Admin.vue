@@ -396,7 +396,10 @@
       <main
         ref="mainContentRef"
         class="main-content"
-        :class="{ 'purchase-list-content': route.meta.documentForm || ['/admin/purchase/suppliers', '/admin/purchase/orders', '/admin/purchase/inbound'].includes(route.path) }"
+        :class="{
+          'dashboard-content': route.name === 'admin-dashboard',
+          'purchase-list-content': route.meta.documentForm || ['/admin/purchase/suppliers', '/admin/purchase/orders', '/admin/purchase/inbound'].includes(route.path)
+        }"
         @scroll.passive="handleStickyPanelScroll"
       >
         <router-view v-slot="{ Component }">
@@ -2431,6 +2434,12 @@ const logout = async () => {
 
 .main-content.purchase-list-content {
   padding: 4px;
+}
+
+@media (min-width: 781px) {
+  .main-content.dashboard-content {
+    padding: 12px 16px;
+  }
 }
 
 /* 响应式 */
