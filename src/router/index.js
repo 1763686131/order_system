@@ -206,15 +206,13 @@ const routes = [
       {
         path: 'stock/in/new/:type',
         name: 'admin-stock-in-new',
-        component: () => import('@/views/admin/inventory/InventoryInboundEntry.vue'),
-        props: route => ({ mode: 'create', type: route.params.type }),
-        meta: { requiresAuth: true, inventoryInboundEntry: true, permission: 'admin.inventory.stock_inbound.create' }
+        redirect: { name: 'admin-stock-in', params: {} }
       },
       {
         path: 'stock/in/:id/edit',
         name: 'admin-stock-in-edit',
         component: () => import('@/views/admin/inventory/InventoryInboundEntry.vue'),
-        props: route => ({ mode: 'edit', id: route.params.id }),
+        props: true,
         meta: { requiresAuth: true, inventoryInboundEntry: true, permission: 'admin.inventory.stock_inbound.edit' }
       },
       {

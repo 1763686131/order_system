@@ -405,7 +405,6 @@
             :key="contentRouteKey"
             ref="activeContentRef"
             @close="handleDocumentClose"
-            @create="handleStockRecordCreate"
             @edit="handleStockRecordEdit"
             @view-detail="handleStockRecordViewDetail"
             @red-flush="handleStockRecordRedFlush"
@@ -755,15 +754,6 @@ const handleRefresh = () => {
   if (window.refreshUnifiedOrderList) {
     window.refreshUnifiedOrderList()
   }
-}
-
-const handleStockRecordCreate = ({ mode, type } = {}) => {
-  if (mode === 'OUTBOUND') {
-    router.push('/admin/sales/create')
-    return
-  }
-  if (mode !== 'INBOUND' || !['raw-material', 'finished-product'].includes(type)) return
-  return router.push({ name: 'admin-stock-in-new', params: { type } })
 }
 
 const handleStockRecordEdit = record => {
@@ -1156,10 +1146,6 @@ const currentMenuLabel = computed(() => {
 
 const desktopMenuLabel = computed(() => {
   if (route.name === 'admin-finance-debt-details') return `财务/${route.params.type === 'payable' ? '应付' : '应收'}欠款/欠款详情`
-  if (route.name === 'admin-stock-in-new') {
-    const typeLabel = route.params.type === 'raw-material' ? '原材料' : route.params.type === 'finished-product' ? '成品' : ''
-    return `库存/新增${typeLabel}入库单`
-  }
   if (route.name === 'admin-stock-in-edit') return '库存/修改成品入库单'
   if (currentPath.value.startsWith('/admin/purchase/orders/')) {
     if (route.query.sourceType === 'warehouse-inbound') return '采购/审核独立入库'

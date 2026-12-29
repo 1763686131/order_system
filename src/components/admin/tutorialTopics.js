@@ -8,18 +8,17 @@ const formModal = { layer: 2147483000 }
 const mobileModal = { layer: 100001 }
 const bankModal = { layer: 100000 }
 
-const productSteps = [
+const productSteps = inboundHint => [
   action('product-add', '打开物品表单', '点击高亮的新增按钮，或点击引导的「下一步」。'),
   step('product-stores', '选择可用门店', '勾选可使用该物品的门店。列表为空时，请先新建并启用门店。'),
   step('product-warehouse', '选择仓库和分类', '选择门店所属的仓库，再选分类。没有可用选项时，先在「仓库管理」添加仓库和分类。'),
   step('product-name', '填写物品名称', '名称必填。编号、型号编码和备注按实际情况填写。'),
   step('product-unit', '设置基本计量单位', '点击单位名称选中。没有对应单位时，可点「＋ 新增」添加。'),
-  step('product-save', '保存物品档案', '点击「保存」。需要登记库存数量时，再从「新建入库单」开始。')
+  step('product-save', '保存物品档案', `点击「保存」。${inboundHint}`)
 ]
 
 const purchaseOrderForm = { routeName: 'admin-purchase-order-create' }
 const inboundForm = { routeName: 'admin-purchase-inbound-create' }
-const inventoryInboundForm = { routeName: 'admin-stock-in-new' }
 const salesForm = { routeName: 'admin-sales-create' }
 
 const salesEntry = action('sales-add', '进入新增订单', '点击高亮的新增按钮，或点击引导的「下一步」。')
@@ -85,7 +84,7 @@ export const tutorialTopics = [
     location: '库存 → 成品库存',
     routeName: 'admin-inventory',
     permissions: [permissions.INVENTORY.PRODUCTS],
-    steps: productSteps
+    steps: productSteps('采购到货请到「采购 → 采购执行 → 实收入库」登记；生产完工请到「库存 → 入库记录」补齐关联的成品入库单。')
   },
   {
     id: 'material',
@@ -94,7 +93,7 @@ export const tutorialTopics = [
     location: '库存 → 原材料库存',
     routeName: 'admin-inventory-materials',
     permissions: [permissions.INVENTORY.MATERIALS],
-    steps: productSteps
+    steps: productSteps('没有采购订单的原材料到货，请到「采购 → 采购执行 → 实收入库」点击「新增独立入库」；已有采购订单时，按订单登记收货。')
   },
   {
     id: 'supplier',
@@ -143,24 +142,11 @@ export const tutorialTopics = [
     routeName: 'admin-purchase-inbound',
     permissions: [permissions.PURCHASE.INBOUND],
     steps: [
-      action('purchase-inbound-add', '打开独立入库单', '无采购订单的到货可在采购执行点击「新增独立入库」。有采购订单时，打开「实收入库」中的订单收货记录。'),
+      action('purchase-inbound-add', '打开独立入库单', '无采购订单的到货，在「实收入库」点击「新增独立入库」。有采购订单时，打开该订单登记收货。'),
       step('document-store', '选择门店和仓库', '按实际到货选择门店、仓库和入库日期。页面提供「入库类型」时，按成品或原材料切换。', inboundForm),
       step('document-product', '选择入库物品', '从明细下拉列表选中物品。需要多条时，可用行首的「＋」添加明细。', inboundForm),
       step('document-batch', '填写实收数量和批次号', '逐行填写本次实收数量和批次号，货位编码按实际情况填写。', inboundForm),
       step('document-save', '提交采购审核', '提交后，采购人员在采购订单中补齐采购信息并审核。审核通过后生成正式订单并入库。', inboundForm)
-    ]
-  },
-  {
-    id: 'stock-inbound',
-    title: '新建入库单（库存记录）',
-    location: '库存 → 入库记录',
-    routeName: 'admin-stock-in',
-    permissions: [permissions.INVENTORY.STOCK_IN, 'admin.inventory.stock_inbound.create'],
-    steps: [
-      action('stock-in-add', '进入材料入库新建页', '在入库记录页点击「新增原材料入库单」。'),
-      step('stock-in-warehouse', '填写单据基本信息', '核对单据日期、门店和目标仓库。材料单选择供应商，成品单可选择生产车间。', inventoryInboundForm),
-      step('stock-in-product', '填写入库明细', '按编码、名称或型号搜索物料，再填写大于 0 的实收数量和批次号。点行首「＋」可以插入一行。', inventoryInboundForm),
-      step('stock-in-submit', '提交入库单审核', '「暂存草稿」只保留在当前会话；「提交审核」才登记待审核单据，审核通过后增加库存。', inventoryInboundForm)
     ]
   },
   {

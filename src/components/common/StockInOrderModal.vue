@@ -25,7 +25,7 @@
         <small v-if="errors.storeId" class="field-error">{{ errors.storeId }}</small>
       </div>
       <div class="field-stack">
-        <label class="form-field" :class="{ invalid: errors.warehouseId }" :data-tutorial-target="!isEdit ? 'stock-in-warehouse' : undefined">
+        <label class="form-field" :class="{ invalid: errors.warehouseId }">
           <span>目标仓库 <em>*</em></span>
           <select v-model="form.warehouseId" :disabled="saving || loadingOptions" @change="handleWarehouseChange">
             <option value="">请选择仓库</option>
@@ -107,7 +107,7 @@
                   <button type="button" class="row-button remove" :aria-label="`删除第 ${index + 1} 行`" title="删除此行" :disabled="saving" @click="removeRow(index)"><Trash2 :size="14" aria-hidden="true" /></button>
                 </div>
               </td>
-              <td :data-tutorial-target="!isEdit && index === 0 ? 'stock-in-product' : undefined">
+              <td>
                 <button type="button" class="product-trigger" :class="{ 'has-product': row.productId }" :data-inbound-product-key="row._key"
                   :aria-label="`第 ${index + 1} 行选择${isRawMaterial ? '物料' : '商品'}${row.name ? `（${row.name}）` : ''}`"
                   :aria-expanded="pickerRowKey === row._key" aria-haspopup="dialog" :aria-controls="pickerRowKey === row._key ? `${modalTitleId}-picker` : undefined"
@@ -209,7 +209,7 @@
       <div class="footer-actions">
         <button type="button" class="btn" :disabled="saving || loadingOptions" @click="requestClose">取消 / 关闭</button>
         <button v-if="canSave" type="button" class="btn secondary" :disabled="saving || loadingOptions" @click="saveDraftLocal">暂存草稿</button>
-        <button v-if="canSave" type="button" class="btn primary" :disabled="saving || loadingOptions" :data-tutorial-target="!isEdit ? 'stock-in-submit' : undefined" @click="submitReview">
+        <button v-if="canSave" type="button" class="btn primary" :disabled="saving || loadingOptions" @click="submitReview">
           {{ saving ? '处理中…' : '提交审核' }}
         </button>
       </div>

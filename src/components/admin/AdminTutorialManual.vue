@@ -139,7 +139,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { Box, Check, CircleCheck, CreditCard, Download, FileText, Info, Moon, Search, Sun, UserRoundPlus, X } from '@lucide/vue'
+import { Check, CircleCheck, CreditCard, Download, FileText, Info, Moon, Search, Sun, UserRoundPlus, X } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import TutorialManualTopic from './TutorialManualTopic.vue'
@@ -154,14 +154,13 @@ const primaryTopicGroups = [
   { id: 'sale', ids: ['sale'] },
 ]
 const advancedTopicGroups = [
-  { title: '采购与入库', ids: ['supplier', 'purchase-order', 'purchase-inbound', 'stock-inbound'] },
+  { title: '采购与入库', ids: ['supplier', 'purchase-order', 'purchase-inbound'] },
   { title: '财务管理', ids: ['bank-account'] },
 ]
 const advancedTopicIcons = {
   supplier: UserRoundPlus,
   'purchase-order': FileText,
   'purchase-inbound': Download,
-  'stock-inbound': Box,
   'bank-account': CreditCard,
 }
 const themeKey = 'admin-tutorial-manual-theme'

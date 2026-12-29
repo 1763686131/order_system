@@ -12,7 +12,7 @@
             <input
               v-model.trim="searchDraft.documentNo"
               type="search"
-              :placeholder="`请输入${documentLabel}编号`"
+              :placeholder="isOutbound ? '请输入出库编号' : '请输入入库单号或原材料出库单号'"
             />
           </span>
         </label>
@@ -162,31 +162,6 @@
               <path d="M5 21h14"></path>
             </svg>
             导出 Excel
-          </button>
-          <button
-            v-if="!isOutbound && canCreate"
-            class="button button-primary create-button"
-            type="button"
-            data-tutorial-target="stock-in-add"
-            @click="handleCreate('raw-material')"
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M12 5v14"></path>
-              <path d="M5 12h14"></path>
-            </svg>
-            新增原材料入库单
-          </button>
-          <button
-            v-if="!isOutbound && canCreate"
-            class="button button-secondary create-button"
-            type="button"
-            @click="handleCreate('finished-product')"
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M12 5v14"></path>
-              <path d="M5 12h14"></path>
-            </svg>
-            新增成品入库单
           </button>
         </div>
       </header>
@@ -547,7 +522,6 @@ const props = defineProps({
 })
 
 const emit = defineEmits([
-  'create',
   'edit',
   'view-detail',
   'red-flush',
@@ -656,7 +630,6 @@ const userStore = useUserStore()
 const permissionPrefix = computed(() => isOutbound.value ? 'admin.inventory.stock_outbound' : 'admin.inventory.stock_inbound')
 const canExport = computed(() => userStore.hasPerm(`${permissionPrefix.value}.export`))
 const canPrint = computed(() => userStore.hasPerm(`${permissionPrefix.value}.print`))
-const canCreate = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.create'))
 const canEdit = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.edit'))
 const canAudit = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.audit'))
 const canReverseAudit = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.reverse_audit'))
@@ -969,6 +942,7 @@ const filteredRecords = computed(() => {
   return records.value.filter(record => {
     const date = dateOnly(record.documentDate)
     const matchesDocument = !keyword || record.documentNo.toLowerCase().includes(keyword)
+      || (!isOutbound.value && record.sourceMaterialOutboundNo.toLowerCase().includes(keyword))
     const matchesStart = !appliedSearch.startDate || (date && date >= appliedSearch.startDate)
     const matchesEnd = !appliedSearch.endDate || (date && date <= appliedSearch.endDate)
     const warehouseKeyword = appliedSearch.warehouse.toLowerCase()
@@ -1141,11 +1115,6 @@ const loadRecords = async () => {
   } finally {
     if (token === loadToken && currentMode === props.mode) loading.value = false
   }
-}
-
-const handleCreate = type => {
-  if (isOutbound.value || !canCreate.value) return
-  emit('create', { mode: props.mode, type: type || 'raw-material' })
 }
 
 const canEditProductionRecord = record => !isOutbound.value && canEdit.value
@@ -2537,8 +2506,7 @@ svg {
     width: 100%;
   }
 
-  .toolbar-actions .export-button,
-  .toolbar-actions .create-button {
+  .toolbar-actions .export-button {
     flex: 1;
   }
 

@@ -11,7 +11,7 @@
 
     <div v-if="loading" class="entry-state" role="status">正在加载入库单…</div>
     <div v-else-if="loadError" class="entry-state entry-error" role="alert">{{ loadError }}</div>
-    <StockInOrderModal v-else-if="entry" :key="entryKey" ref="form" @close="goBack" />
+    <StockInOrderModal v-else-if="entry" :key="id" ref="form" @close="goBack" />
   </div>
 </template>
 
@@ -24,23 +24,17 @@ import { useUserStore } from '@/stores/user'
 import { canAccessScope } from '@/utils/accessControl'
 
 const props = defineProps({
-  mode: { type: String, required: true },
-  type: String,
-  id: String
+  id: { type: String, required: true }
 })
 
-const labels = new Map([['raw-material', '原材料'], ['finished-product', '成品']])
 const router = useRouter()
 const userStore = useUserStore()
 const controller = new AbortController()
 const form = ref(null)
 const entry = ref(null)
-const loading = ref(props.mode === 'edit')
+const loading = ref(true)
 const loadError = ref('')
-const pageTitle = computed(() => props.mode === 'edit'
-  ? (entry.value?.data.needsCompletion ? '补齐成品入库单' : '修改成品入库单')
-  : `新建${labels.get(props.type) || ''}入库单`)
-const entryKey = computed(() => props.mode === 'edit' ? `edit:${props.id}` : `new:${props.type}`)
+const pageTitle = computed(() => entry.value?.data.needsCompletion ? '补齐成品入库单' : '修改成品入库单')
 
 function goBack() {
   return router.replace({ name: 'admin-stock-in' })
@@ -48,37 +42,32 @@ function goBack() {
 
 async function loadEntry() {
   try {
-    if (props.mode === 'create') {
-      if (!labels.has(props.type)) throw new Error('无效的入库类型，请返回入库单据后重试。')
-      entry.value = { type: props.type, mode: 'create' }
-    } else {
-      const id = Number(props.id)
-      if (!/^[1-9]\d*$/.test(props.id || '') || !Number.isSafeInteger(id)) {
-        throw new Error('无效的入库单编号，请返回入库单据后重试。')
-      }
-      const data = await request.get(`/stock-inbounds/${id}`, { signal: controller.signal })
-      if (controller.signal.aborted) return
-      if (!data || Number(data.id) !== id) throw new Error('未找到该入库单。')
-
-      if (!['draft', 'pending', 'reviewing'].includes(data.status)
-          || data.type !== 'finished-product' || data.documentSource !== 'production'
-          || data.purchaseOrderId || data.procurementAuditedAt || Number(data.payableCount) > 0) {
-        throw new Error('只有尚未审核且不关联采购订单的成品生产入库单可以在这里修改。')
-      }
-
-      const itemWarehouses = (Array.isArray(data.items) ? data.items : [])
-        .map(item => item.warehouseId || data.warehouseId)
-      const unassigned = data.needsCompletion === true && data.sourceMaterialOutboundId && !data.warehouseId
-      const warehouseIds = data.sourceMaterialOutboundId
-        ? [data.warehouseId, ...itemWarehouses].filter(Boolean)
-        : (itemWarehouses.length ? itemWarehouses : [data.warehouseId])
-      if (!canAccessScope(userStore, 'store', data.storeId)
-          || (!unassigned && !warehouseIds.length)
-          || warehouseIds.some(warehouseId => !canAccessScope(userStore, 'warehouse', warehouseId))) {
-        throw new Error('无权访问该入库单所属门店或仓库。')
-      }
-      entry.value = { type: data.type, mode: 'edit', data }
+    const id = Number(props.id)
+    if (!/^[1-9]\d*$/.test(props.id || '') || !Number.isSafeInteger(id)) {
+      throw new Error('无效的入库单编号，请返回入库单据后重试。')
     }
+    const data = await request.get(`/stock-inbounds/${id}`, { signal: controller.signal })
+    if (controller.signal.aborted) return
+    if (!data || Number(data.id) !== id) throw new Error('未找到该入库单。')
+
+    if (!['draft', 'pending', 'reviewing'].includes(data.status)
+        || data.type !== 'finished-product' || data.documentSource !== 'production'
+        || data.purchaseOrderId || data.procurementAuditedAt || Number(data.payableCount) > 0) {
+      throw new Error('只有尚未审核且不关联采购订单的成品生产入库单可以在这里修改。')
+    }
+
+    const itemWarehouses = (Array.isArray(data.items) ? data.items : [])
+      .map(item => item.warehouseId || data.warehouseId)
+    const unassigned = data.needsCompletion === true && data.sourceMaterialOutboundId && !data.warehouseId
+    const warehouseIds = data.sourceMaterialOutboundId
+      ? [data.warehouseId, ...itemWarehouses].filter(Boolean)
+      : (itemWarehouses.length ? itemWarehouses : [data.warehouseId])
+    if (!canAccessScope(userStore, 'store', data.storeId)
+        || (!unassigned && !warehouseIds.length)
+        || warehouseIds.some(warehouseId => !canAccessScope(userStore, 'warehouse', warehouseId))) {
+      throw new Error('无权访问该入库单所属门店或仓库。')
+    }
+    entry.value = { type: data.type, mode: 'edit', data }
     loading.value = false
     await nextTick()
     if (!controller.signal.aborted) await form.value?.open(entry.value)
