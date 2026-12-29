@@ -470,6 +470,7 @@ import LogisticsCopySettingsDialog from '@/components/admin/LogisticsCopySetting
 
 const router = useRouter()
 const route = useRoute()
+const finishedProductInboundPath = '/admin/inventory/finished-product-inbounds'
 const contentRouteKey = computed(() => {
   if (route.meta.documentForm || route.meta.financeStatement) return route.fullPath
   if (route.meta.inventoryInboundEntry || route.meta.inventoryOutboundEntry) return route.path
@@ -758,7 +759,7 @@ const handleRefresh = () => {
 
 const handleStockRecordEdit = record => {
   if (!record?.id || !['pending', 'incomplete'].includes(record.status)) return
-  return router.push({ name: 'admin-stock-in-edit', params: { id: record.id } })
+  return router.push({ name: 'admin-inventory-finished-product-inbound-edit', params: { id: record.id } })
 }
 
 const handleStockRecordViewDetail = () => {
@@ -875,8 +876,8 @@ const allMenuItems = [
         permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.TRANSFERS
       },
       {
-        label: '入库记录',
-        path: '/admin/stock/in',
+        label: '产成品入库',
+        path: finishedProductInboundPath,
         permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.STOCK_IN
       },
       {
@@ -1092,7 +1093,7 @@ const isChildActive = (children) => {
 
 const currentPath = computed(() => route.name === 'admin-finance-debt-details'
   ? `/admin/finance/${route.params.type === 'payable' ? 'payables' : 'receivables'}`
-  : route.meta.inventoryInboundEntry ? '/admin/stock/in'
+  : route.meta.inventoryInboundEntry || route.name === 'admin-inventory-finished-product-inbounds' ? finishedProductInboundPath
     : route.meta.inventoryOutboundEntry ? '/admin/inventory/material-outbounds'
       : /^\/admin\/hr\/qualifications(\/|$)/.test(route.path) ? '/admin/hr/qualifications'
         : route.path)
@@ -1147,7 +1148,7 @@ const currentMenuLabel = computed(() => {
 
 const desktopMenuLabel = computed(() => {
   if (route.name === 'admin-finance-debt-details') return `财务/${route.params.type === 'payable' ? '应付' : '应收'}欠款/欠款详情`
-  if (route.name === 'admin-stock-in-edit') return '库存/修改成品入库单'
+  if (route.name === 'admin-inventory-finished-product-inbound-edit') return '库存/修改成品入库单'
   if (route.name === 'admin-inventory-material-outbound-new') return '库存/新增原材料出库单'
   if (route.name === 'admin-inventory-material-outbound-edit') return '库存/修改原材料出库单'
   if (currentPath.value.startsWith('/admin/purchase/orders/')) {

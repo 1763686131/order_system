@@ -296,8 +296,8 @@ PERMISSION_MODULES = [
             },
             {
                 "code": ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stock_in"],
-                "name": "访问入库记录",
-                "description": "显示并访问入库记录",
+                "name": "访问产成品入库",
+                "description": "显示并访问「库存 → 产成品入库」",
             },
             {
                 "code": ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["stock_out"],

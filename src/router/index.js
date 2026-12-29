@@ -211,23 +211,32 @@ const routes = [
         meta: { requiresAuth: true }
       },
       {
+        path: 'inventory/finished-product-inbounds',
+        name: 'admin-inventory-finished-product-inbounds',
+        component: () => import('@/views/admin/inventory/FinishedProductInboundList.vue'),
+        meta: { requiresAuth: true }
+      },
+      {
+        path: 'inventory/finished-product-inbounds/:id/edit',
+        name: 'admin-inventory-finished-product-inbound-edit',
+        component: () => import('@/views/admin/inventory/InventoryInboundEntry.vue'),
+        props: true,
+        meta: { requiresAuth: true, inventoryInboundEntry: true, permission: 'admin.inventory.stock_inbound.edit' }
+      },
+      {
         path: 'stock/in',
         name: 'admin-stock-in',
-        component: () => import('@/views/admin/products/StockRecordList.vue'),
-        props: { mode: 'INBOUND' },
-        meta: { requiresAuth: true }
+        redirect: { name: 'admin-inventory-finished-product-inbounds' }
       },
       {
         path: 'stock/in/new/:type',
         name: 'admin-stock-in-new',
-        redirect: { name: 'admin-stock-in', params: {} }
+        redirect: { name: 'admin-inventory-finished-product-inbounds', params: {} }
       },
       {
         path: 'stock/in/:id/edit',
         name: 'admin-stock-in-edit',
-        component: () => import('@/views/admin/inventory/InventoryInboundEntry.vue'),
-        props: true,
-        meta: { requiresAuth: true, inventoryInboundEntry: true, permission: 'admin.inventory.stock_inbound.edit' }
+        redirect: { name: 'admin-inventory-finished-product-inbound-edit' }
       },
       {
         path: 'stock/out',
@@ -617,7 +626,7 @@ router.beforeEach(async (to) => {
     }
     if (payable && !userStore.hasPerm('admin.finance.supplier_statement.read')) return { name: listName, replace: true }
   }
-  const adminPermission = getAdminRoutePermission(to.meta.inventoryInboundEntry ? '/admin/stock/in' : to.path)
+  const adminPermission = getAdminRoutePermission(to.path)
   const canAccessNestedFinance = (
     to.path === '/admin/finance/supplier-payments' && to.query.tab === 'refund'
     && userStore.hasPerm('admin.route.finance.supplier_refunds')

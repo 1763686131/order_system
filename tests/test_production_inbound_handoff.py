@@ -161,7 +161,11 @@ class ProductionInboundHandoffTests(unittest.TestCase):
         notices = self.notices(inbound_id)
         self.assertEqual([(r["recipient_employee_id"], r["title"]) for r in notices],
                          [(self.editor["employeeId"], "生产完工入库单待补齐")])
-        self.assertEqual(json.loads(notices[0]["target_json"])["query"]["documentId"], str(inbound_id))
+        expected_target = {
+            "name": "admin-inventory-finished-product-inbounds",
+            "query": {"documentId": str(inbound_id), "documentNo": shell["documentNo"]},
+        }
+        self.assertEqual(json.loads(notices[0]["target_json"]), expected_target)
 
         self.principal = self.other_store
         self.assertEqual(self.call("GET", "/stock-inbounds?businessType=production"), [])
@@ -179,10 +183,12 @@ class ProductionInboundHandoffTests(unittest.TestCase):
         submitted = self.fill(inbound_id, version=shell["version"])["stockIn"]
         self.assertEqual((submitted["status"], submitted["needsCompletion"], submitted["totalQuantity"]), ("draft", False, 3))
         self.assertEqual(self.balance("finished-product"), 0)
-        self.assertEqual([(r["recipient_employee_id"], r["title"], r["status"]) for r in self.notices(inbound_id)], [
+        notices = self.notices(inbound_id)
+        self.assertEqual([(r["recipient_employee_id"], r["title"], r["status"]) for r in notices], [
             (self.editor["employeeId"], "生产完工入库单待补齐", "handled"),
             (self.auditor["employeeId"], "生产完工入库单待审核", "unread"),
         ])
+        self.assertEqual(json.loads(notices[1]["target_json"]), expected_target)
         self.principal = self.other_warehouse
         self.assertEqual(self.call("GET", "/stock-inbounds?businessType=production"), [])
         self.call("GET", path, 403)

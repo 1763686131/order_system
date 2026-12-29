@@ -1922,7 +1922,7 @@ def audit_material_outbound(outbound_id):
                     {
                         "success": True,
                         "message": (
-                            "审核成功，原材料已出库，请到入库记录补齐成品入库单"
+                            "审核成功，原材料已出库，请到「库存 → 产成品入库」补齐成品入库单"
                             if finished_linked
                             else "审核成功，原材料已出库"
                         ),

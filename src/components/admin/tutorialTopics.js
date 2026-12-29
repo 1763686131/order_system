@@ -84,7 +84,7 @@ export const tutorialTopics = [
     location: '库存 → 成品库存',
     routeName: 'admin-inventory',
     permissions: [permissions.INVENTORY.PRODUCTS],
-    steps: productSteps('采购到货请到「采购 → 采购执行 → 实收入库」登记；生产完工请到「库存 → 入库记录」补齐关联的成品入库单。')
+    steps: productSteps('采购到货请到「采购 → 采购执行 → 实收入库」登记；生产完工请到「库存 → 产成品入库」补齐关联的成品入库单。')
   },
   {
     id: 'material',

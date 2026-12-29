@@ -25,6 +25,7 @@ const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 import { createApp, h, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { RouterView } from 'vue-router'
+import * as XLSX from 'xlsx'
 import router from '/src/router/index.js'
 import request from '/src/api/request.js'
 import tableLayout from '/src/directives/tableLayout.js'
@@ -33,6 +34,10 @@ import '/src/assets/styles/main.css'
 import '/src/assets/styles/resizable-columns.css'
 
 const result = { pass: false, checks: [], errors: [] }
+const inboundPath = '/admin/inventory/finished-product-inbounds'
+const inboundRoute = 'admin-inventory-finished-product-inbounds'
+const inboundEditRoute = 'admin-inventory-finished-product-inbound-edit'
+const oldInboundPath = '/admin/stock/in'
 // The Admin shell otherwise starts a notification stream outside Axios.
 window.EventSource = undefined
 window.addEventListener('error', event => result.errors.push(event.message))
@@ -58,6 +63,28 @@ const click = async (label, scope) => {
   element.click()
   await nextTick()
 }
+const readExport = async sheetName => {
+  let workbookBlob
+  const createObjectURL = URL.createObjectURL
+  URL.createObjectURL = blob => { workbookBlob = blob; return createObjectURL.call(URL, blob) }
+  const cancelDownload = event => {
+    if (event.target instanceof HTMLAnchorElement && event.target.hasAttribute('download')) event.preventDefault()
+  }
+  document.addEventListener('click', cancelDownload, true)
+  try {
+    await click('导出 Excel')
+  } finally {
+    document.removeEventListener('click', cancelDownload, true)
+    URL.createObjectURL = createObjectURL
+  }
+  assert(workbookBlob instanceof Blob, 'Export must create an Excel workbook')
+  const workbook = XLSX.read(await workbookBlob.arrayBuffer(), { type: 'array' })
+  assert(workbook.Sheets[sheetName], 'The exported workbook must contain ' + sheetName)
+  return XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: '' })
+}
+const exportHeaders = counterparty => [
+  '单据编号', '业务类型', '单据日期', '仓库', counterparty, '物料名称', '总品种数', '总数量', '价税合计', '制单人', '状态'
+]
 const enter = async (element, value) => {
   assert(element && !element.disabled && !element.readOnly, 'Must have an editable field for ' + value)
   element.value = value
@@ -82,6 +109,7 @@ const selectProduct = async (i, name, search, ...filteredOut) => {
 const searchForm = () => document.querySelector('.stock-record-page .search-grid')
 const numberField = () => searchForm()?.querySelector('label:first-child input[type="search"]')
 const recordsTable = () => document.querySelector('.stock-record-page .records-table')
+const inboundMenu = () => button('产成品入库', document.querySelector('#admin-sidebar'))
 const tableHeaders = () => [...recordsTable().tHead.rows[0].cells]
 const columnOrder = () => tableHeaders().map(header => header.dataset.columnKey)
 const recordRow = record => button(record.documentNo, recordsTable())?.closest('tr')
@@ -96,7 +124,7 @@ const searchNumber = async number => {
   await enter(numberField(), number)
   await click('查询', searchForm())
 }
-const waitList = () => waitFor(() => router.currentRoute.value.name === 'admin-stock-in' &&
+const waitList = () => waitFor(() => router.currentRoute.value.name === inboundRoute &&
   document.querySelector('.stock-record-page.theme-inbound') && !sheet(),
   'Must return to the inventory inbound list')
 const waitEditor = message => waitFor(() => sheet() && button('提交审核', sheet())?.disabled === false, message)
@@ -117,7 +145,8 @@ const products = [
 const draft = {
   id: 91, documentNo: 'RK20261228000091', documentDate: '2026-12-28', status: 'draft', type: 'finished-product',
   documentSource: 'production', sourceMaterialOutboundId: 311, sourceMaterialOutboundNo: 'CLCK20261228000311',
-  storeId: 1, warehouseId: 11, workshop: '大车间', version: 2, createdBy: '原制单人',
+  storeId: 1, storeName: '测试门店', warehouseId: 11, workshop: '大车间', version: 2, createdBy: '原制单人',
+  auditedBy: '已撤回的审核人', remark: '  ', settlementRemark: '原结算备注',
   inspector: '原检验员', qualityNo: 'QC-91', attachments: [{ name: 'report.pdf' }],
   items: [{ productId: 10, name: products[0].name, unit: '件', receivedQty: 4, batchNo: 'B-91', unitPrice: 2, remark: '原明细备注' }]
 }
@@ -142,12 +171,18 @@ const reopened = {
 const legacyDraft = { ...draft, id: 92, documentNo: 'RK20261228000092', sourceMaterialOutboundId: null,
   sourceMaterialOutboundNo: '', remark: '另一张单', qualityNo: '', inspector: '', attachments: [] }
 const posted = { ...draft, id: 93, documentNo: 'RK20261228000093', status: 'posted',
-  sourceMaterialOutboundId: 313, sourceMaterialOutboundNo: 'CLCK20261228000313' }
-const purchased = { ...posted, id: 94, documentNo: 'RK20261228000094', documentSource: 'purchase-order', status: 'draft',
+  sourceMaterialOutboundId: 313, sourceMaterialOutboundNo: 'CLCK20261228000313', totalAmount: 19.8,
+  auditedBy: '库存审核员', procurementAuditedBy: '采购审核员', remark: '  生产检验通过\\n请分区堆放  ' }
+const purchased = { ...draft, id: 94, documentNo: 'RK20261228000094', documentSource: 'purchase-order',
   purchaseOrderId: 51, supplierId: 31, sourceMaterialOutboundId: null, sourceMaterialOutboundNo: '',
   items: [...draft.items, { ...draft.items[0], receivedQty: 3 },
     { productId: 11, name: products[1].name, unit: '公斤', receivedQty: 1.25 }] }
-const inboundDocs = [draft, legacyDraft, posted, purchased, completionDraft, withdrawn, reopened]
+const unpriced = { ...purchased, id: 99, documentNo: 'RK20261228000099', status: 'reviewed', documentSource: 'other',
+  purchaseOrderId: null, totalAmount: 0, auditedBy: '', procurementAuditedBy: '采购审核员',
+  items: [{ ...draft.items[0], unitPrice: null }] }
+const freeReceipt = { ...unpriced, id: 100, documentNo: 'RK20261228000100', audited_by: '库存复核员',
+  items: [{ ...unpriced.items[0], unitPrice: 0 }] }
+const inboundDocs = [draft, legacyDraft, posted, purchased, completionDraft, withdrawn, reopened, unpriced, freeReceipt]
 const completionSource = {
   id: 315, storeId: 1, finishedInboundId: 95, documentDate: '2026-12-27', warehouseName: '原料仓',
   items: [{ id: 500, productName: '测试原料', productCode: 'RM-050', specification: '25kg/袋',
@@ -155,13 +190,13 @@ const completionSource = {
 }
 const outbound = { id: 401, documentNo: 'CK20261228000401', status: 'posted', type: 'sales', warehouseId: 11,
   sourceMaterialOutboundNo: draft.sourceMaterialOutboundNo }
-const legacyCreatePaths = ['/admin/stock/in/new/raw-material', '/admin/stock/in/new/finished-product']
+const legacyCreatePaths = [oldInboundPath + '/new/raw-material', oldInboundPath + '/new/finished-product']
 const listPermission = 'admin.route.inventory.stock_in'
 const createPermission = 'admin.inventory.stock_inbound.create'
 const editPermission = 'admin.inventory.stock_inbound.edit'
 const materialOutboundPermission = 'admin.route.inventory.material_outbounds'
 const originalPermissions = [listPermission, createPermission, 'admin.route.inventory.stock_out', 'admin.route.purchase.inbound',
-  editPermission, materialOutboundPermission,
+  editPermission, materialOutboundPermission, 'admin.inventory.stock_inbound.export', 'admin.inventory.stock_outbound.export',
   'admin.inventory.stock_inbound.audit', 'admin.inventory.stock_inbound.cancel', 'admin.inventory.stock_inbound.restart',
   'admin.inventory.stock_inbound.delete', 'admin.inventory.stock_inbound.reverse_audit']
 const calls = []
@@ -237,8 +272,12 @@ try {
   await router.push(legacyCreatePaths[0])
   app.use(router).mount('#app')
   await waitList()
-  assert(router.currentRoute.value.path === '/admin/stock/in' && !document.querySelector('.inbound-entry-page'),
+  assert(router.currentRoute.value.path === inboundPath && !document.querySelector('.inbound-entry-page'),
     'The old raw-material URL must redirect to the stock-in list without an entry form')
+  assert(inboundMenu()?.getAttribute('aria-current') === 'page' &&
+    document.querySelector('.header-page-title')?.textContent.trim().endsWith('产成品入库') &&
+    recordsTable().getAttribute('aria-label')?.includes('产成品入库'),
+    'Menu, header and accessible table label must show the renamed inbound page')
   assert(!button('新增原材料入库单') && !button('新增成品入库单'), 'Neither manual create action may appear even with create permission')
   const purchaseEntry = router.resolve('/admin/purchase/inbound/create')
   assert(purchaseEntry.name === 'admin-purchase-inbound-create' && !purchaseEntry.matched.at(-1)?.redirect,
@@ -252,7 +291,9 @@ try {
   }
 
   await waitFor(() => button(draft.documentNo), 'The inbound list must load before searching')
-  const defaultHeaders = ['入库单号', '状态', '类型／来源', '日期', '仓库', '入库明细', '实收数量', '操作']
+  const defaultHeaders = ['入库单号', '状态', '类型／来源', '日期', '门店', '仓库', '入库明细', '实收数量', '价税合计', '审核人', '备注', '操作']
+  same(columnOrder(), ['document-no', 'status', 'type-source', 'date', 'store', 'warehouse', 'details', 'received-quantity',
+    'total-amount', 'auditor', 'remark', 'actions'], 'Inbound must assign stable keys to the default columns')
   same(tableHeaders().map(header => header.textContent.trim()), defaultHeaders, 'Inbound must have the workflow-oriented default columns')
   assert(recordCell(draft, 'type-source').textContent.includes(draft.sourceMaterialOutboundNo) &&
     recordCell(purchased, 'type-source').textContent.includes('测试供应商') &&
@@ -265,12 +306,40 @@ try {
     recordCell(completionDraft, 'received-quantity').textContent.trim() === '—' &&
     recordCell(withdrawn, 'status').textContent.includes('已撤回'),
   'Incomplete or withdrawn receipts must not pretend to have received stock; purchasing details keep the distinct variety count')
+  const cellText = (record, column) => recordCell(record, column).textContent.trim()
+  same([cellText(draft, 'store'), cellText(posted, 'total-amount'), cellText(completionDraft, 'total-amount'),
+    cellText(withdrawn, 'total-amount'), cellText(posted, 'auditor'), cellText(draft, 'auditor')],
+  ['测试门店', '¥19.80', '—', '—', '库存审核员', '—'],
+  'Inbound columns show the store and actual amount and auditor without implying a blank draft was received or audited')
+  same([cellText(unpriced, 'total-amount'), cellText(unpriced, 'auditor'), cellText(freeReceipt, 'total-amount'),
+    cellText(freeReceipt, 'auditor')], ['—', '—', '¥0.00', '库存复核员'],
+  'Unpriced receipts and procurement-only approval are not shown as a free receipt or an inventory audit')
+  const foldLines = value => value.trim().replace(/\\s+/g, ' ')
+  same([foldLines(cellText(posted, 'remark')), cellText(draft, 'remark')], [foldLines(posted.remark), '—'],
+    'The list must show the document remark, never an item or settlement remark in its place')
+  const longRemark = recordCell(completionDraft, 'remark')
+  assert(longRemark.textContent.includes('白管') && [longRemark, longRemark.firstElementChild].filter(Boolean).some(element => {
+    const style = getComputedStyle(element)
+    return style.whiteSpace === 'nowrap' && style.textOverflow === 'ellipsis' && element.scrollWidth > element.clientWidth
+  }), 'A long remark must be truncated on one line without widening the table')
+
+  const [inboundHeader, ...inboundRows] = await readExport('入库记录')
+  same(inboundHeader, [...exportHeaders('供应商'), '备注'], 'Inbound Excel must append remarks to the existing export columns')
+  const exportedRemarks = new Map(inboundRows.map(row => [row[0], row.at(-1)]))
+  same([exportedRemarks.get(posted.documentNo), exportedRemarks.get(draft.documentNo), exportedRemarks.get(completionDraft.documentNo)],
+    [posted.remark.trim(), '', completionDraft.remark], 'Excel must export untruncated document remarks and no remark from a different field')
+
   await click('查看详情', recordRow(draft))
   const draftDetail = await waitFor(() => document.querySelector('.detail-drawer'), 'Record details must still open from row operations')
   assert(draftDetail.textContent.includes('原制单人') && draftDetail.textContent.includes('¥8.00') &&
     !draftDetail.textContent.includes('未关联供应商'), 'Production details retain creator and amounts without a fake supplier')
   await click('关闭', draftDetail)
   await waitFor(() => !document.querySelector('.detail-drawer'), 'Close the draft detail before opening column settings')
+  await click('查看详情', recordRow(posted))
+  const postedDetail = await waitFor(() => document.querySelector('.detail-drawer'), 'Posted receipt details must open')
+  assert(postedDetail.textContent.includes(posted.remark.trim()), 'The details drawer must preserve the remark and its line break')
+  await click('关闭', postedDetail)
+  await waitFor(() => !document.querySelector('.detail-drawer'), 'Close the posted detail before opening column settings')
 
   const settingsTrigger = button('调整表格列')
   settingsTrigger.focus()
@@ -279,6 +348,9 @@ try {
   const fixedActionColumn = layout.querySelector('[data-column-order-key="actions"]')
   assert(fixedActionColumn.querySelector('.column-order-lock') && fixedActionColumn.querySelector('[role="switch"]').disabled,
     'The operation column cannot be moved or hidden')
+  const remarkColumn = layout.querySelector('[data-column-order-key="remark"]')
+  assert(remarkColumn?.querySelector('.column-order-grip') && !remarkColumn.querySelector('[role="switch"]').disabled,
+    'The default remark column can still be reordered or hidden in column settings')
   const pointerType = window.innerWidth < 760 ? 'touch' : 'mouse'
   const typeGrip = layout.querySelector('[data-column-order-key="type-source"] .column-order-grip')
   const statusBounds = layout.querySelector('[data-column-order-key="status"]').getBoundingClientRect()
@@ -292,11 +364,12 @@ try {
   detailGrip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
   await click('应用设置', layout)
   await waitFor(() => !columnSettings(), 'Applying column layout must close the shared dialog')
-  const customOrder = ['document-no', 'type-source', 'status', 'date', 'details', 'received-quantity', 'actions']
+  const customOrder = ['document-no', 'type-source', 'status', 'date', 'store', 'details', 'received-quantity',
+    'total-amount', 'auditor', 'remark', 'actions']
   // The keyboard move is relative to the full list, including the now-hidden warehouse.
   same(columnOrder(), customOrder, 'Pointer and keyboard order changes must keep operations at the far right')
   same(JSON.parse(localStorage.getItem('table-column-order:inventory-stock-inbound-list')),
-    ['document-no', 'type-source', 'status', 'date', 'details', 'warehouse', 'received-quantity', 'actions'],
+    ['document-no', 'type-source', 'status', 'date', 'store', 'details', 'warehouse', 'received-quantity', 'total-amount', 'auditor', 'remark', 'actions'],
     'Both order changes must persist by key even for hidden columns')
   same([...recordRow(draft).cells].map(cell => cell.dataset.columnKey), customOrder, 'Body and header columns must stay aligned after applying layout')
   assert(document.activeElement === settingsTrigger, 'The shared dialog must restore focus to the settings trigger')
@@ -349,12 +422,15 @@ try {
   await click('重置', searchForm())
   await searchNumber('clck-no-such-document')
   const emptyCell = document.querySelector('.empty-cell')
-  assert(!shownDocuments().length && emptyCell?.colSpan === customOrder.length && emptyCell.textContent.includes('暂无匹配的入库记录'),
+  assert(!shownDocuments().length && emptyCell?.colSpan === customOrder.length && emptyCell.textContent.includes('产成品入库'),
     'A number that matches neither field must not return any inbound records')
 
   await router.push({ name: 'admin-stock-out' })
   await waitFor(() => button(outbound.documentNo), 'The outbound list must load before searching')
-  assert(tableHeaders().length === 12 && !button('调整表格列'), 'Inbound layout must not change the outbound table')
+  same(tableHeaders().map(column => column.textContent.trim()), [...exportHeaders('客户名称'), '操作'],
+    'Inbound columns must not change the outbound table')
+  assert(!button('调整表格列'), 'Inbound layout settings must not appear on the outbound table')
+  same((await readExport('出库记录'))[0], exportHeaders('客户名称'), 'Outbound Excel must keep its existing columns without remarks')
   same(numberField().placeholder, '请输入出库编号', 'Outbound keeps its existing number prompt')
   await searchNumber('clck20261228000311')
   same(shownDocuments(), [], 'Outbound search must not match the inbound-only source number field')
@@ -362,7 +438,7 @@ try {
   same(shownDocuments(), [outbound.documentNo], 'Outbound still matches a partial own document number')
   await router.push(legacyCreatePaths[1])
   await waitList()
-  assert(router.currentRoute.value.path === '/admin/stock/in' && !document.querySelector('.inbound-entry-page'),
+  assert(router.currentRoute.value.path === inboundPath && !document.querySelector('.inbound-entry-page'),
     'The old finished-product URL must also redirect to the stock-in list without an entry form')
   result.checks.push('manual entry retired with legacy redirects and no obsolete desktop tutorial; purchase entry remains',
     'one inbound number filter matches own or source number, combines with status and rejects nonmatches; outbound is unchanged')
@@ -370,6 +446,21 @@ try {
   await waitFor(() => button(draft.documentNo), 'The refreshed list must show the generated production draft')
   same(columnOrder(), customOrder, 'Order and hidden columns must persist when returning to the inbound page')
   assert(Math.abs(headerCell('status').getBoundingClientRect().width - savedStatusWidth) < 2, 'Width must persist when returning to the inbound page')
+
+  await router.push({ name: 'admin-stock-out' })
+  await waitFor(() => button(outbound.documentNo), 'Leave the inbound table before loading old preferences')
+  const legacyOrder = ['status', 'document-no', 'type-source', 'date', 'warehouse', 'details', 'received-quantity', 'actions']
+  const legacyWidth = 110
+  localStorage.setItem('table-column-order:inventory-stock-inbound-list', JSON.stringify(legacyOrder))
+  localStorage.setItem('table-column-hidden:inventory-stock-inbound-list', JSON.stringify(['warehouse']))
+  localStorage.setItem('table-column-widths:inventory-stock-inbound-list', JSON.stringify({ status: legacyWidth }))
+  await router.push({ name: inboundRoute })
+  await waitFor(() => button(draft.documentNo), 'The inbound list must reload with the stored previous-version layout')
+  same(columnOrder(), [...legacyOrder.filter(key => key !== 'warehouse' && key !== 'actions'),
+    'store', 'total-amount', 'auditor', 'remark', 'actions'],
+  'A saved eight-column layout keeps its order and hidden columns, and new fields appear before the fixed actions')
+  assert(Math.abs(headerCell('status').getBoundingClientRect().width - legacyWidth) < 2,
+    'The previous eight-column layout must retain its saved status width')
   const header = recordsTable().tHead
   header.focus()
   header.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
@@ -377,13 +468,16 @@ try {
   await click('恢复默认', keyboardSettings)
   await click('应用设置', keyboardSettings)
   same(tableHeaders().map(column => column.textContent.trim()), defaultHeaders, 'Default order can be restored with all columns visible')
-  result.checks.push('inbound type/source, unit aggregation and real detail; shared layout settings, reorder, hide, keyboard and edge resizing, sticky actions, loading, empty rows and saved preferences')
+  result.checks.push('inbound type/source and unit aggregation; store, actual amount, auditor, document remark preview and full detail; inbound and outbound Excel headers',
+    'shared layout settings, reorder, hide, keyboard and edge resizing, sticky actions, loading, empty rows and legacy preferences')
 
   await click(draft.documentNo)
   await click('修改草稿', await waitFor(() => button('修改草稿')?.closest('[role="dialog"]') || (button('修改草稿') && document), 'Production draft detail must offer editing'))
   await waitEditor('Existing production draft must open in the inline editor')
   assert(!sheet().matches('dialog, [role="dialog"]') && sheet().closest('main'), 'The editor must render inline, not as a modal')
-  assert(router.currentRoute.value.name === 'admin-stock-in-edit' && router.currentRoute.value.params.id === '91', 'Edit action must keep the existing ID in the URL')
+  assert(router.currentRoute.value.name === inboundEditRoute && router.currentRoute.value.path === inboundPath + '/91/edit' &&
+    router.currentRoute.value.params.id === '91' && inboundMenu()?.getAttribute('aria-current') === 'page',
+    'Edit opens the existing receipt on the canonical route and keeps the inbound menu active')
   const sourceField = field('原材料出库来源')
   assert(sourceField?.readOnly && sourceField.value === draft.sourceMaterialOutboundNo, 'Generated draft must show its read-only origin number')
   await waitFor(() => countRequests('get', '/material-outbounds/311'), 'Attempt to read source through the scoped route')
@@ -409,8 +503,11 @@ try {
   await click('暂存草稿', sheet())
   await waitList()
   assert(!countRequests('put', '/stock-inbounds/91'), 'Saving an edit draft in this session must not update the receipt yet')
-  await router.push({ name: 'admin-stock-in-edit', params: { id: legacyDraft.id } })
+  await router.push(oldInboundPath + '/' + legacyDraft.id + '/edit?bookmark=1#old-edit')
   await waitEditor('An already saved manual production draft must still open for editing')
+  same([router.currentRoute.value.name, router.currentRoute.value.path, router.currentRoute.value.query.bookmark, router.currentRoute.value.hash],
+    [inboundEditRoute, inboundPath + '/' + legacyDraft.id + '/edit', '1', '#old-edit'],
+    'An old edit bookmark must preserve its receipt ID, query, and hash')
   const legacyNumber = field('入库单号')
   assert(legacyNumber?.readOnly && legacyNumber.value === legacyDraft.documentNo && !field('原材料出库来源') && !sourcePanel(),
     'The existing manual draft keeps its own read-only number and has no source field')
@@ -418,18 +515,20 @@ try {
     [legacyDraft.remark, 200, 'false'], 'A session edit draft must not leak to another ID; regular remarks and quality defaults are unchanged')
   await enter(field('单据备注'), '不保留这次改动')
   let navigated = false
-  const leave = router.push({ name: 'admin-stock-in' }).then(() => { navigated = true })
+  const leave = router.push({ name: inboundRoute }).then(() => { navigated = true })
   const confirmation = await waitFor(() => document.querySelector('[role="alertdialog"]'), 'Leaving a dirty editor must ask before discarding')
   assert(!navigated, 'The route must not leave before confirmation')
   await click('继续编辑', confirmation)
   await leave
-  assert(sheet() && router.currentRoute.value.name === 'admin-stock-in-edit', 'Continuing to edit must cancel navigation')
-  const discard = router.push({ name: 'admin-stock-in' })
+  assert(sheet() && router.currentRoute.value.name === inboundEditRoute, 'Continuing to edit must cancel navigation')
+  const discard = router.push({ name: inboundRoute })
   await click('放弃修改', await waitFor(() => document.querySelector('[role="alertdialog"]'), 'Dirty navigation must reopen confirmation'))
   await discard
   await waitList()
   await router.push({ name: 'admin-stock-in-edit', params: { id: legacyDraft.id } })
   await waitEditor('A manual production draft must reopen without the discarded changes')
+  assert(router.currentRoute.value.name === inboundEditRoute && router.currentRoute.value.params.id === String(legacyDraft.id),
+    'The old named edit location must redirect to the same canonical receipt')
   same(field('单据备注').value, legacyDraft.remark, 'Discarding must not change the stored remark')
   await enter(field('单据备注'), '修改历史单')
   await click('提交审核', sheet())
@@ -439,7 +538,7 @@ try {
   assert(!legacyPayload.sourceMaterialOutboundId && !legacyPayload.sourceMaterialOutboundNo,
     'Updating an existing manual receipt must not invent a source number')
 
-  await router.push({ name: 'admin-stock-in-edit', params: { id: 91 } })
+  await router.push({ name: inboundEditRoute, params: { id: 91 } })
   await waitEditor('The edited document must finish loading before saving')
   same([field('单据备注').value, cellInput(0, '备注').value], ['修改原单', '修改明细'],
     'Matching edit draft must restore document and line remarks after fetching the authoritative record')
@@ -455,12 +554,12 @@ try {
   assert(!calls.some(call => call.url.endsWith('/audit')), 'Editing must not audit any document')
   result.checks.push('inline linked and legacy editors, narrow table scroll when applicable, row validation, isolated drafts, dirty navigation and PUT retry')
   for (const id of [93, 94]) {
-    await router.push({ name: 'admin-stock-in-edit', params: { id } })
+    await router.push({ name: inboundEditRoute, params: { id } })
     await waitFor(() => calls.some(call => call.url === '/stock-inbounds/' + id) &&
       document.querySelector('.inbound-entry-page [role="alert"]'), 'A direct edit route must check the stored document and report ineligibility')
     await nextTick()
     assert(!sheet(), 'Posted or non-production documents must not open an editor')
-    await router.push({ name: 'admin-stock-in' })
+    await router.push({ name: inboundRoute })
   }
 
   const completionScopes = { allStores: false, storeIds: [1], allWarehouses: false, warehouseIds: [11, 12] }
@@ -495,16 +594,20 @@ try {
   await waitFor(() => !sourceDetails(), 'Removing source permission must immediately hide privileged details')
   assert(sourcePanel().textContent.includes(completionDraft.sourceMaterialOutboundNo) && !sourcePanel().querySelector('a') &&
     countRequests('get', '/material-outbounds/315') === sourceRequestCount, 'Without source access retain only the receipt’s source number')
-  await router.push({ name: 'admin-stock-in' })
+  await router.push({ name: inboundRoute })
   await waitList()
   setPermissions(originalPermissions, completionScopes)
 
   const drawer = () => document.querySelector('.detail-drawer')
-  await router.push({ name: 'admin-stock-in', query: { documentId: '95' } })
-  await waitFor(() => drawer()?.textContent.includes(completionDraft.documentNo), 'Completion notification must open the scoped receipt by ID')
+  await router.push({ name: 'admin-stock-in', query: { documentId: '95', documentNo: completionDraft.documentNo }, hash: '#stored-notice' })
+  await waitFor(() => drawer()?.textContent.includes(completionDraft.documentNo), 'Old completion notification must open the scoped receipt by ID')
+  same([router.currentRoute.value.name, router.currentRoute.value.path, router.currentRoute.value.query, router.currentRoute.value.hash],
+    [inboundRoute, inboundPath, { documentId: '95', documentNo: completionDraft.documentNo }, '#stored-notice'],
+    'A stored notification with the old name must preserve its query and hash on the new route')
   assert(calls.some(call => call.method === 'get' && call.url === '/stock-inbounds/95') &&
     !button('审核', drawer()) && !button('红冲 / 作废', drawer()) && !drawer().querySelector('.summary-strip'),
     'The unopened shell must be fetched, shows no fake quantity or amount, and cannot be audited or independently voided')
+  assert(drawer().textContent.includes(completionDraft.remark), 'The details drawer shows the complete remark even before a receipt is filled')
   await click('补齐成品入库', drawer())
   await waitFor(sheet, 'Store-scoped user must be able to edit the unassigned shell')
   await waitFor(() => button('提交审核', sheet())?.disabled === false, 'The incomplete sheet must finish loading')
@@ -529,14 +632,16 @@ try {
     [95, 1, 11, 'draft', 1], 'Completion PUT must update the same pending receipt without posting stock')
   same(completionPayload.remark, completionDraft.remark, 'The prefilled remark reaches the completion payload without truncation')
   assert(!calls.some(call => call.url.endsWith('/audit')), 'Completion does not automatically audit')
-  await router.push({ name: 'admin-stock-in', query: { documentId: '95' } })
-  await waitFor(() => drawer()?.textContent.includes(completionDraft.documentNo), 'Audit notification must open the now-submitted receipt')
+  await router.push(oldInboundPath + '?documentId=95&documentNo=' + completionDraft.documentNo + '#old-list')
+  await waitFor(() => drawer()?.textContent.includes(completionDraft.documentNo), 'An old list bookmark must open the now-submitted receipt')
+  same([router.currentRoute.value.name, router.currentRoute.value.query.documentNo, router.currentRoute.value.hash],
+    [inboundRoute, completionDraft.documentNo, '#old-list'], 'The old list URL must preserve its receipt query and hash')
   assert(button('审核', drawer()) && !button('补齐成品入库', drawer()), 'Only the submitted receipt offers audit')
-  await router.push({ name: 'admin-stock-in', query: { documentId: '96' } })
+  await router.push({ name: inboundRoute, query: { documentId: '96' } })
   await waitFor(() => document.querySelector('.load-message[role="alert"]')?.textContent.includes('无权'), 'A notification must not bypass warehouse authorization')
   assert(!drawer() || !drawer().textContent.includes(completionDraft.documentNo) || !document.querySelector('.drawer-layer:not(.drawer-leave-active)'),
     'Previous notification details must not remain open after a denied target')
-  await router.push({ name: 'admin-stock-in', query: { documentId: '97' } })
+  await router.push({ name: inboundRoute, query: { documentId: '97' } })
   await waitFor(() => drawer()?.textContent.includes(withdrawn.documentNo), 'Withdrawn linked history must still be readable')
   assert(drawer().textContent.includes(withdrawn.sourceMaterialOutboundNo) && drawer().textContent.includes('已撤回') &&
     !button('重新启用', drawer()) && !button('删除', drawer()), 'Withdrawn receipts preserve source and cannot independently restart or be deleted')
@@ -546,7 +651,7 @@ try {
 
   setPermissions(originalPermissions, { allStores: false, storeIds: [1], allWarehouses: false, warehouseIds: [11, 12, 14, 15] })
   const openReopened = async () => {
-    await router.push({ name: 'admin-stock-in-edit', params: { id: 98 } })
+    await router.push({ name: inboundEditRoute, params: { id: 98 } })
     await waitFor(() => sheet() && button('提交审核', sheet())?.disabled === false, 'Reopened receipt must be editable')
   }
   const lineWarehouses = () => reopened.items.map((_item, index) => cellInput(index, '明细仓库').value)
@@ -587,29 +692,30 @@ try {
   result.checks.push('reopened multi-warehouse receipt preserves or explicitly reassigns line warehouses, remarks and attachments across draft save and submit')
 
   setPermissions([listPermission])
-  await router.push({ name: 'admin-stock-in-edit', params: { id: 92 } })
-  assert(router.currentRoute.value.name === 'admin-stock-in' && !sheet(), 'A user without edit permission must not open a direct edit URL')
-  for (const path of legacyCreatePaths) {
+  for (const path of [inboundPath + '/92/edit', oldInboundPath + '/92/edit', ...legacyCreatePaths]) {
     await router.push(path)
-    assert(router.currentRoute.value.name === 'admin-stock-in' && !sheet(), 'Stock-in viewers can follow old URLs only to the list: ' + path)
+    assert(router.currentRoute.value.name === inboundRoute && !sheet(), 'A stock-in viewer without edit permission can only open the list: ' + path)
   }
   setPermissions(originalPermissions)
   await router.push({ name: 'admin-stock-out' })
-  setPermissions([createPermission])
   let deniedDestination
-  // Observe the denied destination without mounting the unrelated main app.
+  // Observe the denied destination without mounting another application view.
   const stopBeforeResolve = router.beforeResolve(to => { deniedDestination = to.path; return false })
   try {
-    for (const path of [...legacyCreatePaths, '/admin/STOCK/IN/new/raw-material']) {
-      deniedDestination = undefined
-      await router.push(path)
-      assert(deniedDestination === '/main', 'Create permission alone must not bypass stock-in page permission: ' + path)
+    for (const [permissions, fallback] of [[[], '/main'], [['admin.route.inventory.products'], '/admin/inventory']]) {
+      setPermissions([createPermission, editPermission, ...permissions])
+      for (const path of [inboundPath, inboundPath + '/92/edit', inboundPath.toUpperCase(),
+        oldInboundPath, oldInboundPath + '/92/edit', ...legacyCreatePaths, '/admin/STOCK/IN/new/raw-material']) {
+        deniedDestination = undefined
+        await router.push(path)
+        assert(deniedDestination === fallback, 'Neither action nor generic inventory access can bypass stock-in list permission: ' + path)
+      }
     }
   } finally {
     stopBeforeResolve()
   }
   assert(!countRequests('post', '/stock-inbounds'), 'The retired stock-in creation routes must never POST a new receipt')
-  result.checks.push('direct edit remains guarded and both old paths respect the stock-in list permission')
+  result.checks.push('canonical finished-product inbound naming and route, old edit/list bookmarks and named notifications, list and edit permissions on both URL families')
   assert(!result.errors.length, result.errors.join('\\n'))
   result.pass = true
 } catch (error) {

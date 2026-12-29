@@ -268,12 +268,13 @@ try {
       source: 'touch', primaryItem: { ...raw, id: 440 }, touchProducedQuantity: null, remark: '白管' }
   ]
   const listPath = '/admin/inventory/material-outbounds'
+  const inboundPath = '/admin/inventory/finished-product-inbounds'
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { name: 'admin-inventory-material-outbounds', path: listPath, component: MaterialOutboundList },
     { name: 'admin-inventory-material-outbound-new', path: listPath + '/new', component: MaterialOutboundEntry, props: { mode: 'create' } },
     { name: 'admin-inventory-material-outbound-edit', path: listPath + '/:id/edit', component: MaterialOutboundEntry,
       props: route => ({ mode: 'edit', id: route.params.id }) },
-    { name: 'admin-stock-in', path: '/inbound', component: { template: '<div>Inbound</div>' } }
+    { name: 'admin-inventory-finished-product-inbounds', path: inboundPath, component: { template: '<div>产成品入库</div>' } }
   ] })
   await router.push(listPath)
   const pinia = createPinia()
@@ -308,7 +309,7 @@ try {
     && !form.querySelector(producedEditor), 'Admin create contains no finished product, quantity or warehouse fields')
   await setValue(form.querySelector('[aria-label="门店"]'), 1, 'change')
   await setValue(form.querySelector('[aria-label="出库仓库"]'), 1, 'change')
-  const pendingNavigation = router.push('/inbound')
+  const pendingNavigation = router.push(inboundPath)
   const navigationWarning = await waitFor(() => form.querySelector('dialog[open]'), 'Navigation warns about unsaved changes')
   button('继续编辑', navigationWarning).click()
   await pendingNavigation
@@ -394,7 +395,7 @@ try {
   button('ADMIN-REVERSE').click()
   await nextTick()
   const receiptLink = document.querySelector('.detail-modal .inbound-record-link')
-  assert(receiptLink?.getAttribute('href') === '/inbound?documentId=51', 'Authorized users can open the linked receipt by id')
+  assert(receiptLink?.getAttribute('href') === inboundPath + '?documentId=51', 'Authorized users can open the linked receipt on the canonical inbound route')
   userStore.permissions = userStore.permissions.filter(perm => perm !== 'admin.route.inventory.stock_in')
   await nextTick()
   assert(!document.querySelector('.detail-modal .inbound-record-link') && document.querySelector('.detail-modal').textContent.includes('RK00051'), 'Outbound-only users see the receipt number without an inbound navigation link')

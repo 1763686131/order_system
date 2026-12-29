@@ -19,7 +19,7 @@
       <article>
         <span>待补齐成品单</span>
         <strong>{{ awaitingCompletionCount }}</strong>
-        <small>在入库记录中处理</small>
+        <small>在「产成品入库」中处理</small>
       </article>
     </section>
 
@@ -435,7 +435,7 @@
                 {{ canEdit ? '请先在「修改」中补录大于 0 的成品数量（kg），再审核。' : '成品数量（kg）缺失或无效，请联系有权修改草稿的人员补录后再审核。' }}
               </span>
               <span v-else-if="detailRecord.status === 'draft'">审核时只扣减原料库存，并选择是否生成成品单。</span>
-              <span v-else-if="detailRecord.status === 'reviewed'">原材料库存已扣减，成品单在入库记录中处理。</span>
+              <span v-else-if="detailRecord.status === 'reviewed'">原材料库存已扣减，成品单在「产成品入库」中处理。</span>
             </div>
             <dl class="detail-grid">
               <div><dt>门店</dt><dd>{{ detailRecord.storeName || '-' }}</dd></div>
@@ -453,7 +453,7 @@
                   <RouterLink
                     v-if="canReadInbound && detailRecord.finishedInboundId"
                     class="inbound-record-link"
-                    :to="{ name: 'admin-stock-in', query: { documentId: String(detailRecord.finishedInboundId) } }"
+                    :to="{ name: 'admin-inventory-finished-product-inbounds', query: { documentId: String(detailRecord.finishedInboundId) } }"
                   >{{ relatedFinishedInboundNo(detailRecord) }}</RouterLink>
                   <template v-else>{{ relatedFinishedInboundNo(detailRecord) }}</template>
                 </dd>
@@ -473,7 +473,7 @@
               <legend>本次出库是否关联成品入库？</legend>
               <label>
                 <input v-model="auditFinishedLinked" type="radio" name="finished-inbound-link" :value="true" />
-                <span>生成成品待补齐单<small>审核只扣原料，成品资料在入库记录中补齐。</small></span>
+                <span>生成成品待补齐单<small>审核只扣原料，成品资料在「产成品入库」中补齐。</small></span>
               </label>
               <label>
                 <input v-model="auditFinishedLinked" type="radio" name="finished-inbound-link" :value="false" />
@@ -791,7 +791,7 @@ const actionCopy = computed(() => {
     },
     reverse: {
       title: '确认反审核？',
-      message: '原材料库存将按原流水回补；关联的未过账成品单将撤回。已审核的成品单须先在入库记录反审核。',
+      message: '原材料库存将按原流水回补；关联的未过账成品单将撤回。已审核的成品单须先在「产成品入库」反审核。',
       confirm: '确认反审核'
     },
     cancel: {

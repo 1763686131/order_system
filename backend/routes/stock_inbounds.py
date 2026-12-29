@@ -162,7 +162,7 @@ def _inbound_warehouse_ids(conn, row, items=None):
 
 def _check_inbound_scope(conn, row, items=None):
     if _has_outbound_source(row) and not admin_permission_granted(_INBOUND_ENTRY_PERMISSION):
-        raise FinanceError('无权访问库存入库记录', 403)
+        raise FinanceError('无权访问「库存 → 产成品入库」', 403)
     check_scope(row['store_id'], _inbound_warehouse_ids(conn, row, items))
 
 
@@ -953,7 +953,7 @@ def _post_saved_inbound(conn, row, values):
         raise FinanceError('请在采购订单中审核独立入库单', 409)
     _require_reviewed_outbound(conn, row)
     if inbound_needs_completion(conn, row, values['_items']):
-        raise FinanceError('请先在入库记录补齐成品入库单并提交审核', 409)
+        raise FinanceError('请先在「库存 → 产成品入库」补齐成品入库单并提交审核', 409)
     if _inbound_has_stock_movements(conn, row):
         raise FinanceError('该单据已有库存流水，请先检查数据状态', 409)
     checked = _document_values(conn, values, existing=values, for_post=True)
@@ -1726,7 +1726,7 @@ def audit_stock_inbound(inbound_id):
                 if _has_outbound_source(row) and not _is_audited(row['status']):
                     _require_reviewed_outbound(conn, row)
                     if inbound_needs_completion(conn, row, values['_items']):
-                        raise FinanceError('请先在入库记录补齐成品入库单并提交审核', 409)
+                        raise FinanceError('请先在「库存 → 产成品入库」补齐成品入库单并提交审核', 409)
                 replay, token = idempotent_result(conn, f'inbound:{inbound_id}:audit', data)
                 if replay:
                     return jsonify(replay)

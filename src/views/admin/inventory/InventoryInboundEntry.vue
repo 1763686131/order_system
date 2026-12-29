@@ -1,10 +1,10 @@
 <template>
   <InventoryDocumentEntryPage
     class="inbound-entry-page"
-    label="库存管理 / 入库单"
+    label="库存管理 / 产成品入库"
     :title="pageTitle"
-    help="提交审核后，可在入库列表审核，审核通过后才增加库存。"
-    back-label="返回入库单据"
+    help="提交后请在产成品入库列表审核，审核通过后才增加库存。"
+    back-label="返回产成品入库"
     :loading="loading"
     loading-text="正在加载入库单…"
     :error="loadError"
@@ -42,14 +42,14 @@ const loadError = ref('')
 const pageTitle = computed(() => entry.value?.data.needsCompletion ? '补齐成品入库单' : '修改成品入库单')
 
 function goBack() {
-  return router.replace({ name: 'admin-stock-in' })
+  return router.replace({ name: 'admin-inventory-finished-product-inbounds' })
 }
 
 async function loadEntry() {
   try {
     const id = Number(props.id)
     if (!/^[1-9]\d*$/.test(props.id || '') || !Number.isSafeInteger(id)) {
-      throw new Error('无效的入库单编号，请返回入库单据后重试。')
+      throw new Error('无效的入库单编号，请返回产成品入库后重试。')
     }
     const data = await request.get(`/stock-inbounds/${id}`, { signal: controller.signal })
     if (controller.signal.aborted) return

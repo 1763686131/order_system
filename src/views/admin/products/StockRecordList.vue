@@ -185,16 +185,20 @@
           v-table-layout="isOutbound ? false : inboundLayout"
           class="records-table"
           :class="{ 'inbound-records-table': !isOutbound }"
-          :aria-label="`${documentLabel}记录`"
+          :aria-label="recordsLabel"
         >
           <colgroup v-if="!isOutbound">
             <col data-column-key="document-no" data-min-width="106" />
             <col data-column-key="status" data-min-width="88" />
             <col data-column-key="type-source" data-min-width="100" />
             <col data-column-key="date" data-min-width="96" />
+            <col data-column-key="store" data-min-width="72" />
             <col data-column-key="warehouse" data-min-width="72" />
             <col data-column-key="details" data-min-width="100" />
             <col data-column-key="received-quantity" data-min-width="88" />
+            <col data-column-key="total-amount" data-min-width="96" />
+            <col data-column-key="auditor" data-min-width="72" />
+            <col data-column-key="remark" data-min-width="96" />
             <col data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" />
           </colgroup>
           <thead>
@@ -217,9 +221,13 @@
               <th scope="col" data-column-key="status">状态</th>
               <th scope="col" data-column-key="type-source">类型／来源</th>
               <th scope="col" data-column-key="date">日期</th>
+              <th scope="col" data-column-key="store">门店</th>
               <th scope="col" data-column-key="warehouse">仓库</th>
               <th scope="col" data-column-key="details">入库明细</th>
               <th scope="col" data-column-key="received-quantity" class="number-column">实收数量</th>
+              <th scope="col" data-column-key="total-amount" class="money-column">价税合计</th>
+              <th scope="col" data-column-key="auditor">审核人</th>
+              <th scope="col" data-column-key="remark">备注</th>
               <th scope="col" data-column-key="actions" class="operation-column">操作</th>
             </tr>
           </thead>
@@ -238,7 +246,7 @@
                     <path d="M8 11h8M8 15h5"></path>
                   </svg>
                 </div>
-                <strong>暂无匹配的{{ documentLabel }}记录</strong>
+                <strong>暂无匹配的{{ recordsLabel }}{{ isOutbound ? '' : '记录' }}</strong>
                 <span>调整筛选条件后重新查询</span>
               </td>
             </tr>
@@ -273,6 +281,10 @@
                 </span>
               </td>
               <td class="date-cell">{{ formatDate(record.documentDate) }}</td>
+              <td v-if="!isOutbound" :title="record.storeName || undefined">
+                <span v-if="record.storeName">{{ record.storeName }}</span>
+                <span v-else class="inbound-field-placeholder">—</span>
+              </td>
               <td :title="!isOutbound ? record.warehouseName : undefined">{{ record.warehouseName }}</td>
               <td v-if="isOutbound" class="party-cell" :title="record.counterpartyName">
                 {{ record.counterpartyName }}
@@ -301,12 +313,26 @@
                   </span>
                 </td>
               </template>
-              <td v-else class="number-column numeric inbound-quantity-cell">
-                <template v-if="record.status !== 'incomplete' && record.receivedQuantities.length">
-                  <span v-for="(quantity, index) in record.receivedQuantities" :key="index" :title="quantity">{{ quantity }}</span>
-                </template>
-                <span v-else class="inbound-quantity-placeholder">—</span>
-              </td>
+              <template v-else>
+                <td class="number-column numeric inbound-quantity-cell">
+                  <template v-if="record.status !== 'incomplete' && record.receivedQuantities.length">
+                    <span v-for="(quantity, index) in record.receivedQuantities" :key="index" :title="quantity">{{ quantity }}</span>
+                  </template>
+                  <span v-else class="inbound-field-placeholder">—</span>
+                </td>
+                <td class="money-column">
+                  <span v-if="hasInboundAmount(record)" class="money-value">¥{{ formatMoney(record.totalAmount) }}</span>
+                  <span v-else class="inbound-field-placeholder">—</span>
+                </td>
+                <td :title="record.auditor || undefined">
+                  <span v-if="record.auditor">{{ record.auditor }}</span>
+                  <span v-else class="inbound-field-placeholder">—</span>
+                </td>
+                <td :title="record.remark || undefined">
+                  <span v-if="record.remark">{{ record.remark }}</span>
+                  <span v-else class="inbound-field-placeholder">—</span>
+                </td>
+              </template>
               <td class="operation-column" @click.stop>
                 <div class="row-actions">
                   <button type="button" title="查看详情" @click="openDetail(record)">
@@ -430,6 +456,10 @@
                     <dt>单据日期</dt>
                     <dd>{{ formatDate(selectedRecord.documentDate) }}</dd>
                   </div>
+                  <div v-if="!isOutbound">
+                    <dt>门店</dt>
+                    <dd>{{ selectedRecord.storeName || '—' }}</dd>
+                  </div>
                   <div>
                     <dt>仓库</dt>
                     <dd>{{ selectedRecord.warehouseName }}</dd>
@@ -446,6 +476,10 @@
                     <dt>制单人</dt>
                     <dd>{{ selectedRecord.creator }}</dd>
                   </div>
+                  <div v-if="!isOutbound">
+                    <dt>审核人</dt>
+                    <dd>{{ selectedRecord.auditor || '—' }}</dd>
+                  </div>
                   <div v-if="selectedRecord.sourceMaterialOutboundNo">
                     <dt>原材料出库来源</dt>
                     <dd>{{ selectedRecord.sourceMaterialOutboundNo }}</dd>
@@ -454,7 +488,14 @@
                 <div v-if="!isEmptyProductionReceipt(selectedRecord)" class="summary-strip">
                   <div><span>物料品种</span><strong>{{ selectedRecord.varietyCount }}</strong></div>
                   <div><span>合计数量</span><strong>{{ selectedRecord.receivedQuantities.join(' / ') || formatQuantity(selectedRecord.totalQuantity) }}</strong></div>
-                  <div><span>价税合计</span><strong>¥{{ formatMoney(selectedRecord.totalAmount) }}</strong></div>
+                  <div>
+                    <span>价税合计</span>
+                    <strong>{{ isOutbound || hasInboundAmount(selectedRecord) ? `¥${formatMoney(selectedRecord.totalAmount)}` : '—' }}</strong>
+                  </div>
+                </div>
+                <div v-if="!isOutbound" class="inbound-document-remark">
+                  <h3>单据备注</h3>
+                  <p :class="{ 'inbound-field-placeholder': !selectedRecord.remark }">{{ selectedRecord.remark || '—' }}</p>
                 </div>
               </section>
 
@@ -718,10 +759,12 @@ const canRestart = computed(() => userStore.hasPerm('admin.inventory.stock_inbou
 const canDelete = computed(() => userStore.hasPerm('admin.inventory.stock_inbound.delete'))
 const themeClass = computed(() => isOutbound.value ? 'theme-outbound' : 'theme-inbound')
 const documentLabel = computed(() => isOutbound.value ? '出库' : '入库')
+const recordsLabel = computed(() => isOutbound.value ? '出库记录' : '产成品入库')
+const inboundRouteName = 'admin-inventory-finished-product-inbounds'
 const counterpartyLabel = computed(() => isOutbound.value ? '客户名称' : '供应商')
 const drawerTitleId = `stock-record-drawer-${Math.random().toString(36).slice(2, 10)}`
 const recordsTable = ref(null)
-const tableColumnCount = computed(() => isOutbound.value ? 12 : 8)
+const tableColumnCount = 12
 const inboundLayout = { storageKey: 'inventory-stock-inbound-list', minWidth: 64, resizeMode: 'fit' }
 
 const loading = ref(false)
@@ -762,6 +805,8 @@ const toNumber = value => {
 }
 
 const firstValue = (...values) => values.find(value => value !== undefined && value !== null && value !== '')
+const hasNumericValue = value => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
+  && Number.isFinite(Number(value))
 
 const normalizeStatus = record => {
   const rawStatus = String(firstValue(record.status, record.documentStatus, record.auditStatus, '')).toLowerCase()
@@ -817,14 +862,14 @@ const normalizeItem = (item = {}, index) => {
     item.qty
   )
   const quantity = toNumber(quantityValue)
-  const unitPrice = toNumber(firstValue(
+  const unitPriceValue = firstValue(
     item.unitPrice,
     item.unit_price,
     item.taxIncludedPrice,
     item.tax_included_price,
-    item.price,
-    0
-  ))
+    item.price
+  )
+  const unitPrice = toNumber(unitPriceValue)
   return {
     ...item,
     id: firstValue(item.id, item.itemId, item.line_no, index + 1),
@@ -833,6 +878,7 @@ const normalizeItem = (item = {}, index) => {
     specification: String(firstValue(item.specification, item.spec, item.model, '')),
     unit: String(firstValue(item.unit, item.unitName, item.unit_name, '-')),
     hasQuantity: Number.isFinite(Number(quantityValue)),
+    hasPrice: hasNumericValue(unitPriceValue),
     quantity,
     unitPrice,
     amount: toNumber(firstValue(item.totalAmount, item.total_amount, item.amount, quantity * unitPrice)),
@@ -907,6 +953,10 @@ const normalizeRecord = record => {
   const id = firstValue(record.id, record.documentId, record.document_id, record.documentNo, record.order_number)
   const baseStatus = normalizeStatus(record)
   const status = (Array.isArray(props.dataList) && localStatusOverrides.value.get(String(id))) || baseStatus
+  // 反审核会保留旧审核人；采购审核人也不一定是实际过账人。
+  const auditor = ['reviewed', 'posted'].includes(status)
+    ? String(firstValue(record.auditedBy, record.audited_by) ?? '').trim()
+    : ''
   const sourceMaterialOutboundId = firstValue(
     record.sourceMaterialOutboundId, record.source_material_outbound_id,
     record.materialOutboundId, record.material_outbound_id, null
@@ -948,6 +998,7 @@ const normalizeRecord = record => {
     inboundSourceName: isProduction ? sourceMaterialOutboundNo : String(supplierName || ''),
     materialType,
     productType: materialType,
+    storeName: String(firstValue(record.storeName, record.store_name) ?? '').trim(),
     warehouseName: String(warehouseName),
     counterpartyName: String(counterpartyName),
     primaryMaterialName: String(firstValue(
@@ -969,6 +1020,8 @@ const normalizeRecord = record => {
     totalAmount,
     creator: String(firstValue(record.creatorName, record.creator, record.createdBy, record.created_by,
       sourceMaterialOutboundId ? '系统生成' : '-')),
+    auditor,
+    remark: typeof record.remark === 'string' ? record.remark.trim() : '',
     status,
     items
   }
@@ -1082,6 +1135,9 @@ const quantityByUnit = items => {
 
 const isEmptyProductionReceipt = record => record.isProduction && record.items.length === 0
   && Boolean(record.sourceMaterialOutboundNo || record.status === 'incomplete')
+
+const hasInboundAmount = record => !isEmptyProductionReceipt(record)
+  && (record.totalAmount !== 0 || record.items.some(item => item.hasPrice))
 
 const statusValueFromText = value => {
   const query = String(value || '').trim().toLowerCase()
@@ -1264,15 +1320,15 @@ const closeDrawer = () => {
   drawerOpen.value = false
   selectedRecord.value = null
   linkedDetailId = null
-  if (route.name === 'admin-stock-in' && route.query.documentId) {
+  if (route.name === inboundRouteName && route.query.documentId) {
     const { documentId, documentNo, ...query } = route.query
-    router.replace({ query })
+    router.replace({ query, hash: route.hash })
   }
 }
 
 watch([() => route.name, () => route.query.documentId], async ([routeName, rawId], _previous, onCleanup) => {
   notificationLoadError.value = ''
-  if (routeName !== 'admin-stock-in' || isOutbound.value || !rawId) {
+  if (routeName !== inboundRouteName || isOutbound.value || !rawId) {
     if (linkedDetailId) {
       detailToken += 1
       drawerOpen.value = false
@@ -1435,6 +1491,7 @@ const handlePrint = async record => {
 
 const exportExcel = () => {
   if (!canExport.value) return
+  const includeRemark = !isOutbound.value
   const rows = filteredRecords.value.map(record => {
     const emptyProductionReceipt = isEmptyProductionReceipt(record)
     return {
@@ -1448,16 +1505,20 @@ const exportExcel = () => {
       总数量: emptyProductionReceipt ? null : record.totalQuantity,
       价税合计: emptyProductionReceipt ? null : record.totalAmount,
       制单人: record.creator,
-      状态: recordStatusLabel(record)
+      状态: recordStatusLabel(record),
+      ...(includeRemark ? { 备注: record.remark } : {})
     }
   })
+  const headers = ['单据编号', '业务类型', '单据日期', '仓库', counterpartyLabel.value, '物料名称', '总品种数', '总数量', '价税合计', '制单人', '状态']
+  if (includeRemark) headers.push('备注')
   const worksheet = XLSX.utils.json_to_sheet(rows, {
-    header: ['单据编号', '业务类型', '单据日期', '仓库', counterpartyLabel.value, '物料名称', '总品种数', '总数量', '价税合计', '制单人', '状态']
+    header: headers
   })
   worksheet['!cols'] = [
     { wch: 20 }, { wch: 18 }, { wch: 13 }, { wch: 16 }, { wch: 26 },
     { wch: 20 }, { wch: 10 }, { wch: 12 }, { wch: 15 }, { wch: 12 }, { wch: 10 }
   ]
+  if (includeRemark) worksheet['!cols'].push({ wch: 40 })
   const workbook = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(workbook, worksheet, `${documentLabel.value}记录`)
   XLSX.writeFile(workbook, `${documentLabel.value}记录-${new Date().toISOString().slice(0, 10)}.xlsx`)
@@ -1491,7 +1552,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown))
 
-defineExpose({ formatMoney, formatDate, reload: loadRecords, openDetail, closeDrawer, canExport })
+defineExpose({ formatMoney, formatDate, reload: loadRecords, openDetail, closeDrawer, canExport, exportExcel })
 </script>
 
 <style scoped>
@@ -1902,8 +1963,9 @@ svg {
   --inbound-actions-width: 144px;
   /* Hidden columns are removed by v-table-layout, so they no longer require scroll space. */
   min-width: calc(var(--inbound-actions-width) + var(--inbound-no-width, 0px) + var(--inbound-status-width, 0px)
-    + var(--inbound-type-width, 0px) + var(--inbound-date-width, 0px) + var(--inbound-warehouse-width, 0px)
-    + var(--inbound-details-width, 0px) + var(--inbound-quantity-width, 0px));
+    + var(--inbound-type-width, 0px) + var(--inbound-date-width, 0px) + var(--inbound-store-width, 0px)
+    + var(--inbound-warehouse-width, 0px) + var(--inbound-details-width, 0px) + var(--inbound-quantity-width, 0px)
+    + var(--inbound-amount-width, 0px) + var(--inbound-auditor-width, 0px) + var(--inbound-remark-width, 0px));
   border-collapse: separate;
   border-spacing: 0;
 }
@@ -1912,19 +1974,26 @@ svg {
 .inbound-records-table:has(col[data-column-key='status']) { --inbound-status-width: 94px; }
 .inbound-records-table:has(col[data-column-key='type-source']) { --inbound-type-width: 172px; }
 .inbound-records-table:has(col[data-column-key='date']) { --inbound-date-width: 110px; }
+.inbound-records-table:has(col[data-column-key='store']) { --inbound-store-width: 98px; }
 .inbound-records-table:has(col[data-column-key='warehouse']) { --inbound-warehouse-width: 106px; }
 .inbound-records-table:has(col[data-column-key='details']) { --inbound-details-width: 172px; }
 .inbound-records-table:has(col[data-column-key='received-quantity']) { --inbound-quantity-width: 112px; }
+.inbound-records-table:has(col[data-column-key='total-amount']) { --inbound-amount-width: 116px; }
+.inbound-records-table:has(col[data-column-key='auditor']) { --inbound-auditor-width: 94px; }
+.inbound-records-table:has(col[data-column-key='remark']) { --inbound-remark-width: 170px; }
 
 .inbound-records-table col[data-column-key='document-no'] { width: var(--inbound-no-width); }
 .inbound-records-table col[data-column-key='status'] { width: var(--inbound-status-width); }
 .inbound-records-table col[data-column-key='date'] { width: var(--inbound-date-width); }
+.inbound-records-table col[data-column-key='store'] { width: var(--inbound-store-width); }
 .inbound-records-table col[data-column-key='warehouse'] { width: var(--inbound-warehouse-width); }
 .inbound-records-table col[data-column-key='received-quantity'] { width: var(--inbound-quantity-width); }
+.inbound-records-table col[data-column-key='total-amount'] { width: var(--inbound-amount-width); }
+.inbound-records-table col[data-column-key='auditor'] { width: var(--inbound-auditor-width); }
 .inbound-records-table col[data-column-key='actions'] { width: var(--inbound-actions-width); }
 
-/* Keep a data column flexible even if both naturally flexible columns are hidden. */
-.inbound-records-table:not(:has(col:is([data-column-key='type-source'], [data-column-key='details']))) col:nth-last-child(2) {
+/* Keep a data column flexible even if the text columns are hidden. */
+.inbound-records-table:not(:has(col:is([data-column-key='type-source'], [data-column-key='details'], [data-column-key='remark']))) col:nth-last-child(2) {
   width: auto;
 }
 
@@ -2063,7 +2132,7 @@ svg {
 
 .inbound-quantity-cell { font-weight: 600; }
 .inbound-quantity-cell > span + span { margin-top: 2px; }
-.inbound-quantity-placeholder { color: var(--text-muted); }
+.inbound-field-placeholder { color: var(--text-muted); }
 
 .date-cell,
 .party-cell {
@@ -2475,6 +2544,26 @@ svg {
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.inbound-document-remark {
+  margin-top: 15px;
+  padding-top: 12px;
+  border-top: 1px solid #edf1f5;
+}
+
+.inbound-document-remark h3 {
+  margin: 0 0 5px;
+  color: #5e6a7e;
+  font-size: 12px;
+}
+
+.inbound-document-remark p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .summary-strip {

@@ -75,7 +75,7 @@ export const ADMIN_ROUTE_ENTRIES = [
   { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.MATERIAL_OUTBOUNDS, path: '/admin/inventory/material-outbounds' },
   { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.STOCKTAKES, path: '/admin/inventory/stocktakes' },
   { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.TRANSFERS, path: '/admin/inventory/transfers' },
-  { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.STOCK_IN, path: '/admin/stock/in' },
+  { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.STOCK_IN, path: '/admin/inventory/finished-product-inbounds' },
   { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.STOCK_OUT, path: '/admin/stock/out' },
   { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.WAREHOUSE, path: '/admin/inventory/warehouse' },
   { permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.FINANCE.RECEIVABLES, path: '/admin/finance/receivables' },
@@ -142,7 +142,7 @@ export function getAdminRoutePermission(path = '') {
   if (/^\/admin\/inventory\/warehouse(\/|$)/.test(path)) {
     return ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.WAREHOUSE
   }
-  if (/^\/admin\/stock\/in(\/|$)/.test(path)) {
+  if (/^\/admin\/(?:inventory\/finished-product-inbounds|stock\/in)(\/|$)/i.test(path)) {
     return ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.STOCK_IN
   }
   if (/^\/admin\/stock\/out(\/|$)/.test(path)) {

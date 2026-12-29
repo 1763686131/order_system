@@ -54,7 +54,9 @@
 
 采购入库申请列表每行提供打印入口，无入库批次的记录使用 `/admin/purchase/inbound/application/:id?print=1`，通过 `GET /api/purchase-orders/{id}` 读取申请单并以仓库申请模式只读打印，复用 `purchase` 模板；有入库批次时继续打印实际入库单。打印不保存、审核或新增入库数据。仓库可在实收入库列表点「登记收货」或「补充收货」，按次打印使用该批的 `/admin/purchase/inbound/:id?print=1`。
 
-采购进货路由为 `/admin/purchase/inbound/create`、`/admin/purchase/inbound/edit/:id`、`/admin/purchase/inbound/:id`。采购入库列表的“新增独立入库”直接创建独立入库，不要求关联采购申请；独立其他入库由仓库先录入实收数量，供应商和采购单价在采购审核时补齐，也可继续通过采购订单关联入库。表单显示“单据来源”，采购订单关联单据保存为 `purchase-order` 并显示“采购订单”，独立采购入库保存为 `other` 并显示“其他入库”。独立入库可通过 `?productType=raw-material` 或 `?productType=finished-product` 指定商品类型；关联采购申请入库时，一张入库单载入所有仍有剩余数量的明细，明细可同时包含原材料和成品，并按每行 `productType` 校验和过账。查看路由带 `?print=1` 时，数据加载成功后打开打印模板选择器。采购入库列表读取 `GET /api/stock-inbounds?businessType=purchase`，按单据来源展示采购订单入库与其他入库，不混入生产完工入库。`StockRecordList.vue` 不传业务类型筛选，保留全部入库记录，并按单据来源、商品类型和采购申请关联显示正确的业务名称。采购申请和采购入库是两类独立单据，不能互相替代接口。
+采购进货路由为 `/admin/purchase/inbound/create`、`/admin/purchase/inbound/edit/:id`、`/admin/purchase/inbound/:id`。采购入库列表的“新增独立入库”直接创建独立入库，不要求关联采购申请；独立其他入库由仓库先录入实收数量，供应商和采购单价在采购审核时补齐，也可继续通过采购订单关联入库。表单显示“单据来源”，采购订单关联单据保存为 `purchase-order` 并显示“采购订单”，独立采购入库保存为 `other` 并显示“其他入库”。独立入库可通过 `?productType=raw-material` 或 `?productType=finished-product` 指定商品类型；关联采购申请入库时，一张入库单载入所有仍有剩余数量的明细，明细可同时包含原材料和成品，并按每行 `productType` 校验和过账。查看路由带 `?print=1` 时，数据加载成功后打开打印模板选择器。采购入库列表读取 `GET /api/stock-inbounds?businessType=purchase`，按单据来源展示采购订单入库与其他入库，不混入生产完工入库。采购申请和采购入库是两类独立单据，不能互相替代接口。
+
+「库存 → 产成品入库」入口为 `/admin/inventory/finished-product-inbounds`，编辑路径为 `/admin/inventory/finished-product-inbounds/:id/edit`，旧的列表及编辑链接继续跳转。`FinishedProductInboundList.vue` 复用 `StockRecordList.vue`，不向接口追加业务类型筛选，仍展示权限范围内的原材料及成品入库记录。按单据来源、商品类型和采购申请关联显示业务名称。
 
 `documentModels.js` 的 `purchasePayload()` 根据表单 `type` 提交单据默认类型、`documentSource` 和每条明细的 `productType`。独立进货单以 `draft` 提交，由仓库登记实收量和批号，进入采购订单待审列表。采购审核通过时关联正式采购订单并入库。关联采购订单入库在保存时直接过账并更新采购明细实收数量，不再进入库存记录页二次审核。独立入库仍要求明细类型与表头一致；界面的 `quantity`、`goodsName` 分别转换为 `receivedQty`、`name`。原材料商品与库存来源分别为 `/api/raw-material-products`、`/api/stock-balances?type=raw-material`；成品对应 `/api/products`、`/api/stock-balances?type=finished-product`。保存入库成功后表单只读并清除会话草稿，幂等重试不重复创建单据或增加库存。
 
@@ -2672,7 +2674,7 @@ receipt_image: File (图片文件)
 | 触屏端辅助输入 | `POST /api/material-outbounds` | 员工快速提交现场输入 | 受 `allowedProductIds` 触屏白名单约束 | 单行原材料出库，必填成品申报数量（kg），可在备注写成品名称等说明 |
 | 后台录入 | `POST /api/material-outbounds/admin` | 后台填写原材料出库单 | 不受触屏白名单约束，但商品、门店和仓库仍需有效且启用 | 多行原材料出库，不填写成品明细或申报数量 |
 
-后台修改草稿使用 `PUT /api/material-outbounds/{id}`，支持多行原材料明细，不受触屏白名单约束。原材料出库审核只扣减原材料；选择关联成品入库时，同时自动生成待补齐的成品入库单，完工入库由「库存 → 入库记录」另行补齐及审核。已审核单据不能直接修改。
+后台修改草稿使用 `PUT /api/material-outbounds/{id}`，支持多行原材料明细，不受触屏白名单约束。原材料出库审核只扣减原材料；选择关联成品入库时，同时自动生成待补齐的成品入库单，完工入库由「库存 → 产成品入库」另行补齐及审核。已审核单据不能直接修改。
 
 ### 8.1 获取原材料出库触屏设置
 - **URL**: `/api/material-outbound-settings`
@@ -2781,7 +2783,7 @@ receipt_image: File (图片文件)
 }
 ```
 
-- `items` 支持多行原材料；成品明细只在入库记录中录入。
+- `items` 支持多行原材料；关联成品的明细在「库存 → 产成品入库」中录入。
 - 后台录入的单据来源保存为 `admin`；触屏端提交的单据来源保存为 `touch`。前端传入的来源文字不替代服务端来源判断。
 
 ### 8.4.2 修改原材料出库草稿
@@ -2826,14 +2828,14 @@ receipt_image: File (图片文件)
 
 - **权限**: `touch.material.audit` 或 `admin.inventory.material_outbound.audit`
 - **说明**: `finishedLinked` 可省略（沿用草稿设置），传 `false` 只出库。不在本接口录入成品数量或明细。触屏出库缺少有效的申报量时，两种审核方式都返回 HTTP `409`，应先通过修改草稿补录；旧触屏未审草稿有可靠的正数申报量可直接审核。
-- 后端在同一事务内按 FIFO 扣减原材料、写入出库流水，并为每条原材料明细保存 `stockBefore`、`stockAfter`。选择关联成品时会创建一张 `finished-product` 入库草稿（`needsCompletion: true`），沿用出库日期及配置的入库单号规则。首次生成时，触屏申报量与自由备注填入入库单 `remark`，例如 `白管｜成品数量：25.5 kg`，不预填仓库或明细。重新审核沿用原关联入库单及其备注（包括已清空的值）。后续须在入库记录独立补齐及审核，只有入库审核增加成品库存。
+- 后端在同一事务内按 FIFO 扣减原材料、写入出库流水，并为每条原材料明细保存 `stockBefore`、`stockAfter`。选择关联成品时会创建一张 `finished-product` 入库草稿（`needsCompletion: true`），沿用出库日期及配置的入库单号规则。首次生成时，触屏申报量与自由备注填入入库单 `remark`，例如 `白管｜成品数量：25.5 kg`，不预填仓库或明细。重新审核沿用原关联入库单及其备注（包括已清空的值）。后续须在「库存 → 产成品入库」独立补齐及审核，只有入库审核增加成品库存。
 
 原材料仓库和数量仍须有效；成品仓库、商品、正数实收数量和批次号会在成品入库审核时按普通入库规则校验。「允许原材料负库存」默认开启，先按 FIFO 扣除实际批次，缺口在同一门店、仓库的无货位、无批次余额记负，并生成对应出库流水。关闭时按净库存校验，已有的负余额也计入可用量；原材料库存不足返回 `409`。反审核原材料出库会作废仍为草稿的关联成品单；若关联成品单已审核，必须先单独反审核成品单，再撤回原材料出库。单独反审核成品单只撤回成品库存，不回补原材料。
 
 ### 8.6 反审核原材料出库单
 - **URL**: `/api/material-outbounds/<int:outbound_id>/audit`
 - **Method**: `DELETE`
-- **说明**: 关联成品入库单仍为 `draft` 时，本接口会先将其作废，再按原出库流水回补原材料对应批次和库位，清除本单明细库存快照，最后将原材料出库单恢复为 `draft`。关联成品入库单已审核时返回 `409`，须先通过入库记录页反审核成品单。旧关联单据也按此顺序处理。
+- **说明**: 关联成品入库单仍为 `draft` 时，本接口会先将其作废，再按原出库流水回补原材料对应批次和库位，清除本单明细库存快照，最后将原材料出库单恢复为 `draft`。关联成品入库单已审核时返回 `409`，须先在「库存 → 产成品入库」反审核成品单。旧关联单据也按此顺序处理。
 
 ### 8.7 作废、删除与重新启用
 
@@ -6556,7 +6558,7 @@ ON print_templates(is_default);
 | `admin.route.inventory.products` | 成品库存 | 成品库存 |
 | `admin.route.inventory.materials` | 原材料库存 | 原材料库存 |
 | `admin.route.inventory.material_outbounds` | 原材料出库 | 原材料出库列表 |
-| `admin.route.inventory.stock_in` | 库存流水 | 入库记录 |
+| `admin.route.inventory.stock_in` | 库存流水 | 产成品入库 |
 | `admin.route.inventory.stock_out` | 库存流水 | 出库记录 |
 | `admin.route.inventory.warehouse` | 仓库管理 | 仓库管理 |
 | `admin.route.finance.receivables` | 应收管理 | 应收欠款和债务详情 |
