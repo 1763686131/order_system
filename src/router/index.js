@@ -161,6 +161,20 @@ const routes = [
         meta: { requiresAuth: true }
       },
       {
+        path: 'inventory/material-outbounds/new',
+        name: 'admin-inventory-material-outbound-new',
+        component: () => import('@/views/admin/inventory/MaterialOutboundEntry.vue'),
+        props: { mode: 'create' },
+        meta: { requiresAuth: true, inventoryOutboundEntry: true, permission: 'admin.inventory.material_outbound.create' }
+      },
+      {
+        path: 'inventory/material-outbounds/:id/edit',
+        name: 'admin-inventory-material-outbound-edit',
+        component: () => import('@/views/admin/inventory/MaterialOutboundEntry.vue'),
+        props: route => ({ mode: 'edit', id: route.params.id }),
+        meta: { requiresAuth: true, inventoryOutboundEntry: true, permission: 'admin.inventory.material_outbound.edit' }
+      },
+      {
         path: 'inventory/stocktakes/new',
         name: 'admin-inventory-stocktake-new',
         component: () => import('@/views/admin/inventory/InventoryStocktakeEntry.vue'),

@@ -1,0 +1,160 @@
+<template>
+  <section v-if="sourceId || sourceNo" class="inbound-material-source">
+    <header class="source-header">
+      <h2>来源原材料出库单</h2>
+      <RouterLink
+        v-if="source"
+        class="source-link"
+        :to="{ name: 'admin-inventory-material-outbounds', query: { documentId: String(sourceId) } }"
+      >查看原出库单</RouterLink>
+    </header>
+
+    <dl class="source-metadata">
+      <div>
+        <dt>来源单号</dt>
+        <dd>{{ sourceNo || '—' }}</dd>
+      </div>
+      <template v-if="source">
+        <div>
+          <dt>出库日期</dt>
+          <dd>
+            <time v-if="source.documentDate" :datetime="source.documentDate">{{ source.documentDate }}</time>
+            <template v-else>—</template>
+          </dd>
+        </div>
+        <div>
+          <dt>出库仓库</dt>
+          <dd>{{ source.warehouseName || '—' }}</dd>
+        </div>
+      </template>
+    </dl>
+
+    <details v-if="source" class="inbound-material-source__details">
+      <summary>原材料出库明细</summary>
+      <div v-if="source.items.length" class="source-table-scroll" role="region" aria-label="原材料出库明细表" tabindex="0">
+        <table class="source-table" aria-label="原材料出库明细">
+          <thead>
+            <tr>
+              <th scope="col">原材料名称</th>
+              <th scope="col">原材料编码</th>
+              <th scope="col">规格</th>
+              <th scope="col">属性</th>
+              <th scope="col" class="source-quantity">出库数量</th>
+              <th v-if="hasLineRemarks" scope="col">备注</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(item, index) in source.items" :key="item.id ?? index">
+              <td>{{ item.productName || '—' }}</td>
+              <td>{{ item.productCode || '—' }}</td>
+              <td>{{ item.specification || '—' }}</td>
+              <td>{{ item.variantName || '—' }}</td>
+              <td class="source-quantity">{{ item.quantity }}</td>
+              <td v-if="hasLineRemarks">{{ item.remark || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-else class="source-empty">暂无原材料出库明细。</p>
+    </details>
+  </section>
+</template>
+
+<script setup>
+import { computed, shallowRef, watch } from 'vue'
+import { RouterLink } from 'vue-router'
+import request from '@/api/request'
+import { useUserStore } from '@/stores/user'
+import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
+
+const props = defineProps({ receipt: { type: Object, required: true } })
+
+function documentId(value) {
+  return (typeof value === 'string' || typeof value === 'number')
+    && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))
+    ? Number(value) : null
+}
+
+function formatQuantity(quantity, unit) {
+  if (quantity == null || quantity === '' || !Number.isFinite(Number(quantity))) return '—'
+  const formatted = Number(quantity).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
+  return unit ? `${formatted} ${unit}` : formatted
+}
+
+const userStore = useUserStore()
+const canReadOutbound = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.MATERIAL_OUTBOUNDS))
+const sourceId = computed(() => documentId(props.receipt.sourceMaterialOutboundId))
+const inboundId = computed(() => documentId(props.receipt.id))
+const storeId = computed(() => documentId(props.receipt.storeId))
+const source = shallowRef(null)
+const sourceNo = computed(() => props.receipt.sourceMaterialOutboundNo || source.value?.documentNo || (sourceId.value ? `#${sourceId.value}` : ''))
+const hasLineRemarks = computed(() => source.value?.items.some(item => item.remark))
+
+watch([sourceId, inboundId, storeId, canReadOutbound, () => userStore.id], async ([id, receiptId, receiptStore, allowed], _, onCleanup) => {
+  source.value = null
+  if (!id || !receiptId || !receiptStore || !allowed) return
+
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+
+  try {
+    const document = await request.get(`/material-outbounds/${id}`, {
+      params: { view: 'admin' },
+      signal: controller.signal
+    })
+    if (controller.signal.aborted || documentId(document?.id) !== id
+        || documentId(document.finishedInboundId) !== receiptId
+        || documentId(document.storeId) !== receiptStore) return
+
+    source.value = {
+      documentNo: document.documentNo,
+      documentDate: document.documentDate,
+      warehouseName: document.warehouseName,
+      items: (Array.isArray(document.items) ? document.items : []).filter(Boolean).map(item => ({
+        id: item.id,
+        productName: item.productName,
+        productCode: item.productCode,
+        specification: item.specification,
+        variantName: item.variantName,
+        quantity: formatQuantity(item.quantity, item.unit),
+        remark: item.remark
+      }))
+    }
+  } catch {
+    // An unavailable or out-of-scope source must not affect the receipt editor.
+  }
+}, { immediate: true })
+</script>
+
+<style scoped>
+.inbound-material-source {
+  min-width: 0;
+  padding: 12px 16px;
+  border: 1px solid #dce6e8;
+  border-radius: 10px;
+  background: #fff;
+  font-size: 13px;
+}
+.source-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+}
+.source-header h2 { margin: 0; font-size: 15px; line-height: 1.4; }
+.source-link { color: #08765a; text-underline-offset: 3px; }
+.source-metadata { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 8px 0 0; }
+.source-metadata > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.source-metadata dt, .source-empty { color: #62717f; }
+.source-metadata dd { min-width: 0; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.inbound-material-source__details { margin-top: 9px; }
+.inbound-material-source__details summary { width: fit-content; color: #08765a; cursor: pointer; }
+.inbound-material-source__details summary, .source-link { min-height: 24px; line-height: 24px; }
+.source-table-scroll { overflow: auto; margin-top: 5px; }
+.source-table { width: 100%; min-width: 34rem; border-collapse: collapse; }
+.source-table :is(th, td) { padding: 7px 10px; border-bottom: 1px solid #e1e8eb; text-align: left; overflow-wrap: anywhere; }
+.source-table th { color: #334452; background: #f3f7f8; white-space: nowrap; }
+.source-table .source-quantity { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.source-empty { margin: 6px 0 0; }
+</style>

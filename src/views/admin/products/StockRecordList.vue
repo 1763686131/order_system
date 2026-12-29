@@ -141,6 +141,19 @@
 
         <div class="toolbar-actions">
           <button
+            v-if="!isOutbound"
+            class="button button-secondary column-settings-button"
+            type="button"
+            aria-haspopup="dialog"
+            @click="openTableColumnSettings(recordsTable)"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <rect x="3" y="5" width="18" height="14" rx="2"></rect>
+              <path d="M9 5v14m6-14v14"></path>
+            </svg>
+            调整表格列
+          </button>
+          <button
             class="icon-button refresh-button"
             type="button"
             title="刷新列表"
@@ -166,10 +179,26 @@
         </div>
       </header>
 
-      <div class="table-scroll">
-        <table class="records-table">
+      <div class="table-scroll" :aria-busy="loading">
+        <table
+          ref="recordsTable"
+          v-table-layout="isOutbound ? false : inboundLayout"
+          class="records-table"
+          :class="{ 'inbound-records-table': !isOutbound }"
+          :aria-label="`${documentLabel}记录`"
+        >
+          <colgroup v-if="!isOutbound">
+            <col data-column-key="document-no" data-min-width="106" />
+            <col data-column-key="status" data-min-width="88" />
+            <col data-column-key="type-source" data-min-width="100" />
+            <col data-column-key="date" data-min-width="96" />
+            <col data-column-key="warehouse" data-min-width="72" />
+            <col data-column-key="details" data-min-width="100" />
+            <col data-column-key="received-quantity" data-min-width="88" />
+            <col data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" />
+          </colgroup>
           <thead>
-            <tr>
+            <tr v-if="isOutbound">
               <th class="document-column">单据编号</th>
               <th>业务类型</th>
               <th>单据日期</th>
@@ -183,15 +212,25 @@
               <th>状态</th>
               <th class="operation-column">操作</th>
             </tr>
+            <tr v-else>
+              <th scope="col" data-column-key="document-no">入库单号</th>
+              <th scope="col" data-column-key="status">状态</th>
+              <th scope="col" data-column-key="type-source">类型／来源</th>
+              <th scope="col" data-column-key="date">日期</th>
+              <th scope="col" data-column-key="warehouse">仓库</th>
+              <th scope="col" data-column-key="details">入库明细</th>
+              <th scope="col" data-column-key="received-quantity" class="number-column">实收数量</th>
+              <th scope="col" data-column-key="actions" class="operation-column">操作</th>
+            </tr>
           </thead>
           <tbody>
             <template v-if="loading">
               <tr v-for="index in 5" :key="`loading-${index}`" class="skeleton-row">
-                <td v-for="cell in 12" :key="cell"><span></span></td>
+                <td v-for="cell in tableColumnCount" :key="cell"><span></span></td>
               </tr>
             </template>
             <tr v-else-if="pagedRecords.length === 0">
-              <td colspan="12" class="empty-cell">
+              <td :colspan="tableColumnCount" class="empty-cell">
                 <div class="empty-mark" aria-hidden="true">
                   <svg viewBox="0 0 24 24">
                     <path d="M4 6h16v14H4z"></path>
@@ -210,35 +249,63 @@
               class="record-row"
               tabindex="0"
               @click="openDetail(record)"
-              @keydown.enter.prevent="openDetail(record)"
+              @keydown.enter.self.prevent="openDetail(record)"
             >
               <td>
-                <button class="document-link" type="button" @click.stop="openDetail(record)">
-                  {{ record.documentNo }}
+                <button class="document-link" type="button" :title="record.documentNo" @click.stop="openDetail(record)">
+                  <span>{{ record.documentNo }}</span>
                   <svg aria-hidden="true" viewBox="0 0 24 24">
                     <path d="m9 18 6-6-6-6"></path>
                   </svg>
                 </button>
               </td>
-              <td><span class="business-type">{{ record.businessType }}</span></td>
-              <td class="date-cell">{{ formatDate(record.documentDate) }}</td>
-              <td>{{ record.warehouseName }}</td>
-              <td class="party-cell" :title="record.counterpartyName">
-                {{ record.counterpartyName }}
-              </td>
-              <td class="material-cell" :title="record.primaryMaterialName">
-                <strong>{{ record.primaryMaterialName }}</strong>
-                <span v-if="record.varietyCount > 1">等{{ record.varietyCount }}件物品</span>
-              </td>
-              <td class="number-column">{{ record.varietyCount }}</td>
-              <td class="number-column numeric">{{ formatQuantity(record.totalQuantity) }}</td>
-              <td class="money-column money-value">¥{{ formatMoney(record.totalAmount) }}</td>
-              <td>{{ record.creator }}</td>
-              <td>
+              <td v-if="!isOutbound">
                 <span :class="['status-tag', `status-${record.status}`]">
                   <i aria-hidden="true"></i>
                   {{ recordStatusLabel(record) }}
                 </span>
+              </td>
+              <td v-if="isOutbound"><span class="business-type">{{ record.businessType }}</span></td>
+              <td v-else class="inbound-type-cell" :title="[record.businessType, record.inboundSourceName].filter(Boolean).join(' · ')">
+                <span class="business-type">{{ record.businessType }}</span>
+                <span v-if="record.inboundSourceName" :class="['inbound-source', { numeric: record.isProduction }]">
+                  {{ record.inboundSourceName }}
+                </span>
+              </td>
+              <td class="date-cell">{{ formatDate(record.documentDate) }}</td>
+              <td :title="!isOutbound ? record.warehouseName : undefined">{{ record.warehouseName }}</td>
+              <td v-if="isOutbound" class="party-cell" :title="record.counterpartyName">
+                {{ record.counterpartyName }}
+              </td>
+              <td v-if="isOutbound" class="material-cell" :title="record.primaryMaterialName">
+                <strong>{{ record.primaryMaterialName }}</strong>
+                <span v-if="record.varietyCount > 1">等{{ record.varietyCount }}件物品</span>
+              </td>
+              <td v-else class="material-cell inbound-detail-cell">
+                <strong v-if="record.status === 'incomplete'">待录入成品</strong>
+                <template v-else-if="record.varietyCount > 0">
+                  <strong :title="record.primaryMaterialName">{{ record.primaryMaterialName }}</strong>
+                  <span v-if="record.varietyCount > 1">共 {{ record.varietyCount }} 种物料</span>
+                </template>
+                <span v-else>暂无明细</span>
+              </td>
+              <template v-if="isOutbound">
+                <td class="number-column">{{ record.varietyCount }}</td>
+                <td class="number-column numeric">{{ formatQuantity(record.totalQuantity) }}</td>
+                <td class="money-column money-value">¥{{ formatMoney(record.totalAmount) }}</td>
+                <td>{{ record.creator }}</td>
+                <td>
+                  <span :class="['status-tag', `status-${record.status}`]">
+                    <i aria-hidden="true"></i>
+                    {{ recordStatusLabel(record) }}
+                  </span>
+                </td>
+              </template>
+              <td v-else class="number-column numeric inbound-quantity-cell">
+                <template v-if="record.status !== 'incomplete' && record.receivedQuantities.length">
+                  <span v-for="(quantity, index) in record.receivedQuantities" :key="index" :title="quantity">{{ quantity }}</span>
+                </template>
+                <span v-else class="inbound-quantity-placeholder">—</span>
               </td>
               <td class="operation-column" @click.stop>
                 <div class="row-actions">
@@ -248,6 +315,14 @@
                       <circle cx="12" cy="12" r="2.5"></circle>
                     </svg>
                   </button>
+                  <button
+                    v-if="record.status === 'incomplete' && canEditProductionRecord(record)"
+                    class="complete-action"
+                    type="button"
+                    title="补齐成品入库"
+                    :disabled="documentAction.pending"
+                    @click="handleEdit(record)"
+                  >补齐</button>
                   <button
                     v-if="!isOutbound && canCancel && !record.sourceMaterialOutboundId"
                     class="danger-action"
@@ -359,9 +434,13 @@
                     <dt>仓库</dt>
                     <dd>{{ selectedRecord.warehouseName }}</dd>
                   </div>
-                  <div>
+                  <div v-if="!selectedRecord.isProduction">
                     <dt>{{ counterpartyLabel }}</dt>
                     <dd>{{ selectedRecord.counterpartyName }}</dd>
+                  </div>
+                  <div v-else-if="selectedRecord.source.workshop">
+                    <dt>车间</dt>
+                    <dd>{{ selectedRecord.source.workshop }}</dd>
                   </div>
                   <div>
                     <dt>制单人</dt>
@@ -372,9 +451,9 @@
                     <dd>{{ selectedRecord.sourceMaterialOutboundNo }}</dd>
                   </div>
                 </dl>
-                <div class="summary-strip">
+                <div v-if="!isEmptyProductionReceipt(selectedRecord)" class="summary-strip">
                   <div><span>物料品种</span><strong>{{ selectedRecord.varietyCount }}</strong></div>
-                  <div><span>合计数量</span><strong>{{ formatQuantity(selectedRecord.totalQuantity) }}</strong></div>
+                  <div><span>合计数量</span><strong>{{ selectedRecord.receivedQuantities.join(' / ') || formatQuantity(selectedRecord.totalQuantity) }}</strong></div>
                   <div><span>价税合计</span><strong>¥{{ formatMoney(selectedRecord.totalAmount) }}</strong></div>
                 </div>
               </section>
@@ -383,7 +462,7 @@
                 <div class="section-heading">
                   <div>
                     <h3>物料明细</h3>
-                    <span>共 {{ selectedRecord.items.length }} 行</span>
+                    <span v-if="!isEmptyProductionReceipt(selectedRecord)">共 {{ selectedRecord.items.length }} 行</span>
                   </div>
                 </div>
                 <div class="detail-table-scroll">
@@ -507,6 +586,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRoute, useRouter } from 'vue-router'
 import * as XLSX from 'xlsx'
 import request from '@/api/request'
+import { openTableColumnSettings } from '@/directives/tableLayout'
 import { useUserStore } from '@/stores/user'
 
 const props = defineProps({
@@ -640,6 +720,9 @@ const themeClass = computed(() => isOutbound.value ? 'theme-outbound' : 'theme-i
 const documentLabel = computed(() => isOutbound.value ? '出库' : '入库')
 const counterpartyLabel = computed(() => isOutbound.value ? '客户名称' : '供应商')
 const drawerTitleId = `stock-record-drawer-${Math.random().toString(36).slice(2, 10)}`
+const recordsTable = ref(null)
+const tableColumnCount = computed(() => isOutbound.value ? 12 : 8)
+const inboundLayout = { storageKey: 'inventory-stock-inbound-list', minWidth: 64, resizeMode: 'fit' }
 
 const loading = ref(false)
 const loadMessage = ref('')
@@ -725,15 +808,15 @@ const normalizeMaterialType = (record, items = []) => {
 }
 
 const normalizeItem = (item = {}, index) => {
-  const quantity = toNumber(firstValue(
+  const quantityValue = firstValue(
     item.receivedQty,
     item.received_qty,
     item.outboundQty,
     item.outbound_qty,
     item.quantity,
-    item.qty,
-    0
-  ))
+    item.qty
+  )
+  const quantity = toNumber(quantityValue)
   const unitPrice = toNumber(firstValue(
     item.unitPrice,
     item.unit_price,
@@ -749,6 +832,7 @@ const normalizeItem = (item = {}, index) => {
     name: String(firstValue(item.productName, item.product_name, item.goodsName, item.goods_name, item.name, '未命名商品')),
     specification: String(firstValue(item.specification, item.spec, item.model, '')),
     unit: String(firstValue(item.unit, item.unitName, item.unit_name, '-')),
+    hasQuantity: Number.isFinite(Number(quantityValue)),
     quantity,
     unitPrice,
     amount: toNumber(firstValue(item.totalAmount, item.total_amount, item.amount, quantity * unitPrice)),
@@ -756,13 +840,14 @@ const normalizeItem = (item = {}, index) => {
   }
 }
 
-const businessTypeLabel = record => {
-  if (!isOutbound.value && firstValue(record.purchaseOrderId, record.purchase_order_id)) {
-    return normalizeMaterialType(record, Array.isArray(record.items) ? record.items : []) === 'finished-product'
-      ? '成品采购入库'
-      : '原材料采购入库'
+const businessTypeLabel = (record, materialType, documentSource, isProduction) => {
+  if (!isOutbound.value) {
+    if (isProduction) return '成品生产完工入库'
+    if (firstValue(record.purchaseOrderId, record.purchase_order_id) || ['purchase-order', 'purchase'].includes(documentSource)) {
+      return materialType === 'finished-product' ? '成品采购入库' : '原材料采购入库'
+    }
+    if (documentSource === 'other') return '其他入库'
   }
-  if (!isOutbound.value && record.documentSource === 'other') return '其他入库'
   const type = String(firstValue(record.businessType, record.receiptType, record.type, '')).toLowerCase()
   const labels = isOutbound.value
     ? {
@@ -797,12 +882,11 @@ const normalizeRecord = record => {
     warehouseMap.value.get(String(warehouseId)),
     '未分配仓库'
   )
+  const supplierName = !isOutbound.value && firstValue(record.supplierName, record.supplier_name, supplierMap.value.get(String(supplierId)))
   const counterpartyName = isOutbound.value
     ? firstValue(record.customerName, record.customer_name, record.orderClient, record.order_client, record.clientName, '未关联客户')
     : firstValue(
-        record.supplierName,
-        record.supplier_name,
-        supplierMap.value.get(String(supplierId)),
+        supplierName,
         record.workshop ? `车间：${record.workshop}` : '',
         '未关联供应商'
       )
@@ -827,17 +911,23 @@ const normalizeRecord = record => {
     record.sourceMaterialOutboundId, record.source_material_outbound_id,
     record.materialOutboundId, record.material_outbound_id, null
   )
-  const sourceMaterialOutboundNo = String(firstValue(
+  const outboundSourceNo = firstValue(
     record.sourceMaterialOutboundNo, record.source_material_outbound_no,
-    record.materialOutboundNo, record.material_outbound_no,
-    sourceMaterialOutboundId ? `#${sourceMaterialOutboundId}` : null
-  ) ?? '')
+    record.materialOutboundNo, record.material_outbound_no
+  )
+  const sourceMaterialOutboundNo = String(outboundSourceNo ?? (sourceMaterialOutboundId ? `#${sourceMaterialOutboundId}` : ''))
+  const purchaseOrderId = record.purchaseOrderId ?? record.purchase_order_id ?? null
+  const documentSource = firstValue(record.documentSource, record.document_source)
+  const materialType = normalizeMaterialType(record, items)
+  const isProduction = !isOutbound.value && (documentSource === 'production'
+    || Boolean(sourceMaterialOutboundId || outboundSourceNo)
+    || (!documentSource && !purchaseOrderId && !supplierName && materialType === 'finished-product'))
   return {
     source: record,
     id,
     sourceMaterialOutboundId,
     sourceMaterialOutboundNo,
-    purchaseOrderId: record.purchaseOrderId ?? record.purchase_order_id ?? null,
+    purchaseOrderId,
     requiresProcurementAudit: record.documentSource === 'other' && record.settlementType === 'pending_supplier'
       && !record.purchaseOrderId && !record.procurementAuditedAt,
     documentNo: String(firstValue(record.documentNo, record.document_no, record.orderNumber, record.order_number, record.code, '-')),
@@ -853,9 +943,11 @@ const normalizeRecord = record => {
       record.created_at,
       ''
     ),
-    businessType: businessTypeLabel(record),
-    materialType: normalizeMaterialType(record, items),
-    productType: normalizeMaterialType(record, items),
+    businessType: businessTypeLabel(record, materialType, documentSource, isProduction),
+    isProduction,
+    inboundSourceName: isProduction ? sourceMaterialOutboundNo : String(supplierName || ''),
+    materialType,
+    productType: materialType,
     warehouseName: String(warehouseName),
     counterpartyName: String(counterpartyName),
     primaryMaterialName: String(firstValue(
@@ -873,6 +965,7 @@ const normalizeRecord = record => {
       distinctItems.size
     ),
     totalQuantity,
+    receivedQuantities: isOutbound.value ? [] : quantityByUnit(items),
     totalAmount,
     creator: String(firstValue(record.creatorName, record.creator, record.createdBy, record.created_by,
       sourceMaterialOutboundId ? '系统生成' : '-')),
@@ -973,6 +1066,22 @@ const formatQuantity = value => Number(toNumber(value)).toLocaleString('zh-CN', 
   minimumFractionDigits: 0,
   maximumFractionDigits: 2
 })
+
+const quantityByUnit = items => {
+  const totals = new Map()
+  for (const item of items) {
+    if (!item.hasQuantity) continue
+    const unit = item.unit.trim() === '-' ? '' : item.unit.trim()
+    totals.set(unit, (totals.get(unit) || 0) + item.quantity)
+  }
+  return [...totals].map(([unit, quantity]) => {
+    const amount = quantity.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
+    return unit ? `${amount} ${unit}` : `${amount}（未标单位）`
+  })
+}
+
+const isEmptyProductionReceipt = record => record.isProduction && record.items.length === 0
+  && Boolean(record.sourceMaterialOutboundNo || record.status === 'incomplete')
 
 const statusValueFromText = value => {
   const query = String(value || '').trim().toLowerCase()
@@ -1326,19 +1435,22 @@ const handlePrint = async record => {
 
 const exportExcel = () => {
   if (!canExport.value) return
-  const rows = filteredRecords.value.map(record => ({
-    单据编号: record.documentNo,
-    业务类型: record.businessType,
-    单据日期: formatDate(record.documentDate),
-    仓库: record.warehouseName,
-    [counterpartyLabel.value]: record.counterpartyName,
-    物料名称: record.primaryMaterialName,
-    总品种数: record.varietyCount,
-    总数量: record.totalQuantity,
-    价税合计: record.totalAmount,
-    制单人: record.creator,
-    状态: recordStatusLabel(record)
-  }))
+  const rows = filteredRecords.value.map(record => {
+    const emptyProductionReceipt = isEmptyProductionReceipt(record)
+    return {
+      单据编号: record.documentNo,
+      业务类型: record.businessType,
+      单据日期: formatDate(record.documentDate),
+      仓库: record.warehouseName,
+      [counterpartyLabel.value]: record.isProduction ? '' : record.counterpartyName,
+      物料名称: emptyProductionReceipt && record.status !== 'incomplete' ? '' : record.primaryMaterialName,
+      总品种数: emptyProductionReceipt ? null : record.varietyCount,
+      总数量: emptyProductionReceipt ? null : record.totalQuantity,
+      价税合计: emptyProductionReceipt ? null : record.totalAmount,
+      制单人: record.creator,
+      状态: recordStatusLabel(record)
+    }
+  })
   const worksheet = XLSX.utils.json_to_sheet(rows, {
     header: ['单据编号', '业务类型', '单据日期', '仓库', counterpartyLabel.value, '物料名称', '总品种数', '总数量', '价税合计', '制单人', '状态']
   })
@@ -1671,6 +1783,11 @@ svg {
   border-bottom: 1px solid var(--border);
 }
 
+.theme-inbound .records-toolbar {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
 .toolbar-filters {
   display: flex;
   min-width: 0;
@@ -1781,6 +1898,41 @@ svg {
   table-layout: fixed;
 }
 
+.records-table.inbound-records-table {
+  --inbound-actions-width: 144px;
+  /* Hidden columns are removed by v-table-layout, so they no longer require scroll space. */
+  min-width: calc(var(--inbound-actions-width) + var(--inbound-no-width, 0px) + var(--inbound-status-width, 0px)
+    + var(--inbound-type-width, 0px) + var(--inbound-date-width, 0px) + var(--inbound-warehouse-width, 0px)
+    + var(--inbound-details-width, 0px) + var(--inbound-quantity-width, 0px));
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.inbound-records-table:has(col[data-column-key='document-no']) { --inbound-no-width: 184px; }
+.inbound-records-table:has(col[data-column-key='status']) { --inbound-status-width: 94px; }
+.inbound-records-table:has(col[data-column-key='type-source']) { --inbound-type-width: 172px; }
+.inbound-records-table:has(col[data-column-key='date']) { --inbound-date-width: 110px; }
+.inbound-records-table:has(col[data-column-key='warehouse']) { --inbound-warehouse-width: 106px; }
+.inbound-records-table:has(col[data-column-key='details']) { --inbound-details-width: 172px; }
+.inbound-records-table:has(col[data-column-key='received-quantity']) { --inbound-quantity-width: 112px; }
+
+.inbound-records-table col[data-column-key='document-no'] { width: var(--inbound-no-width); }
+.inbound-records-table col[data-column-key='status'] { width: var(--inbound-status-width); }
+.inbound-records-table col[data-column-key='date'] { width: var(--inbound-date-width); }
+.inbound-records-table col[data-column-key='warehouse'] { width: var(--inbound-warehouse-width); }
+.inbound-records-table col[data-column-key='received-quantity'] { width: var(--inbound-quantity-width); }
+.inbound-records-table col[data-column-key='actions'] { width: var(--inbound-actions-width); }
+
+/* Keep a data column flexible even if both naturally flexible columns are hidden. */
+.inbound-records-table:not(:has(col:is([data-column-key='type-source'], [data-column-key='details']))) col:nth-last-child(2) {
+  width: auto;
+}
+
+.inbound-records-table:has(col:only-child) {
+  width: var(--inbound-actions-width);
+  margin-inline-start: auto;
+}
+
 .records-table th {
   height: 45px;
   padding: 0 12px;
@@ -1791,6 +1943,11 @@ svg {
   font-weight: 650;
   text-align: left;
   white-space: nowrap;
+}
+
+.inbound-records-table th {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .records-table td {
@@ -1817,17 +1974,28 @@ svg {
 }
 
 .records-table .document-column { width: 174px; }
-.records-table th:nth-child(2) { width: 150px; }
-.records-table th:nth-child(3) { width: 112px; }
-.records-table th:nth-child(4) { width: 130px; }
-.records-table th:nth-child(5) { width: 190px; }
-.records-table th:nth-child(6) { width: 155px; }
-.records-table th:nth-child(7) { width: 90px; }
-.records-table th:nth-child(8) { width: 105px; }
-.records-table th:nth-child(9) { width: 135px; }
-.records-table th:nth-child(10) { width: 95px; }
-.records-table th:nth-child(11) { width: 104px; }
-.records-table .operation-column { width: 126px; text-align: center; }
+.theme-outbound .records-table th:nth-child(2) { width: 150px; }
+.theme-outbound .records-table th:nth-child(3) { width: 112px; }
+.theme-outbound .records-table th:nth-child(4) { width: 130px; }
+.theme-outbound .records-table th:nth-child(5) { width: 190px; }
+.theme-outbound .records-table th:nth-child(6) { width: 155px; }
+.theme-outbound .records-table th:nth-child(7) { width: 90px; }
+.theme-outbound .records-table th:nth-child(8) { width: 105px; }
+.theme-outbound .records-table th:nth-child(9) { width: 135px; }
+.theme-outbound .records-table th:nth-child(10) { width: 95px; }
+.theme-outbound .records-table th:nth-child(11) { width: 104px; }
+.records-table .operation-column { text-align: center; }
+.theme-outbound .records-table .operation-column { width: 126px; }
+
+.inbound-records-table .operation-column {
+  position: sticky;
+  z-index: 3;
+  right: 0;
+  box-shadow: -5px 0 8px -8px #738197;
+}
+
+.inbound-records-table td.operation-column { background: var(--panel-bg); }
+.inbound-records-table .record-row:hover td.operation-column { background: #f7fbfa; }
 
 .number-column,
 .money-column {
@@ -1862,6 +2030,12 @@ svg {
   text-decoration: underline;
 }
 
+.document-link span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .document-link svg {
   width: 13px;
   height: 13px;
@@ -1874,6 +2048,23 @@ svg {
   font-weight: 600;
 }
 
+.inbound-type-cell > span,
+.inbound-quantity-cell > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inbound-source {
+  margin-top: 3px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.inbound-quantity-cell { font-weight: 600; }
+.inbound-quantity-cell > span + span { margin-top: 2px; }
+.inbound-quantity-placeholder { color: var(--text-muted); }
+
 .date-cell,
 .party-cell {
   color: var(--text-secondary);
@@ -1882,6 +2073,8 @@ svg {
 .material-cell {
   max-width: 170px;
 }
+
+.inbound-detail-cell { max-width: none; }
 
 .material-cell strong,
 .material-cell span {
@@ -1977,6 +2170,17 @@ svg {
   border-color: var(--accent-border);
 }
 
+.row-actions .complete-action {
+  width: auto;
+  flex: 0 0 auto;
+  padding: 0 8px;
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  font-size: 12px;
+  font-weight: 650;
+}
+
 .row-actions .danger-action:hover:not(:disabled) {
   color: #b42318;
   background: #fff1f0;
@@ -1993,6 +2197,8 @@ svg {
   color: var(--text-muted) !important;
   text-align: center;
 }
+
+.inbound-records-table .empty-cell { white-space: normal; }
 
 .empty-cell strong,
 .empty-cell span {
@@ -2495,6 +2701,11 @@ svg {
 
   .records-toolbar {
     padding: 12px;
+  }
+
+  .theme-inbound .toolbar-filters {
+    flex-wrap: wrap;
+    width: 100%;
   }
 
   .status-tabs {

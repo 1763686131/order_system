@@ -1,23 +1,28 @@
 <template>
-  <div class="inbound-entry-page">
-    <header class="entry-page-header">
-      <div>
-        <p class="entry-eyebrow">库存管理 / 入库单</p>
-        <h1>{{ pageTitle }}</h1>
-        <p>提交审核后，可在入库列表审核，审核通过后才增加库存。</p>
-      </div>
-      <button class="back-button" type="button" @click="goBack">返回入库单据</button>
-    </header>
-
-    <div v-if="loading" class="entry-state" role="status">正在加载入库单…</div>
-    <div v-else-if="loadError" class="entry-state entry-error" role="alert">{{ loadError }}</div>
-    <StockInOrderModal v-else-if="entry" :key="id" ref="form" @close="goBack" />
-  </div>
+  <InventoryDocumentEntryPage
+    class="inbound-entry-page"
+    label="库存管理 / 入库单"
+    :title="pageTitle"
+    help="提交审核后，可在入库列表审核，审核通过后才增加库存。"
+    back-label="返回入库单据"
+    :loading="loading"
+    loading-text="正在加载入库单…"
+    :error="loadError"
+    @back="goBack"
+  >
+    <InboundMaterialSource
+      v-if="entry?.data.sourceMaterialOutboundId || entry?.data.sourceMaterialOutboundNo"
+      :receipt="entry.data"
+    />
+    <StockInOrderModal v-if="entry" :key="id" ref="form" @close="goBack" />
+  </InventoryDocumentEntryPage>
 </template>
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
+import InboundMaterialSource from '@/components/admin/inventory/InboundMaterialSource.vue'
+import InventoryDocumentEntryPage from '@/components/admin/inventory/InventoryDocumentEntryPage.vue'
 import StockInOrderModal from '@/components/common/StockInOrderModal.vue'
 import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
@@ -90,19 +95,3 @@ onBeforeUnmount(() => controller.abort())
 onBeforeRouteLeave(confirmLeave)
 onBeforeRouteUpdate((to, from) => to.path === from.path || confirmLeave())
 </script>
-
-<style scoped>
-.inbound-entry-page { min-width: 0; color: #17212b; }
-.entry-page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
-.entry-eyebrow { margin: 0 0 3px; color: #08765a; font-size: 12px; font-weight: 650; }
-.entry-page-header h1 { margin: 0; font-size: 23px; line-height: 1.35; }
-.entry-page-header p:not(.entry-eyebrow) { margin: 5px 0 0; color: #62717f; font-size: 12px; }
-.back-button { min-height: 34px; padding: 0 12px; border: 1px solid #d8e1e6; border-radius: 6px; color: #334452; background: #fff; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
-.back-button:hover { background: #f3f7f8; }
-.entry-state { display: grid; min-height: 180px; padding: 14px; place-items: center; border: 1px solid #e1e8eb; border-radius: 10px; color: #62717f; background: #fff; font-size: 13px; text-align: center; }
-.entry-error { color: #a72e24; }
-@media (max-width: 620px) {
-  .entry-page-header { align-items: stretch; flex-direction: column; }
-  .back-button { align-self: flex-start; }
-}
-</style>

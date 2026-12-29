@@ -260,14 +260,6 @@
       </div>
     </section>
 
-    <MaterialOutboundAuditModal
-      :visible="Boolean(auditRecord)"
-      :record="auditRecord"
-      :mode="auditMode"
-      @close="closeAuditModal"
-      @updated="handleEditSuccess"
-    />
-
     <teleport to="body">
       <div v-if="settingsVisible" class="modal-layer" @click.self="settingsVisible = false">
         <section class="settings-modal" role="dialog" aria-modal="true" aria-labelledby="outboundSettingsTitle">
@@ -620,7 +612,6 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { Plus, RefreshCw, RotateCcw, Search, Settings2, X } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
-import MaterialOutboundAuditModal from '@/components/admin/MaterialOutboundAuditModal.vue'
 import { useUserStore } from '@/stores/user'
 import { touchProducedQuantityRemark } from '@/utils/materialOutboundRemark'
 import { finishedInboundProgress, relatedFinishedInboundNo } from '@/utils/materialOutboundStatus'
@@ -664,8 +655,6 @@ const settingsForm = reactive({
   allowInsufficientDraft: true
 })
 const detailRecord = ref(null)
-const auditRecord = ref(null)
-const auditMode = ref('edit')
 const pendingAction = ref(null)
 const actionLoading = ref(false)
 const actionError = ref('')
@@ -974,13 +963,7 @@ const openDetail = record => {
 }
 
 const openCreateOutbound = () => {
-  if (!canCreate.value) return
-  closeAuditSlider()
-  detailActionError.value = ''
-  pendingAction.value = null
-  detailRecord.value = null
-  auditMode.value = 'create'
-  auditRecord.value = { source: 'admin' }
+  if (canCreate.value) router.push({ name: 'admin-inventory-material-outbound-new' })
 }
 
 const requestAction = (type, record) => {
@@ -992,11 +975,9 @@ const requestAction = (type, record) => {
     return
   }
   if (type === 'edit') {
-    closeAuditSlider()
-    detailRecord.value = null
-    pendingAction.value = null
-    auditMode.value = 'edit'
-    auditRecord.value = record
+    if (record.status === 'draft' && !record.deleteRequestedAt) {
+      router.push({ name: 'admin-inventory-material-outbound-edit', params: { id: record.id } })
+    }
     return
   }
   actionError.value = ''
@@ -1012,11 +993,6 @@ const requestBatchAction = () => {
   }
 }
 
-const closeAuditModal = () => {
-  auditRecord.value = null
-  auditMode.value = 'edit'
-}
-
 const closeDetail = () => {
   if (auditLoading.value) return
   closeAuditSlider()
@@ -1026,20 +1002,6 @@ const closeDetail = () => {
     const { documentId, documentNo, ...query } = route.query
     router.replace({ query })
   }
-}
-
-const handleEditSuccess = async response => {
-  closeAuditModal()
-  const updatedRecord = response?.materialOutbound || response
-  await loadData()
-  if (updatedRecord?.id) {
-    detailRecord.value = records.value.find(
-      record => String(record.id) === String(updatedRecord.id)
-    ) || updatedRecord
-  } else {
-    detailRecord.value = null
-  }
-  window.dispatchEvent(new CustomEvent('refresh-material-outbounds'))
 }
 
 const handleAuditOrder = () => {

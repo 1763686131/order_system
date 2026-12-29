@@ -20,10 +20,11 @@ const html = `<!doctype html><html><head><meta charset="utf-8"></head><body>
 <div id="app"></div><pre id="result">pending</pre><script type="module">
 import { createApp, nextTick } from 'vue'
 import { createPinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import MaterialDisplay from '/src/views/front/MaterialDisplay.vue'
 import UploadMaterialModal from '/src/components/front/UploadMaterialModal.vue'
 import MaterialOutboundList from '/src/views/admin/products/MaterialOutboundList.vue'
+import MaterialOutboundEntry from '/src/views/admin/inventory/MaterialOutboundEntry.vue'
 import { useUserStore } from '/src/stores/user.js'
 import request from '/src/api/request.js'
 
@@ -76,6 +77,7 @@ let failStock = false
 let adminPayload, editPayload, touchEditPayload
 const touchPayloads = []
 const auditPayloads = []
+const adminDetailReads = []
 const settings = {
   configured: true, defaultStoreId: 1, defaultWarehouseId: 1, defaultProductId: 1,
   stores: [{ id: 1, name: '材料门店' }, { id: 2, name: '其他门店' }],
@@ -83,6 +85,13 @@ const settings = {
   products: [{ id: 1, name: 'Test material', code: 'M1', unit: 'kg', currentStock: 500 }],
   allowedProductIds: [1], remarkTags: ['白管']
 }
+const catalog = [
+  { ...settings.products[0], attributeStockMerged: false },
+  { id: 2, name: 'Catalog-only raw material', code: 'M2', specification: 'MODEL-C', unit: 'kg', storeIds: [1],
+    attributeStockMerged: false, enableAttributes: true,
+    attributeCombinations: [{ id: 21, name: '白色' }, { id: 22, name: '蓝色' }] },
+  { id: 3, name: 'Other-store raw material', code: 'M3', storeIds: [2], attributeStockMerged: false }
+]
 request.defaults.adapter = async config => {
   let data
   const payload = () => typeof config.data === 'string' ? JSON.parse(config.data) : config.data
@@ -94,14 +103,22 @@ request.defaults.adapter = async config => {
   } else if (config.url === '/material-outbounds') data = recordData
   else if (config.url === '/material-outbounds/admin') {
     adminPayload = payload()
-    data = { materialOutbound: record(41, 'ADMIN-NEW', 'draft', [item(adminPayload.quantity)]) }
+    const rawLine = { ...item(adminPayload.quantity), id: 410, productId: 2, productCode: 'M2', productName: catalog[1].name }
+    const created = { ...record(41, 'ADMIN-NEW', 'draft', [rawLine]), source: 'admin', primaryItem: rawLine, remark: adminPayload.remark }
+    recordData = [...recordData, created]
+    data = { materialOutbound: created }
   } else if (config.url === '/material-outbounds/42' && config.method === 'put') {
     editPayload = payload()
+    recordData = recordData.map(row => row.id === 42 ? { ...row, documentDate: editPayload.documentDate } : row)
     data = { materialOutbound: recordData.find(row => row.id === 42) }
   } else if (config.url === '/material-outbounds/44' && config.method === 'put') {
     touchEditPayload = payload()
     recordData = recordData.map(row => row.id === 44 ? { ...row, touchProducedQuantity: touchEditPayload.producedQuantity } : row)
     data = { materialOutbound: recordData.find(row => row.id === 44) }
+  } else if (config.url.startsWith('/material-outbounds/') && config.method === 'get') {
+    const id = Number(config.url.split('/').at(-1))
+    adminDetailReads.push({ id, view: config.params?.view })
+    data = recordData.find(row => row.id === id)
   } else if (config.url.endsWith('/audit')) {
     const id = Number(config.url.split('/').at(-2))
     const body = payload()
@@ -114,13 +131,17 @@ request.defaults.adapter = async config => {
     } : row)
     data = { materialOutbound: recordData.find(row => row.id === id) }
   } else if (config.url === '/stores') data = settings.stores
-  else if (config.url === '/warehouses') data = settings.warehouses
+  else if (config.url === '/warehouses') data = [...settings.warehouses, { id: 2, storeId: 1, name: '备用原料仓' }]
   else if (config.url === '/products/units/measurements') data = []
+  else if (config.url === '/raw-material-products') data = catalog
   else if (config.url === '/stock-balances') {
     if (failStock) throw new Error('Simulated stock service failure')
     data = [
       { productId: 1, warehouseId: 1, storeId: 1, productType: 'raw-material', quantity: liveStock },
-      { productId: 1, warehouseId: 2, storeId: 1, productType: 'raw-material', quantity: 9999 }
+      { productId: 1, warehouseId: 2, storeId: 1, productType: 'raw-material', quantity: 9999 },
+      { productId: 2, variantId: 21, warehouseId: 1, storeId: 1, productType: 'raw-material', quantity: 40 },
+      { productId: 2, variantId: 22, warehouseId: 1, storeId: 1, productType: 'raw-material', quantity: 70 },
+      { productId: 2, variantId: 22, warehouseId: 2, storeId: 1, productType: 'raw-material', quantity: 90 }
     ]
   } else if (config.url === '/material-outbound-settings') data = settings
   else throw new Error('Unexpected request: ' + config.url)
@@ -246,48 +267,109 @@ try {
     { ...record(44, 'TOUCH-LEGACY', 'draft', [{ ...raw, id: 440 }]),
       source: 'touch', primaryItem: { ...raw, id: 440 }, touchProducedQuantity: null, remark: '白管' }
   ]
+  const listPath = '/admin/inventory/material-outbounds'
   const router = createRouter({ history: createMemoryHistory(), routes: [
-    { name: 'admin-inventory-material-outbounds', path: '/outbound', component: MaterialOutboundList },
+    { name: 'admin-inventory-material-outbounds', path: listPath, component: MaterialOutboundList },
+    { name: 'admin-inventory-material-outbound-new', path: listPath + '/new', component: MaterialOutboundEntry, props: { mode: 'create' } },
+    { name: 'admin-inventory-material-outbound-edit', path: listPath + '/:id/edit', component: MaterialOutboundEntry,
+      props: route => ({ mode: 'edit', id: route.params.id }) },
     { name: 'admin-stock-in', path: '/inbound', component: { template: '<div>Inbound</div>' } }
   ] })
-  await router.push('/outbound')
+  await router.push(listPath)
   const pinia = createPinia()
-  app = createApp(MaterialOutboundList).use(pinia).use(router)
+  app = createApp(RouterView).use(pinia).use(router)
   app.config.errorHandler = error => result.errors.push(String(error.stack || error))
   const userStore = useUserStore(pinia)
-  userStore.setUser({ id: 7, username: 'operator', canAccessAdmin: true, permissions: [
+  userStore.setUser({ id: 7, username: 'operator', canAccessAdmin: true, allStores: true, allWarehouses: true, permissions: [
+    'admin.route.inventory.material_outbounds',
     'admin.inventory.material_outbound.create', 'admin.inventory.material_outbound.edit', 'admin.inventory.material_outbound.audit', 'admin.route.inventory.stock_in'
   ] })
   app.mount('#app')
-  await waitFor(() => button('ADMIN-REVERSE'), 'Admin outbound list loads')
-  button('录入出库单').click()
-  const outboundForm = await waitFor(() => document.querySelector('.material-edit-form .products-table'), 'Admin raw form opens')
-  const form = outboundForm.closest('form')
+  const findEditor = saveText => {
+    const form = document.querySelector('form.inventory-document-editor')
+    return form && button(saveText, form) ? form : null
+  }
+  const openCreate = async () => {
+    const create = await waitFor(() => button('录入出库单'), 'Admin outbound list loads')
+    create.click()
+    return waitFor(() => findEditor('保存出库草稿'), 'Admin raw form opens')
+  }
+  const abandonedForm = await openCreate()
+  await setValue(abandonedForm.querySelector('[aria-label="门店"]'), 1, 'change')
+  button('取消录入', abandonedForm).click()
+  const discard = await waitFor(() => abandonedForm.querySelector('dialog[open]'), 'Cancel warns about unsaved changes')
+  button('放弃修改', discard).click()
+  await waitFor(() => router.currentRoute.value.path === listPath, 'Discard returns to the outbound list')
+  const form = await openCreate()
+  assert(router.currentRoute.value.path === listPath + '/new' && form.closest('#app')
+    && !form.closest('[aria-modal="true"]') && !document.querySelector('.detail-modal'), 'Create is a standalone inline editor')
   const producedEditor = 'input[aria-label="成品数量（kg）"]'
   assert(!form.querySelector('[aria-label="成品商品"]') && !form.querySelector('[aria-label="入库仓库"]')
     && !form.querySelector(producedEditor), 'Admin create contains no finished product, quantity or warehouse fields')
   await setValue(form.querySelector('[aria-label="门店"]'), 1, 'change')
   await setValue(form.querySelector('[aria-label="出库仓库"]'), 1, 'change')
-  form.querySelector('[aria-label="原材料商品"]').focus()
-  const candidate = await waitFor(() => form.querySelector('.picker-options button'), 'Raw product picker populates')
-  candidate.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  const pendingNavigation = router.push('/inbound')
+  const navigationWarning = await waitFor(() => form.querySelector('dialog[open]'), 'Navigation warns about unsaved changes')
+  button('继续编辑', navigationWarning).click()
+  await pendingNavigation
+  assert(router.currentRoute.value.path === listPath + '/new' && !adminPayload
+    && form.querySelector('[aria-label="出库仓库"]').value === '1', 'Continuing editing keeps the selected location')
+  const trigger = form.querySelector('[data-outbound-product-key]')
+  trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  const search = await waitFor(() => document.querySelector('.inventory-document-picker [aria-label="搜索商品"]'), 'Raw product picker opens via keyboard')
+  const picker = search.closest('.inventory-document-picker')
+  assert(picker.textContent.includes('Catalog-only raw material') && !picker.textContent.includes('Other-store raw material'), 'Admin picker uses the full catalog scoped to the chosen store')
+  await setValue(search, 'MODEL-C')
+  assert(picker.querySelectorAll('[data-picker-option]').length === 1, 'Raw product picker searches by model code')
+  search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   await nextTick()
-  await setValue(form.querySelector('[aria-label="出库数量"]'), 25)
-  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  const row = trigger.closest('tr')
+  const variant = row.querySelector('[aria-label$="原材料属性"]')
+  const stockCell = row.querySelector('td.numeric')
+  assert(variant.value === '21' && stockCell.textContent.trim() === '40', 'Raw picker shows stock for the selected default attribute')
+  await setValue(variant, 22, 'change')
+  assert(stockCell.textContent.trim() === '70', 'Changing material attribute updates raw stock')
+  const warehouse = form.querySelector('[aria-label="出库仓库"]')
+  await setValue(warehouse, 2, 'change')
+  assert(stockCell.textContent.trim() === '90' && row.textContent.includes('备用原料仓')
+    && form.querySelectorAll('[aria-label="出库仓库"]').length === 1, 'The one document warehouse controls every detail row')
+  const initialRows = form.querySelectorAll('tbody tr').length
+  row.querySelector('[aria-label="在第 1 行下方插入"]').click()
+  await nextTick()
+  assert(form.querySelectorAll('tbody tr').length === initialRows + 1, 'The shared row action inserts below the current raw line')
+  form.querySelector('[aria-label="删除第 2 行"]').click()
+  await nextTick()
+  assert(form.querySelectorAll('tbody tr').length === initialRows, 'Inserted blank row can be removed')
+  await setValue(row.querySelector('[aria-label$="出库数量"]'), 25)
+  await setValue(row.querySelector('[aria-label$="原材料行备注"]'), '蓝色批次')
+  await setValue(form.querySelector('[aria-label="单据日期"]'), '2026-11-16')
+  await setValue(form.querySelector('input[placeholder="可选填"]'), '原料出库备注')
+  button('保存出库草稿', form).click()
   await waitFor(() => adminPayload, 'Admin issue posts a raw payload')
-  assert(adminPayload.items[0].quantity === 25 && !Object.keys(adminPayload).some(key => /finished|produced/i.test(key)), 'Admin create does not send completion information')
-  await waitFor(() => document.querySelector('.detail-modal'), 'Admin create returns to detail')
+  assert(adminPayload.items.length === 1 && adminPayload.items[0].quantity === 25 && adminPayload.items[0].variantId === 22
+    && adminPayload.items[0].remark === '蓝色批次' && adminPayload.warehouseId === 2 && adminPayload.remark === '原料出库备注'
+    && adminPayload.documentDate === '2026-11-16' && adminPayload.source === 'admin'
+    && !Object.keys(adminPayload).some(key => /finished|produced/i.test(key)), 'Admin create keeps the raw lines, location, notes and date without completion information')
+  await waitFor(() => document.querySelector('.detail-modal')?.textContent.includes('ADMIN-NEW'), 'Admin create returns to the saved draft detail')
+  assert(router.currentRoute.value.path === listPath && !document.querySelector('dialog[open]') && auditPayloads.length === 0, 'Successful save returns without a confirmation or audit')
   button('关闭', document.querySelector('.detail-modal')).click()
   await nextTick()
   button('ADMIN-REVERSE').click()
   await nextTick()
   button('修改', document.querySelector('.detail-modal')).click()
-  const locked = await waitFor(() => document.querySelector('.material-edit-form [aria-label="门店"]'), 'Historical outbound opens editor')
-  assert(locked.disabled, 'The original store is locked when a finished receipt has been linked')
-  assert(!locked.closest('form').querySelector(producedEditor), 'Only a touch-source draft can change its declared finished quantity')
-  locked.closest('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  const editForm = await waitFor(() => findEditor('保存修改'), 'Historical outbound opens editor')
+  const locked = editForm.querySelector('[aria-label="门店"]')
+  assert(router.currentRoute.value.path === listPath + '/42/edit' && !document.querySelector('.detail-modal')
+    && adminDetailReads.at(-1)?.id === 42 && adminDetailReads.at(-1)?.view === 'admin', 'Edit opens an inline page with the fetched draft')
+  assert(locked.disabled && locked.value === '1', 'The original store is locked when a finished receipt has been linked')
+  assert(editForm.querySelector('[aria-label="单据日期"]').value === '2026-11-13'
+    && editForm.querySelector('[aria-label$="出库数量"]').value === '20', 'The editor preloads the draft date and raw quantity')
+  assert(!editForm.querySelector(producedEditor), 'Only a touch-source draft can change its declared finished quantity')
+  await setValue(editForm.querySelector('[aria-label="单据日期"]'), '2026-11-17')
+  button('保存修改', editForm).click()
   await waitFor(() => editPayload, 'Admin edits only raw data')
-  assert(editPayload.items[0].id === 420 && !Object.keys(editPayload.items[0]).some(key => /finished|produced/i.test(key)), 'Edits retain the raw line id without sending finished fields')
+  assert(editPayload.items[0].id === 420 && editPayload.documentDate === '2026-11-17'
+    && !Object.keys(editPayload.items[0]).some(key => /finished|produced/i.test(key)), 'Edits retain the raw line id without sending finished fields')
   for (const [name, linked] of [['ADMIN-REVERSE', true], ['ADMIN-RAW-ONLY', false]]) {
     const detail = await waitFor(() => document.querySelector('.detail-modal'), 'Admin detail returns after edit/audit')
     if (!detail.textContent.includes(name)) {
@@ -329,8 +411,8 @@ try {
   userStore.permissions = permissionsWithEdit
   await nextTick()
   button('修改', legacyDetail).click()
-  const legacyQuantity = await waitFor(() => document.querySelector('.material-edit-form ' + producedEditor), 'Outbound draft editor has a finished quantity input')
-  assert(legacyQuantity.value === '' && !legacyQuantity.readOnly, 'Missing quantity can be entered by an editor')
+  const legacyQuantity = await waitFor(() => findEditor('保存修改')?.querySelector(producedEditor), 'Outbound draft editor has a finished quantity input')
+  assert(legacyQuantity.value === '' && !legacyQuantity.disabled, 'Missing quantity can be entered by an editor')
   const legacyForm = legacyQuantity.closest('form')
   const submitLegacy = () => legacyForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
   await setValue(legacyQuantity, '0')
@@ -343,8 +425,11 @@ try {
   assert(touchEditPayload.producedQuantity === 6.25 && touchEditPayload.remark === '白管', 'Draft supplementation sends a separate numeric quantity')
   await waitFor(() => document.querySelector('.detail-modal')?.textContent.includes('白管｜成品数量：6.25 kg')
     && button('审核并扣减库存', document.querySelector('.detail-modal')), 'Supplemented draft shows the remark and allows ordinary review')
+  button('修改', document.querySelector('.detail-modal')).click()
+  const reloadedQuantity = await waitFor(() => findEditor('保存修改')?.querySelector(producedEditor), 'Saved touch quantity reloads in the editor')
+  assert(reloadedQuantity.value === '6.25', 'A stored touch quantity is populated from the fetched draft')
   assert(result.errors.length === 0, 'Rendering and refresh must not report runtime errors')
-  result.checks = ['per-line snapshots', 'zero balance', 'missing legacy history', 'live draft estimates', 'stock changes', 'remount', 'live stock unavailable', 'reverse and re-audit', 'filtered history', 'read-only finished receipt progress', 'live receipt progress', 'touch output quantity keypad, validation and remarks', 'admin raw-only create and edit', 'locked source store', 'both outbound audit branches', 'permission-gated receipt link', 'legacy touch draft quantity supplementation and permissions']
+  result.checks = ['per-line snapshots', 'zero balance', 'missing legacy history', 'live draft estimates', 'stock changes', 'remount', 'live stock unavailable', 'reverse and re-audit', 'filtered history', 'read-only finished receipt progress', 'live receipt progress', 'touch output quantity keypad, validation and remarks', 'inline admin raw-only create and edit', 'unsaved navigation', 'scoped admin catalog, attribute stock and one warehouse', 'locked source store', 'both outbound audit branches', 'permission-gated receipt link', 'legacy touch draft quantity supplementation and permissions']
   result.pass = true
 } catch (error) {
   result.errors.push(String(error.stack || error))

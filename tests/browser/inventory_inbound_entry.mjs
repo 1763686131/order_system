@@ -81,6 +81,15 @@ const selectProduct = async (i, name, search, ...filteredOut) => {
 }
 const searchForm = () => document.querySelector('.stock-record-page .search-grid')
 const numberField = () => searchForm()?.querySelector('label:first-child input[type="search"]')
+const recordsTable = () => document.querySelector('.stock-record-page .records-table')
+const tableHeaders = () => [...recordsTable().tHead.rows[0].cells]
+const columnOrder = () => tableHeaders().map(header => header.dataset.columnKey)
+const recordRow = record => button(record.documentNo, recordsTable())?.closest('tr')
+const recordCell = (record, key) => recordRow(record).querySelector('td[data-column-key="' + key + '"]')
+const headerCell = key => recordsTable().querySelector('th[data-column-key="' + key + '"]')
+const columnSettings = () => document.querySelector('.column-order-dialog')
+const sourcePanel = () => document.querySelector('.inbound-material-source')
+const sourceDetails = () => sourcePanel()?.querySelector('details.inbound-material-source__details')
 const shownDocuments = () => [...document.querySelectorAll('.records-table .document-link')]
   .map(element => element.textContent.trim()).sort()
 const searchNumber = async number => {
@@ -134,34 +143,53 @@ const legacyDraft = { ...draft, id: 92, documentNo: 'RK20261228000092', sourceMa
   sourceMaterialOutboundNo: '', remark: '另一张单', qualityNo: '', inspector: '', attachments: [] }
 const posted = { ...draft, id: 93, documentNo: 'RK20261228000093', status: 'posted',
   sourceMaterialOutboundId: 313, sourceMaterialOutboundNo: 'CLCK20261228000313' }
-const inboundDocs = [draft, legacyDraft, posted,
-  { ...posted, id: 94, documentNo: 'RK20261228000094', documentSource: 'purchase', status: 'draft',
-    sourceMaterialOutboundId: null, sourceMaterialOutboundNo: '' },
-  completionDraft, withdrawn, reopened
-]
+const purchased = { ...posted, id: 94, documentNo: 'RK20261228000094', documentSource: 'purchase-order', status: 'draft',
+  purchaseOrderId: 51, supplierId: 31, sourceMaterialOutboundId: null, sourceMaterialOutboundNo: '',
+  items: [...draft.items, { ...draft.items[0], receivedQty: 3 },
+    { productId: 11, name: products[1].name, unit: '公斤', receivedQty: 1.25 }] }
+const inboundDocs = [draft, legacyDraft, posted, purchased, completionDraft, withdrawn, reopened]
+const completionSource = {
+  id: 315, storeId: 1, finishedInboundId: 95, documentDate: '2026-12-27', warehouseName: '原料仓',
+  items: [{ id: 500, productName: '测试原料', productCode: 'RM-050', specification: '25kg/袋',
+    variantName: 'A 型', quantity: 25.5, unit: '公斤', remark: '领料备注' }]
+}
 const outbound = { id: 401, documentNo: 'CK20261228000401', status: 'posted', type: 'sales', warehouseId: 11,
   sourceMaterialOutboundNo: draft.sourceMaterialOutboundNo }
 const legacyCreatePaths = ['/admin/stock/in/new/raw-material', '/admin/stock/in/new/finished-product']
 const listPermission = 'admin.route.inventory.stock_in'
 const createPermission = 'admin.inventory.stock_inbound.create'
+const editPermission = 'admin.inventory.stock_inbound.edit'
+const materialOutboundPermission = 'admin.route.inventory.material_outbounds'
 const originalPermissions = [listPermission, createPermission, 'admin.route.inventory.stock_out', 'admin.route.purchase.inbound',
-  'admin.inventory.stock_inbound.edit',
+  editPermission, materialOutboundPermission,
   'admin.inventory.stock_inbound.audit', 'admin.inventory.stock_inbound.cancel', 'admin.inventory.stock_inbound.restart',
   'admin.inventory.stock_inbound.delete', 'admin.inventory.stock_inbound.reverse_audit']
 const calls = []
 const countRequests = (method, url) => calls.filter(call => call.method === method && call.url === url).length
 let editPayload, legacyPayload, completionPayload, reopenedPayload
+let pauseListLoad
 request.defaults.adapter = async config => {
   const { method, url } = config
-  calls.push({ method, url })
+  calls.push({ method, url, params: config.params })
   let data
-  if (method === 'get' && url === '/stock-inbounds') data = inboundDocs
+  if (method === 'get' && url === '/stock-inbounds') {
+    if (pauseListLoad) await pauseListLoad
+    data = inboundDocs
+  }
   else if (method === 'get' && url === '/orders') data = [outbound]
   else if (method === 'get' && url === '/stock-inbounds/96') {
     const problem = { message: '无权访问该仓库数据' }
     throw Object.assign(new Error(problem.message), { response: { status: 403, data: problem } })
   }
   else if (method === 'get' && url.startsWith('/stock-inbounds/')) data = inboundDocs.find(doc => String(doc.id) === url.split('/').at(-1))
+  else if (method === 'get' && url.startsWith('/material-outbounds/')) {
+    assert(config.params?.view === 'admin', 'Source requests must use the scoped admin view')
+    if (url === '/material-outbounds/315') data = completionSource
+    else {
+      const problem = { message: '无权访问此原材料出库单' }
+      throw Object.assign(new Error(problem.message), { response: { status: 403, data: problem } })
+    }
+  }
   else if (url === '/stores') data = stores
   else if (url === '/warehouses') data = warehouses
   else if (url === '/suppliers') data = suppliers
@@ -224,6 +252,91 @@ try {
   }
 
   await waitFor(() => button(draft.documentNo), 'The inbound list must load before searching')
+  const defaultHeaders = ['入库单号', '状态', '类型／来源', '日期', '仓库', '入库明细', '实收数量', '操作']
+  same(tableHeaders().map(header => header.textContent.trim()), defaultHeaders, 'Inbound must have the workflow-oriented default columns')
+  assert(recordCell(draft, 'type-source').textContent.includes(draft.sourceMaterialOutboundNo) &&
+    recordCell(purchased, 'type-source').textContent.includes('测试供应商') &&
+    !recordCell(completionDraft, 'type-source').textContent.includes('未关联供应商'),
+  'Production must show its outbound number; purchases must show their actual supplier')
+  same([...recordCell(purchased, 'received-quantity').querySelectorAll('span')].map(cell => cell.textContent.trim()),
+    ['7 件', '1.25 公斤'], 'Actual receipts must group like units without summing unlike units')
+  assert(recordCell(purchased, 'details').textContent.includes('共 2 种物料') &&
+    recordCell(completionDraft, 'details').textContent.trim() === '待录入成品' &&
+    recordCell(completionDraft, 'received-quantity').textContent.trim() === '—' &&
+    recordCell(withdrawn, 'status').textContent.includes('已撤回'),
+  'Incomplete or withdrawn receipts must not pretend to have received stock; purchasing details keep the distinct variety count')
+  await click('查看详情', recordRow(draft))
+  const draftDetail = await waitFor(() => document.querySelector('.detail-drawer'), 'Record details must still open from row operations')
+  assert(draftDetail.textContent.includes('原制单人') && draftDetail.textContent.includes('¥8.00') &&
+    !draftDetail.textContent.includes('未关联供应商'), 'Production details retain creator and amounts without a fake supplier')
+  await click('关闭', draftDetail)
+  await waitFor(() => !document.querySelector('.detail-drawer'), 'Close the draft detail before opening column settings')
+
+  const settingsTrigger = button('调整表格列')
+  settingsTrigger.focus()
+  await click('调整表格列')
+  const layout = await waitFor(columnSettings, 'The visible settings action must open the shared dialog')
+  const fixedActionColumn = layout.querySelector('[data-column-order-key="actions"]')
+  assert(fixedActionColumn.querySelector('.column-order-lock') && fixedActionColumn.querySelector('[role="switch"]').disabled,
+    'The operation column cannot be moved or hidden')
+  const pointerType = window.innerWidth < 760 ? 'touch' : 'mouse'
+  const typeGrip = layout.querySelector('[data-column-order-key="type-source"] .column-order-grip')
+  const statusBounds = layout.querySelector('[data-column-order-key="status"]').getBoundingClientRect()
+  typeGrip.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 5, isPrimary: true, pointerType }))
+  document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerId: 5, pointerType,
+    clientX: statusBounds.left + 80, clientY: statusBounds.top + 5 }))
+  document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 5, pointerType }))
+  await click('显示仓库列', layout)
+  const detailGrip = layout.querySelector('[data-column-order-key="details"] .column-order-grip')
+  detailGrip.focus()
+  detailGrip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+  await click('应用设置', layout)
+  await waitFor(() => !columnSettings(), 'Applying column layout must close the shared dialog')
+  const customOrder = ['document-no', 'type-source', 'status', 'date', 'details', 'received-quantity', 'actions']
+  // The keyboard move is relative to the full list, including the now-hidden warehouse.
+  same(columnOrder(), customOrder, 'Pointer and keyboard order changes must keep operations at the far right')
+  same(JSON.parse(localStorage.getItem('table-column-order:inventory-stock-inbound-list')),
+    ['document-no', 'type-source', 'status', 'date', 'details', 'warehouse', 'received-quantity', 'actions'],
+    'Both order changes must persist by key even for hidden columns')
+  same([...recordRow(draft).cells].map(cell => cell.dataset.columnKey), customOrder, 'Body and header columns must stay aligned after applying layout')
+  assert(document.activeElement === settingsTrigger, 'The shared dialog must restore focus to the settings trigger')
+
+  const scrollContainer = recordsTable().parentElement
+  const actions = headerCell('actions')
+  const actionWidth = actions.getBoundingClientRect().width
+  assert(Math.abs(actionWidth - 144) < 2 && !actions.querySelector('.table-column-resize-handle') &&
+    getComputedStyle(actions).position === 'sticky', 'Actions must retain a fixed width at the sticky right edge')
+  if (scrollContainer.scrollWidth > scrollContainer.clientWidth) {
+    const left = actions.getBoundingClientRect().left
+    scrollContainer.scrollLeft = scrollContainer.scrollWidth
+    assert(Math.abs(left - actions.getBoundingClientRect().left) < 2, 'Actions must remain visible while scrolling horizontally')
+    scrollContainer.scrollLeft = 0
+  }
+  const statusHeader = headerCell('status')
+  const statusWidth = statusHeader.getBoundingClientRect().width
+  const widthHandle = statusHeader.querySelector('[role="separator"]')
+  widthHandle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 7, pointerType }))
+  document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerId: 7, pointerType, clientX: 20 }))
+  document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 7, pointerType }))
+  assert(statusHeader.getBoundingClientRect().width >= statusWidth + 15, 'Dragging a column edge must adjust its width')
+  widthHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+  const savedStatusWidth = statusHeader.getBoundingClientRect().width
+  assert(Math.abs(savedStatusWidth - statusWidth - 10) < 2 && Math.abs(actions.getBoundingClientRect().width - actionWidth) < 2,
+    'Keyboard resizing must leave the action column unchanged')
+
+  let releaseList
+  pauseListLoad = new Promise(resolve => { releaseList = resolve })
+  try {
+    await click('刷新列表')
+    const skeletons = [...recordsTable().querySelectorAll('.skeleton-row')]
+    assert(skeletons.length && skeletons.every(row => row.cells.length === columnOrder().length),
+      'Loading skeletons must align with the customized columns')
+  } finally {
+    pauseListLoad = undefined
+    releaseList()
+  }
+  await waitFor(() => button(draft.documentNo), 'The refreshed list must restore record rows after skeletons')
+
   same([numberField().closest('label').querySelector('span').textContent, numberField().placeholder],
     ['单据编号', '请输入入库单号或原材料出库单号'], 'One existing field must explain both supported inbound numbers')
   await searchNumber(' k20261228000092 ')
@@ -235,11 +348,13 @@ try {
   same(shownDocuments(), [], 'The source number and status filter must both match')
   await click('重置', searchForm())
   await searchNumber('clck-no-such-document')
-  assert(!shownDocuments().length && document.querySelector('.empty-cell')?.textContent.includes('暂无匹配的入库记录'),
+  const emptyCell = document.querySelector('.empty-cell')
+  assert(!shownDocuments().length && emptyCell?.colSpan === customOrder.length && emptyCell.textContent.includes('暂无匹配的入库记录'),
     'A number that matches neither field must not return any inbound records')
 
   await router.push({ name: 'admin-stock-out' })
   await waitFor(() => button(outbound.documentNo), 'The outbound list must load before searching')
+  assert(tableHeaders().length === 12 && !button('调整表格列'), 'Inbound layout must not change the outbound table')
   same(numberField().placeholder, '请输入出库编号', 'Outbound keeps its existing number prompt')
   await searchNumber('clck20261228000311')
   same(shownDocuments(), [], 'Outbound search must not match the inbound-only source number field')
@@ -253,6 +368,17 @@ try {
     'one inbound number filter matches own or source number, combines with status and rejects nonmatches; outbound is unchanged')
 
   await waitFor(() => button(draft.documentNo), 'The refreshed list must show the generated production draft')
+  same(columnOrder(), customOrder, 'Order and hidden columns must persist when returning to the inbound page')
+  assert(Math.abs(headerCell('status').getBoundingClientRect().width - savedStatusWidth) < 2, 'Width must persist when returning to the inbound page')
+  const header = recordsTable().tHead
+  header.focus()
+  header.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  const keyboardSettings = await waitFor(columnSettings, 'Keyboard users can open settings from the table headings')
+  await click('恢复默认', keyboardSettings)
+  await click('应用设置', keyboardSettings)
+  same(tableHeaders().map(column => column.textContent.trim()), defaultHeaders, 'Default order can be restored with all columns visible')
+  result.checks.push('inbound type/source, unit aggregation and real detail; shared layout settings, reorder, hide, keyboard and edge resizing, sticky actions, loading, empty rows and saved preferences')
+
   await click(draft.documentNo)
   await click('修改草稿', await waitFor(() => button('修改草稿')?.closest('[role="dialog"]') || (button('修改草稿') && document), 'Production draft detail must offer editing'))
   await waitEditor('Existing production draft must open in the inline editor')
@@ -260,6 +386,9 @@ try {
   assert(router.currentRoute.value.name === 'admin-stock-in-edit' && router.currentRoute.value.params.id === '91', 'Edit action must keep the existing ID in the URL')
   const sourceField = field('原材料出库来源')
   assert(sourceField?.readOnly && sourceField.value === draft.sourceMaterialOutboundNo, 'Generated draft must show its read-only origin number')
+  await waitFor(() => countRequests('get', '/material-outbounds/311'), 'Attempt to read source through the scoped route')
+  assert(sourcePanel()?.textContent.includes(draft.sourceMaterialOutboundNo) && !sourceDetails() && !sourcePanel().querySelector('a'),
+    'An out-of-scope source must not expose details or a link')
   assert(sheet().querySelector('.quality-toggle').getAttribute('aria-expanded') === 'true' && sheet().textContent.includes('report.pdf'), 'Existing quality details and attachments must be visible')
   same(lines().length, 6, 'Existing lines count toward the six-row minimum')
   const table = sheet().querySelector('.detail-table')
@@ -283,7 +412,7 @@ try {
   await router.push({ name: 'admin-stock-in-edit', params: { id: legacyDraft.id } })
   await waitEditor('An already saved manual production draft must still open for editing')
   const legacyNumber = field('入库单号')
-  assert(legacyNumber?.readOnly && legacyNumber.value === legacyDraft.documentNo && !field('原材料出库来源'),
+  assert(legacyNumber?.readOnly && legacyNumber.value === legacyDraft.documentNo && !field('原材料出库来源') && !sourcePanel(),
     'The existing manual draft keeps its own read-only number and has no source field')
   same([field('单据备注').value, field('单据备注').maxLength, button('质检与附件', sheet()).getAttribute('aria-expanded')],
     [legacyDraft.remark, 200, 'false'], 'A session edit draft must not leak to another ID; regular remarks and quality defaults are unchanged')
@@ -334,7 +463,8 @@ try {
     await router.push({ name: 'admin-stock-in' })
   }
 
-  setPermissions(originalPermissions, { allStores: false, storeIds: [1], allWarehouses: false, warehouseIds: [11, 12] })
+  const completionScopes = { allStores: false, storeIds: [1], allWarehouses: false, warehouseIds: [11, 12] }
+  setPermissions(originalPermissions, completionScopes)
   const completionRow = (await waitFor(() => button(completionDraft.documentNo), 'Generated blank receipt must appear in inventory')).closest('tr')
   assert(completionRow.textContent.includes('待补齐') && !completionRow.textContent.includes('待审核'),
     'Generated blank receipt must have its own UI status')
@@ -342,11 +472,39 @@ try {
   incompleteTab.click()
   await nextTick()
   assert(button(completionDraft.documentNo) && !button(draft.documentNo), 'The completion tab must only show incomplete receipts')
+  setPermissions(originalPermissions.filter(permission => permission !== editPermission), completionScopes)
+  await nextTick()
+  assert(!button('补齐', recordRow(completionDraft)) && button('查看详情', recordRow(completionDraft)),
+    'A read-only user must still see incomplete records but cannot directly complete them')
+  setPermissions(originalPermissions, completionScopes)
+  await nextTick()
+  await click('补齐', recordRow(completionDraft))
+  await waitEditor('The list completion action must open the existing form')
+  assert(router.currentRoute.value.params.id === '95' && !document.querySelector('.detail-drawer'),
+    'Direct completion must open the same receipt without opening the drawer')
+  const materials = await waitFor(sourceDetails, 'Authorized users must see the collapsible material source details')
+  assert(!materials.open && materials.querySelector('summary').textContent.trim() === '原材料出库明细' &&
+    sourcePanel().textContent.includes(completionDraft.sourceMaterialOutboundNo) &&
+    sourcePanel().querySelector('a')?.getAttribute('href').includes('documentId=315'),
+    'Keep the source number and the specific original document link visible with source details collapsed')
+  materials.querySelector('summary').click()
+  assert(materials.open && ['测试原料', 'RM-050', '25kg/袋', 'A 型', '25.5 公斤', '领料备注']
+    .every(value => materials.textContent.includes(value)), 'Expand the raw material data without treating it as inbound product lines')
+  const sourceRequestCount = countRequests('get', '/material-outbounds/315')
+  setPermissions(originalPermissions.filter(permission => permission !== materialOutboundPermission), completionScopes)
+  await waitFor(() => !sourceDetails(), 'Removing source permission must immediately hide privileged details')
+  assert(sourcePanel().textContent.includes(completionDraft.sourceMaterialOutboundNo) && !sourcePanel().querySelector('a') &&
+    countRequests('get', '/material-outbounds/315') === sourceRequestCount, 'Without source access retain only the receipt’s source number')
+  await router.push({ name: 'admin-stock-in' })
+  await waitList()
+  setPermissions(originalPermissions, completionScopes)
+
   const drawer = () => document.querySelector('.detail-drawer')
   await router.push({ name: 'admin-stock-in', query: { documentId: '95' } })
   await waitFor(() => drawer()?.textContent.includes(completionDraft.documentNo), 'Completion notification must open the scoped receipt by ID')
   assert(calls.some(call => call.method === 'get' && call.url === '/stock-inbounds/95') &&
-    !button('审核', drawer()) && !button('红冲 / 作废', drawer()), 'The unopened shell must be fetched and cannot be audited or independently voided')
+    !button('审核', drawer()) && !button('红冲 / 作废', drawer()) && !drawer().querySelector('.summary-strip'),
+    'The unopened shell must be fetched, shows no fake quantity or amount, and cannot be audited or independently voided')
   await click('补齐成品入库', drawer())
   await waitFor(sheet, 'Store-scoped user must be able to edit the unassigned shell')
   await waitFor(() => button('提交审核', sheet())?.disabled === false, 'The incomplete sheet must finish loading')
@@ -384,7 +542,7 @@ try {
     !button('重新启用', drawer()) && !button('删除', drawer()), 'Withdrawn receipts preserve source and cannot independently restart or be deleted')
   await click('关闭', drawer())
   await waitFor(() => !router.currentRoute.value.query.documentId, 'Closing notification details clears the consumed link')
-  result.checks.push('production completion filter, scoped unassigned deep link, locked source store and warehouse options, completion PUT then audit action, denied notification and withdrawn history')
+  result.checks.push('direct production completion and permission guards, authorized collapsible raw-material source, safe source fallback, scoped notification, completion PUT then audit, withdrawn history')
 
   setPermissions(originalPermissions, { allStores: false, storeIds: [1], allWarehouses: false, warehouseIds: [11, 12, 14, 15] })
   const openReopened = async () => {

@@ -472,7 +472,7 @@ const router = useRouter()
 const route = useRoute()
 const contentRouteKey = computed(() => {
   if (route.meta.documentForm || route.meta.financeStatement) return route.fullPath
-  if (route.meta.inventoryInboundEntry) return route.path
+  if (route.meta.inventoryInboundEntry || route.meta.inventoryOutboundEntry) return route.path
   if (['admin-inventory', 'admin-inventory-materials'].includes(route.name)) return route.name
 })
 const userStore = useUserStore()
@@ -1093,8 +1093,9 @@ const isChildActive = (children) => {
 const currentPath = computed(() => route.name === 'admin-finance-debt-details'
   ? `/admin/finance/${route.params.type === 'payable' ? 'payables' : 'receivables'}`
   : route.meta.inventoryInboundEntry ? '/admin/stock/in'
-    : /^\/admin\/hr\/qualifications(\/|$)/.test(route.path) ? '/admin/hr/qualifications'
-      : route.path)
+    : route.meta.inventoryOutboundEntry ? '/admin/inventory/material-outbounds'
+      : /^\/admin\/hr\/qualifications(\/|$)/.test(route.path) ? '/admin/hr/qualifications'
+        : route.path)
 const dockedDocuments = computed(() => {
   const documents = []
   const currentFullPath = route.fullPath
@@ -1147,6 +1148,8 @@ const currentMenuLabel = computed(() => {
 const desktopMenuLabel = computed(() => {
   if (route.name === 'admin-finance-debt-details') return `财务/${route.params.type === 'payable' ? '应付' : '应收'}欠款/欠款详情`
   if (route.name === 'admin-stock-in-edit') return '库存/修改成品入库单'
+  if (route.name === 'admin-inventory-material-outbound-new') return '库存/新增原材料出库单'
+  if (route.name === 'admin-inventory-material-outbound-edit') return '库存/修改原材料出库单'
   if (currentPath.value.startsWith('/admin/purchase/orders/')) {
     if (route.query.sourceType === 'warehouse-inbound') return '采购/审核独立入库'
     const action = {
