@@ -20,19 +20,24 @@ const browser = [
 assert.ok(browser, 'Set CHROME_BIN to an installed Chromium browser')
 
 const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<div id="app"></div><pre id="result">pending</pre>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body.fixture { margin: 0; padding: 12px !important; background: #f6f7f9; font-family: system-ui, sans-serif; }</style>
+<body class="fixture"><div id="app"></div><pre id="result" hidden>pending</pre>
 <script type="module">
 import { createApp, h, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import request from '/src/api/request.js'
+import '/src/assets/styles/main.css'
+import '/src/assets/styles/resizable-columns.css'
 import tableLayout from '/src/directives/tableLayout.js'
 import { useUserStore } from '/src/stores/user.js'
 import InventoryStocktakes from '/src/views/admin/inventory/InventoryStocktakes.vue'
 import InventoryStocktakeEntry from '/src/views/admin/inventory/InventoryStocktakeEntry.vue'
 import WarehouseTransfers from '/src/views/admin/inventory/WarehouseTransfers.vue'
 
-const result = { pass: false, checks: [], errors: [] }
+const viewport = new URLSearchParams(location.search).get('viewport') || 'desktop'
+const result = { pass: false, viewport, checks: [], errors: [] }
 window.addEventListener('error', event => result.errors.push(event.message))
 window.addEventListener('unhandledrejection', event => result.errors.push(String(event.reason)))
 const assert = (condition, message) => { if (!condition) throw new Error(message) }
@@ -56,6 +61,11 @@ const click = async (label, scope) => {
   button.click()
   await nextTick()
 }
+const pressKey = async (element, key) => {
+  element.focus()
+  element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  await nextTick()
+}
 const enter = async (element, value) => {
   assert(element && !element.disabled, 'Must have an enabled field for ' + value)
   element.value = value
@@ -73,7 +83,7 @@ const warehouses = [
 ]
 const products = [
   { balanceId: 101, productType: 'finished-product', productId: 10, productName: '测试成品胶',
-    productCode: 'FP-10', unit: '件', specification: '10kg/组', variantName: '蓝桶', variantId: 2, batchNo: 'F-01', binCode: 'A-01', quantity: 10, bookQuantity: 10 },
+    productCode: 'FP-10', unit: '件', specification: '10kg/组', categoryName: '成品胶', variantName: '蓝桶', variantId: 2, batchNo: 'F-01', binCode: 'A-01', quantity: 10, bookQuantity: 10 },
   { balanceId: 102, productType: 'raw-material', productId: 20, productName: '测试树脂',
     productCode: 'RM-20', unit: '公斤', specification: '25kg/袋', variantName: '', variantId: 0, batchNo: 'R-01', binCode: 'B-01', quantity: 6, bookQuantity: 6 }
 ]
@@ -84,7 +94,7 @@ const transfers = [{ id: 1, documentNo: 'DBT20261224000001', documentDate: mockD
   sourceWarehouseId: 11, destinationWarehouseId: 12, status: 'posted', createdBy: '测试库管', items: [] }]
 const stocktakes = [{ id: 20, documentNo: 'PD20261224-000020', documentDate: mockDate, storeId: 1,
   warehouseId: 11, status: 'audited', createdBy: '测试库管', items: [] }]
-let transferPayload, stocktakePayload, awaitingStocktakeRefresh = true
+let transferPayload, stocktakePayload, awaitingStocktakeRefresh = true, emptyLists = false
 const countRequests = (method, url) => calls.filter(call => call.method === method && call.url === url).length
 request.defaults.adapter = async config => {
   const { method, url, params } = config
@@ -98,8 +108,8 @@ request.defaults.adapter = async config => {
   } else if (url === '/inventory-stocktakes/options') {
     assert(params.storeId === 1 && params.warehouseId === 11, 'Stocktake picker must request only its warehouse scope')
     data = { data: [...products, noBalance], attributeStockMerged: false }
-  } else if (method === 'get' && url === '/warehouse-transfers') data = { items: [...transfers] }
-  else if (method === 'get' && url === '/inventory-stocktakes') data = { items: [...stocktakes] }
+  } else if (method === 'get' && url === '/warehouse-transfers') data = { items: emptyLists ? [] : [...transfers] }
+  else if (method === 'get' && url === '/inventory-stocktakes') data = { items: emptyLists ? [] : [...stocktakes] }
   else if (method === 'get' && url.startsWith('/warehouse-transfers/')) {
     data = { transfer: transfers.find(item => item.id === Number(url.split('/').at(-1))) }
   } else if (method === 'get' && url.startsWith('/inventory-stocktakes/')) {
@@ -147,8 +157,9 @@ request.defaults.adapter = async config => {
 }
 
 let app
-const mount = async (path, auditPermission = false) => {
+const mount = async (path, { audit = false, create = true, scoped = true, empty = false } = {}) => {
   app?.unmount()
+  emptyLists = empty
   const pinia = createPinia()
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/transfers', name: 'admin-inventory-transfers', component: WarehouseTransfers },
@@ -158,14 +169,16 @@ const mount = async (path, auditPermission = false) => {
     { path: '/stocktakes/new', name: 'admin-inventory-stocktake-new', component: InventoryStocktakeEntry },
     { path: '/stocktakes/:id', name: 'admin-inventory-stocktake-detail', component: InventoryStocktakeEntry }
   ] })
-  await router.push({ path, query: { storeId: 1, warehouseId: 11 } })
+  await router.push({ path, query: scoped ? { storeId: 1, warehouseId: 11 } : {} })
   await router.isReady()
   app = createApp({ render: () => h(RouterView) }).use(pinia).use(router)
   app.directive('table-layout', tableLayout)
   app.config.errorHandler = error => result.errors.push(String(error.stack || error))
+  const actions = [...(create ? ['create'] : []), ...(audit ? ['audit', 'reverse_audit'] : [])]
   useUserStore(pinia).setUser({ id: 2, username: 'fixture', displayName: '测试库管',
     canAccessAdmin: true, allStores: true, allWarehouses: true,
-    permissions: auditPermission ? ['admin.inventory.stock_inbound.audit'] : [] })
+    permissions: ['stocktake', 'transfer'].flatMap(kind =>
+      actions.map(action => 'admin.inventory.' + kind + '.' + action)) })
   app.mount('#app')
 }
 const transferPicker = dialog => dialog.querySelector('section[aria-label="选择调拨商品"]')
@@ -190,7 +203,7 @@ const assertNoProductHint = (input, picker) => {
 const assertPickerRow = (button, expected) => {
   const row = button.closest('tr')
   const cell = key => row.querySelector('td[data-column-key="' + key + '"]')
-  same(['name', 'code', 'type', 'specification', 'attributes', 'batch', 'bin', 'quantity', 'unit'].map(key =>
+  same(['name', 'model-code', 'type', 'category', 'attributes', 'batch', 'bin', 'quantity', 'unit'].map(key =>
     cell(key)?.textContent.trim()), expected, 'Picker must expose complete stock and product data')
   assert(Math.abs(cell('quantity').getBoundingClientRect().top - cell('unit').getBoundingClientRect().top) < 1,
     'Picker stock quantity and unit must appear on the same line')
@@ -226,20 +239,125 @@ const verifyTableLayout = async (table, storageKey, firstKey, secondKey) => {
   same(JSON.parse(localStorage.getItem('table-column-order:' + storageKey)), columnOrder(table), storageKey + ' saved order')
 }
 
-try {
-  await mount('/transfers', true)
+const layouts = [
+  { path: '/transfers', endpoint: '/warehouse-transfers', document: 'DBT20261224000001', label: '仓库调拨单据', create: '新建调拨',
+    lines: '调拨商品明细', save: '保存调拨单' },
+  { path: '/stocktakes', endpoint: '/inventory-stocktakes', document: 'PD20261224-000020', label: '盘点单据', create: '新建盘点单',
+    lines: '盘点商品明细', save: '保存盘点单' }
+]
+const assertContained = (child, parent, message) => {
+  assert(child && parent, message)
+  const { left, right, width, height } = child.getBoundingClientRect()
+  const bounds = parent.getBoundingClientRect()
+  assert(width > 0 && height > 0 && left >= bounds.left - 1 && right <= bounds.right + 1, message)
+}
+const verifyList = async fixture => {
+  await mount(fixture.path, { scoped: false })
+  await waitFor(() => findButton(fixture.document), 'The document list must load: ' + fixture.path)
+  const page = document.querySelector('.inventory-document-page')
+  const heading = page?.querySelector('.inventory-document-heading')
+  const panel = page?.querySelector('.inventory-document-panel')
+  const filters = panel?.querySelector('.inventory-document-filters')
+  const scroll = panel?.querySelector('.inventory-document-table-scroll')
+  const footer = panel?.querySelector('.inventory-document-list-footer')
+  assert(heading?.querySelector('h1') && findButton(fixture.create, heading)?.classList.contains('is-primary'),
+    'The heading must contain the title and the primary create action')
+  const search = filters?.querySelector('input[type="search"]')
+  const refresh = filters && (findButton('刷新列表', filters) || findButton('刷新', filters))
+  assert(search?.getAttribute('aria-label') && refresh, 'The toolbar must expose search and refresh')
+  const selects = [...filters.querySelectorAll('select')]
+  same(selects.map(select => select.labels[0]?.querySelector('span')?.textContent.trim()), ['门店', '状态'],
+    'Store and status filters must have visible labels')
+  const table = scroll && getTable(scroll, fixture.label)
+  assert(table?.tHead?.rows[0].cells.length > 0 && footer, 'Show the semantic document table and result summary')
+  await waitFor(() => !refresh.disabled && footer.textContent.includes('共 1 张单据'), 'Show the loaded result count')
+  assert(scroll.getAttribute('role') === 'region' && scroll.tabIndex === 0,
+    'The table scroll region must be keyboard accessible')
+  scroll.focus()
+  assert(document.activeElement === scroll, 'The table scroll region must accept focus')
+
+  assert(document.documentElement.scrollWidth <= innerWidth + 1 && page.scrollWidth <= page.clientWidth + 1,
+    'Only the table may overflow horizontally')
+  assert([document.documentElement, document.body].every(element => getComputedStyle(element).touchAction === 'auto'),
+    'The legacy order screen styles must not restrict touch gestures or pinch-zoom on the inventory pages')
+  for (const control of [search, ...selects, refresh]) {
+    assertContained(control, filters, 'Filter controls must fit within the toolbar')
+  }
+  if (viewport !== 'desktop') {
+    assert(scroll.scrollWidth > scroll.clientWidth, 'Wide columns must remain scrollable inside the table region')
+    scroll.scrollLeft = scroll.scrollWidth
+    assert(scroll.scrollLeft > 0, 'The table can scroll horizontally at a narrow width')
+  }
+
+  await enter(search, 'not-a-matching-document')
+  const empty = panel.querySelector('.inventory-document-empty')
+  const clear = empty && findButton('清除筛选', empty)
+  assert(empty?.textContent.includes('没有符合筛选条件') && footer.textContent.includes('0 / 1 张单据') && clear,
+    'A filtered empty list must distinguish no matches and offer a clear action')
+  assertContained(clear, panel, 'The clear action must remain visible without scrolling the table')
+  await click('清除筛选', empty)
+  assert(!search.value && documentRow(fixture.document) && footer.textContent.includes('共 1 张单据') && document.activeElement === search,
+    'Clearing filters must restore the saved document, its result count, and keyboard focus')
+
+  const status = selects[1]
+  status.value = 'draft'
+  status.dispatchEvent(new Event('change', { bubbles: true }))
+  await nextTick()
+  assert(!documentRow(fixture.document) && footer.textContent.includes('0 / 1 张单据'),
+    'Changing status must update both visible rows and count')
+  await click('清除筛选', panel.querySelector('.inventory-document-empty'))
+  assert(!status.value && documentRow(fixture.document), 'Clearing filters must also reset status')
+  const previousReads = countRequests('get', fixture.endpoint)
+  refresh.click()
+  await waitFor(() => countRequests('get', fixture.endpoint) === previousReads + 1 &&
+    !refresh.disabled && documentRow(fixture.document), 'Refreshing must reload the documents')
+
+  await mount(fixture.path, { scoped: false, create: false, empty: true })
+  const emptyPage = await waitFor(() => {
+    const empty = document.querySelector('.inventory-document-empty')
+    return empty && /暂无|没有/.test(empty.textContent) ? empty : null
+  }, 'A genuinely empty list must have a separate empty state')
+  assert(!findButton(fixture.create) && !emptyPage.textContent.includes(fixture.create) && !findButton('清除筛选', emptyPage),
+    'A viewer without create permission must not be prompted to create a document or clear inactive filters')
+  result.checks.push(fixture.path + ' list structure, keyboard scroll, filters, counts, and permission-aware empty states')
+}
+
+const verifyNarrowEntry = async fixture => {
+  await mount(fixture.path + '/new')
+  const table = await waitFor(() => getTable(document, fixture.lines), 'The new document editor must load')
+  const page = document.querySelector('.inventory-document-page')
+  const dialog = visibleDialog()
+  const scroll = table.parentElement
+  assert(page?.querySelector('h1') === document.activeElement && dialog, 'The document editor must focus its top-level title on entry')
+  assert(document.documentElement.scrollWidth <= innerWidth + 1 && page.scrollWidth <= page.clientWidth + 1,
+    'Only the line table may overflow horizontally in the editor')
+  assertContained(scroll, dialog, 'The wide line table must stay within the editor')
+  assert(scroll.scrollWidth > scroll.clientWidth, 'All line columns must remain accessible on a narrow screen')
+  assertContained(findButton(fixture.save, dialog), dialog, 'The save action must not overflow the editor')
+  result.checks.push(fixture.path + ' editor heading, line grid, and save action fit the narrow viewport')
+}
+
+const verifyEntryWorkflows = async () => {
+  await mount('/transfers', { audit: true })
   await waitFor(() => findButton('DBT20261224000001'), 'Transfer list must load saved documents')
   assert(!visibleDialog() && !document.querySelector('[aria-label="调拨商品明细"]'), 'Transfer entry must start on the document list only')
   await click('新建调拨')
-  let dialog = await waitFor(visibleDialog, 'New transfer must show the inline editor')
+  let dialog = await waitFor(() => {
+    const editor = visibleDialog()
+    return editor?.querySelector('[aria-label="调拨商品明细"] tbody tr') && editor
+  }, 'New transfer must show the loaded editor and line grid')
   assert(!dialog.matches('dialog'), 'Transfer editor must be rendered in the current page')
   assert(dialog.querySelector('[aria-label="调拨商品明细"] tbody tr'), 'Transfer editor must contain an editable line grid')
   assert(!countRequests('post', '/warehouse-transfers'), 'Opening transfer entry must not save an empty document')
   const transferProductTrigger = quantity(dialog, '为第 1 行选择商品')
   assertNoProductHint(transferProductTrigger, transferPicker(dialog))
-  await verifyTableLayout(getTable(dialog, '调拨商品明细'), 'inventory-transfer-entry-lines', 'product', 'type')
+  await verifyTableLayout(getTable(dialog, '调拨商品明细'), 'inventory-transfer-entry-lines', 'product', 'model-code')
   await click('选择商品', dialog)
   await click('关闭商品选择', transferPicker(dialog))
+  await pressKey(transferProductTrigger, 'Enter')
+  await waitFor(() => transferPicker(dialog)?.contains(document.activeElement), 'Keyboard opening must focus the transfer picker')
+  await pressKey(document.activeElement, 'Escape')
+  assert(!transferPicker(dialog) && document.activeElement === transferProductTrigger, 'Escape must return focus to the transfer product field')
   transferProductTrigger.click()
   await nextTick()
   await waitFor(() => transferPicker(dialog), 'Transfer picker must reopen from the row')
@@ -247,15 +365,15 @@ try {
   await waitFor(() => transferOption(dialog, '测试成品胶'), 'Transfer picker must show finished stock')
   await click('成品库存', transferPicker(dialog))
   assert(transferOption(dialog, '测试成品胶') && !transferOption(dialog, '测试树脂'), 'Finished stock filter must show only finished goods')
-  assertPickerRow(transferOption(dialog, '测试成品胶'), ['测试成品胶', 'FP-10', '成品', '10kg/组', '蓝桶', 'F-01', 'A-01', '10', '件'])
-  await verifyTableLayout(getTable(transferPicker(dialog), '调拨商品选择列表'), 'inventory-transfer-product-picker', 'name', 'code')
+  assertPickerRow(transferOption(dialog, '测试成品胶'), ['测试成品胶', 'FP-10', '成品', '成品胶', '蓝桶', 'F-01', 'A-01', '10', '件'])
+  await verifyTableLayout(getTable(transferPicker(dialog), '调拨商品选择列表'), 'inventory-transfer-product-picker', 'name', 'type')
   transferOption(dialog, '测试成品胶').click()
   await nextTick()
   await enter(quantity(dialog, '第 1 行调拨数量'), '12')
   await click('选择商品', dialog)
   await click('原材料库存', transferPicker(dialog))
   const rawTransfer = await waitFor(() => transferOption(dialog, '测试树脂'), 'Raw material stock must be available in the same transfer')
-  assert(columnOrder(rawTransfer.closest('table'))[0] === 'code', 'Transfer picker must restore its customized order')
+  assert(columnOrder(rawTransfer.closest('table'))[0] === 'type', 'Transfer picker must restore its customized order')
   assert(!transferOption(dialog, '测试成品胶'), 'Raw material filter must hide finished goods')
   rawTransfer.click()
   await nextTick()
@@ -283,7 +401,7 @@ try {
   await click('关闭调拨单', dialog)
   result.checks.push('transfer list-first, separate entry route without a write, type filters, line quantity validation, mixed draft save, list audit, and read-only reopening')
 
-  await mount('/stocktakes', true)
+  await mount('/stocktakes', { audit: true })
   await waitFor(() => findButton('PD20261224-000020'), 'Stocktake list must load saved documents')
   assert(!visibleDialog() && !document.querySelector('[aria-label="盘点商品明细"]'), 'Stocktake entry must start on the document list only')
   await click('新建盘点单')
@@ -296,6 +414,10 @@ try {
   await verifyTableLayout(getTable(dialog, '盘点商品明细'), 'inventory-stocktake-entry-lines', 'product', 'attribute')
   await click('选择商品', dialog)
   await click('关闭商品选择', stocktakePicker(dialog))
+  await pressKey(stocktakeProductTrigger, 'Enter')
+  await waitFor(() => stocktakePicker(dialog)?.contains(document.activeElement), 'Keyboard opening must focus the stocktake picker')
+  await pressKey(document.activeElement, 'Escape')
+  assert(!stocktakePicker(dialog) && document.activeElement === stocktakeProductTrigger, 'Escape must return focus to the stocktake product field')
   stocktakeProductTrigger.click()
   await nextTick()
   await waitFor(() => stocktakePicker(dialog), 'Stocktake picker must reopen from the row')
@@ -303,16 +425,16 @@ try {
   await click('成品库存', stocktakePicker(dialog))
   const finishedCount = await waitFor(() => stocktakeOption(dialog, '零库存成品'), 'Count picker must offer a finished product with no warehouse balance')
   assert(!stocktakeOption(dialog, '测试树脂'), 'Finished stocktake filter must hide raw materials')
-  assertPickerRow(stocktakeOption(dialog, '测试成品胶'), ['测试成品胶', 'FP-10', '成品', '10kg/组', '蓝桶', 'F-01', 'A-01', '10', '件'])
+  assertPickerRow(stocktakeOption(dialog, '测试成品胶'), ['测试成品胶', 'FP-10', '成品', '成品胶', '蓝桶', 'F-01', 'A-01', '10', '件'])
   assert(columnOrder(finishedCount.closest('table'))[0] === 'name', 'Stocktake picker must not inherit the transfer picker layout')
-  await verifyTableLayout(getTable(stocktakePicker(dialog), '盘点商品选择列表'), 'inventory-stocktake-product-picker', 'name', 'code')
+  await verifyTableLayout(getTable(stocktakePicker(dialog), '盘点商品选择列表'), 'inventory-stocktake-product-picker', 'name', 'type')
   finishedCount.click()
   await nextTick()
   await enter(quantity(dialog, '第 1 行实际数量'), '4')
   await click('选择商品', dialog)
   await click('原材料库存', stocktakePicker(dialog))
   const rawCount = await waitFor(() => stocktakeOption(dialog, '测试树脂'), 'Count picker must also allow raw materials')
-  assert(columnOrder(rawCount.closest('table'))[0] === 'code', 'Stocktake picker must restore its customized order')
+  assert(columnOrder(rawCount.closest('table'))[0] === 'type', 'Stocktake picker must restore its customized order')
   rawCount.click()
   await nextTick()
   await click('保存盘点单', dialog)
@@ -361,7 +483,16 @@ try {
     'Clerk must save for review without seeing the audit action')
   result.checks.push('stocktake audit permission, pending-review save')
   result.checks.push('blank product inputs, anchored pickers, complete stock columns, and persistent resize/reorder on all four tables')
+}
 
+try {
+  for (const fixture of layouts) {
+    await verifyList(fixture)
+    if (viewport !== 'desktop') await verifyNarrowEntry(fixture)
+  }
+  if (viewport === 'desktop') await verifyEntryWorkflows()
+  // Measure with the inventory route mounted, after it overrides the legacy desktop minimum width.
+  result.size = [innerWidth, innerHeight]
   assert(!result.errors.length, result.errors.join('\\n'))
   result.pass = true
 } catch (error) {
@@ -370,7 +501,7 @@ try {
   app?.unmount()
   document.querySelector('#result').textContent = JSON.stringify(result)
 }
-</script></html>`
+</script></body></html>`
 
 const unexpected = []
 const server = await createServer({
@@ -422,32 +553,55 @@ try {
     socket.addEventListener('error', reject, { once: true })
   })
   let id = 0
-  const readResult = () => new Promise((resolve, reject) => {
+  const send = (method, params) => new Promise((resolve, reject) => {
     const requestId = ++id
     const timeout = setTimeout(() => {
       socket.removeEventListener('message', receive)
-      reject(new Error('Chromium evaluation timed out'))
+      reject(new Error(method + ' timed out'))
     }, 5000)
     const receive = event => {
       const response = JSON.parse(event.data)
       if (response.id !== requestId) return
       clearTimeout(timeout)
       socket.removeEventListener('message', receive)
-      resolve(response.result?.result?.value)
+      if (response.error) reject(new Error(response.error.message))
+      else resolve(response.result)
     }
     socket.addEventListener('message', receive)
-    socket.send(JSON.stringify({ id: requestId, method: 'Runtime.evaluate',
-      params: { expression: 'document.querySelector("#result")?.textContent', returnByValue: true } }))
+    socket.send(JSON.stringify({ id: requestId, method, params }))
   })
-  let result
-  for (let i = 0; i < 200; i++) {
-    const output = await readResult()
-    if (output && output !== 'pending') { result = JSON.parse(output); break }
-    await pause(100)
+  const verifyResult = async (viewport, size) => {
+    let result
+    for (let i = 0; i < 200; i++) {
+      const response = await send('Runtime.evaluate', {
+        expression: 'document.querySelector("#result")?.textContent',
+        returnByValue: true
+      })
+      const output = response.result?.value
+      if (output && output !== 'pending') {
+        const candidate = JSON.parse(output)
+        if (candidate.viewport === viewport) { result = candidate; break }
+      }
+      await pause(100)
+    }
+    console.log(JSON.stringify(result || { pass: false, viewport, error: 'Timed out', stderr }))
+    assert.equal(result?.pass, true, result?.error || 'Browser regression timed out: ' + viewport)
+    if (size) assert.deepEqual(result.size, size, 'The responsive test must run at the requested viewport')
   }
-  console.log(JSON.stringify(result || { pass: false, error: 'Timed out', stderr }))
+  await verifyResult('desktop')
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true })
+  for (const [viewport, width, height] of [['mobile', 375, 812], ['landscape', 812, 375]]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height, mobile: true, deviceScaleFactor: 1 })
+    if (viewport === 'landscape') {
+      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+    }
+    const { errorText } = await send('Page.navigate', {
+      url: 'http://127.0.0.1:' + server.httpServer.address().port + route + '?viewport=' + viewport
+    })
+    assert.ok(!errorText, errorText)
+    await verifyResult(viewport, [width, height])
+  }
   assert.deepEqual(unexpected, [], 'Browser must not request application data outside the mocks')
-  assert.equal(result?.pass, true, result?.error || 'Browser regression timed out')
 } finally {
   if (socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ id: -1, method: 'Browser.close' }))

@@ -1,18 +1,22 @@
 <template>
-  <main class="stocktake-entry-page">
-    <header class="entry-page-header">
-      <div>
-        <p class="entry-eyebrow">库存管理 / 盘点单</p>
-        <h1>{{ documentId ? '盘点单明细' : '新建库存盘点单' }}</h1>
-        <p>{{ documentId ? '待审核单据可继续录入。' : '填写实盘数量后保存，在单据列表点「审核」才调整库存。' }}</p>
+  <div class="inventory-document-page stocktake-entry-page">
+    <header class="inventory-document-heading">
+      <div class="inventory-document-intro">
+        <h1 ref="entryTitle" tabindex="-1">{{ documentId ? '盘点单明细' : '新建库存盘点单' }}</h1>
+        <p>{{ documentId ? '查看实盘数量和盘点差异。' : '保存只记录盘点结果，审核后才调整库存。' }}</p>
       </div>
-      <button class="back-button" type="button" :disabled="saving" @click="backToList">返回盘点单据</button>
+      <div class="inventory-document-heading-actions">
+        <button class="inventory-document-button" type="button" :disabled="editor?.busy" @click="requestBack">
+          <ArrowLeft :size="16" aria-hidden="true" />返回盘点单据
+        </button>
+      </div>
     </header>
 
-    <p v-if="scopeError" class="entry-message error" role="alert">{{ scopeError }}</p>
-    <div v-if="loadingScope" class="entry-state" role="status">正在加载门店和仓库…</div>
+    <p v-if="scopeError" class="inventory-document-alert is-error entry-message" role="alert">{{ scopeError }}</p>
+    <div v-if="loadingScope" class="inventory-document-panel entry-state" role="status">正在加载门店和仓库…</div>
     <InventoryStocktakeDialog
       v-else
+      ref="editor"
       :document-id="documentId"
       :recount-item-id="recountItemId"
       :stores="activeStores"
@@ -25,15 +29,17 @@
       @close="backToList"
       @saved="handleSaved"
     />
-  </main>
+  </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ArrowLeft } from '@lucide/vue'
 import InventoryStocktakeDialog from '@/components/admin/InventoryStocktakeDialog.vue'
 import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
+import './inventory-document-ui.css'
 
 const route = useRoute()
 const router = useRouter()
@@ -42,7 +48,8 @@ const stores = ref([])
 const warehouses = ref([])
 const loadingScope = ref(true)
 const scopeError = ref('')
-const saving = ref(false)
+const entryTitle = ref(null)
+const editor = ref(null)
 
 const documentId = computed(() => {
   const value = Number(route.params.id)
@@ -78,6 +85,10 @@ function warehouseName(id) {
 function backToList() {
   router.push({ name: 'admin-inventory-stocktakes' })
 }
+function requestBack() {
+  if (editor.value) editor.value.requestClose()
+  else backToList()
+}
 function handleSaved(document) {
   router.push({
     name: 'admin-inventory-stocktakes',
@@ -98,23 +109,13 @@ async function loadScope() {
   }
 }
 
-onMounted(loadScope)
+onMounted(() => {
+  entryTitle.value?.focus()
+  void loadScope()
+})
 </script>
 
 <style scoped>
-.stocktake-entry-page { min-width: 0; color: #17212b; }
-.entry-page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
-.entry-eyebrow { margin: 0 0 3px; color: #08765a; font-size: 12px; font-weight: 650; }
-.entry-page-header h1 { margin: 0; font-size: 23px; line-height: 1.35; }
-.entry-page-header p:not(.entry-eyebrow) { margin: 5px 0 0; color: #62717f; font-size: 12px; }
-.back-button { min-height: 34px; padding: 0 12px; border: 1px solid #d8e1e6; border-radius: 6px; color: #334452; background: #fff; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
-.back-button:hover:not(:disabled) { background: #f3f7f8; }
-.back-button:disabled { cursor: not-allowed; opacity: .55; }
-.entry-message { margin: 0 0 10px; padding: 9px 11px; border-radius: 6px; font-size: 12px; }
-.entry-message.error { color: #a72e24; background: #fff0ef; }
-.entry-state { display: grid; min-height: 220px; place-items: center; border: 1px solid #e1e8eb; border-radius: 10px; color: #62717f; background: #fff; font-size: 13px; }
-@media (max-width: 620px) {
-  .entry-page-header { align-items: stretch; flex-direction: column; }
-  .back-button { align-self: flex-start; }
-}
+.entry-message { margin: 0 0 12px; }
+.entry-state { display: grid; min-height: 176px; padding: 16px; place-items: center; color: var(--inv-muted); font-size: 13px; }
 </style>

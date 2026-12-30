@@ -1,148 +1,213 @@
 <template>
-  <main class="transfer-page">
-    <section v-if="!entryOnly" class="transfer-list" aria-labelledby="transfer-title">
-      <header class="list-toolbar">
-        <div class="list-title">
-          <h1 id="transfer-title">仓库调拨</h1>
-          <span>{{ visibleTransfers.length }} 张单据</span>
-        </div>
-        <div class="list-actions">
-          <select v-model.number="storeFilter" aria-label="筛选门店">
-            <option :value="null">全部门店</option>
-            <option v-for="store in activeStores" :key="store.id" :value="store.id">{{ store.name }}</option>
-          </select>
-          <select v-model="statusFilter" aria-label="筛选调拨状态">
-            <option value="">全部状态</option>
-            <option value="draft">未审核</option>
-            <option value="posted">已审核</option>
-          </select>
-          <label class="search-field">
-            <Search :size="15" aria-hidden="true" />
-            <input v-model.trim="query" type="search" aria-label="搜索调拨单" placeholder="搜索单号或仓库" />
+  <div class="transfer-page inventory-document-page">
+    <header v-if="!entryOnly" class="inventory-document-heading">
+      <div class="inventory-document-intro">
+        <h1 id="transfer-title">仓库调拨</h1>
+        <p>记录仓库间的库存流转，审核后更新库存。</p>
+      </div>
+      <div v-if="canCreate" class="inventory-document-heading-actions">
+        <button class="inventory-document-button is-primary" type="button" @click="goCreate">
+          <Plus :size="16" aria-hidden="true" />新建调拨
+        </button>
+      </div>
+    </header>
+
+    <section v-if="!entryOnly" class="transfer-list inventory-document-panel" aria-labelledby="transfer-title">
+      <div class="inventory-document-filters">
+        <div class="inventory-document-filter-fields">
+          <label class="inventory-document-search">
+            <Search :size="16" aria-hidden="true" />
+            <input ref="listSearch" v-model.trim="query" type="search" aria-label="搜索调拨单" placeholder="搜索单号、门店或仓库" />
           </label>
-          <button class="sheet-button icon-button" type="button" title="刷新列表" aria-label="刷新列表" :disabled="loadingHistory || loadingReferences || changingRecords" @click="refreshList">
-            <RefreshCw :size="16" aria-hidden="true" />
+          <label class="inventory-document-filter">
+            <span>门店</span>
+            <select v-model.number="storeFilter" aria-label="筛选门店">
+              <option :value="null">全部门店</option>
+              <option v-for="store in activeStores" :key="store.id" :value="store.id">{{ store.name }}</option>
+            </select>
+          </label>
+          <label class="inventory-document-filter">
+            <span>状态</span>
+            <select v-model="statusFilter" aria-label="筛选调拨状态">
+              <option value="">全部状态</option>
+              <option value="draft">待审核</option>
+              <option value="posted">已审核</option>
+            </select>
+          </label>
+        </div>
+        <div class="inventory-document-filter-actions">
+          <button v-if="hasFilters && (visibleTransfers.length || !transfers.length)" class="inventory-document-button is-quiet" type="button" @click="clearFilters">
+            重置筛选
           </button>
-          <button v-if="selectedTransfers.length" class="sheet-button delete-button" type="button"
+          <button class="inventory-document-button" type="button" aria-label="刷新列表" :disabled="loadingHistory || loadingReferences || changingRecords" @click="refreshList">
+            <RefreshCw :size="16" aria-hidden="true" />刷新
+          </button>
+          <button v-if="selectedTransfers.length" class="inventory-document-button is-danger" type="button"
             :disabled="loadingHistory || changingRecords" @click="deleteSelected">
             <Trash2 :size="15" aria-hidden="true" />删除（{{ selectedTransfers.length }}）
           </button>
-          <button v-if="canCreate" class="sheet-button primary-button" type="button" @click="goCreate">
-            <Plus :size="16" aria-hidden="true" />新建调拨
-          </button>
         </div>
-      </header>
+      </div>
 
-      <p v-if="historyError" class="inline-message error" role="alert">{{ historyError }}</p>
-      <p v-if="referenceError" class="inline-message error" role="alert">{{ referenceError }}</p>
-      <p v-if="successMessage" class="inline-message success" role="status">{{ successMessage }}</p>
+      <p v-if="historyError" class="inventory-document-alert is-error" role="alert">{{ historyError }}</p>
+      <p v-if="referenceError" class="inventory-document-alert is-error" role="alert">{{ referenceError }}</p>
+      <p v-if="successMessage" class="inventory-document-alert is-success" role="status">{{ successMessage }}</p>
 
-      <div class="list-table-wrap" :aria-busy="loadingHistory">
-        <table v-table-layout="{ storageKey: 'inventory-warehouse-transfers-list', resizeMode: 'fit', minWidth: 52 }" class="list-table" aria-label="仓库调拨单据">
+      <div class="list-table-wrap inventory-document-table-scroll" tabindex="0" role="region" aria-label="调拨单据表格" :aria-busy="loadingHistory || loadingReferences">
+        <table v-table-layout="{ storageKey: 'inventory-warehouse-transfers-list', resizeMode: 'fit', minWidth: 52 }" class="inventory-document-table" aria-label="仓库调拨单据">
           <colgroup>
             <col data-column-key="selection" data-column-fixed="start" data-column-hideable="false" data-resizable="false" style="width: 46px" />
             <col data-column-key="document-no" style="width: 156px" />
             <col data-column-key="date" style="width: 112px" />
-            <col data-column-key="store" style="width: 112px" />
-            <col data-column-key="source-warehouse" style="width: 130px" />
-            <col data-column-key="destination-warehouse" style="width: 130px" />
-            <col data-column-key="creator" style="width: 105px" />
-            <col data-column-key="reviewer" style="width: 105px" />
-            <col data-column-key="item-count" style="width: 100px" />
-            <col data-column-key="status" style="width: 94px" />
+            <col data-column-key="store" style="width: 104px" />
+            <col data-column-key="source-warehouse" style="width: 116px" />
+            <col data-column-key="destination-warehouse" style="width: 116px" />
+            <col data-column-key="creator" style="width: 88px" />
+            <col data-column-key="reviewer" style="width: 88px" />
+            <col data-column-key="item-count" style="width: 88px" />
+            <col data-column-key="status" style="width: 88px" />
             <col data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" style="width: 166px" />
           </colgroup>
           <thead>
             <tr>
-              <th data-column-key="selection" data-column-fixed="start" data-column-hideable="false" data-resizable="false" class="selection-cell" scope="col">
-                <input type="checkbox" aria-label="选择全部可删除调拨单" :checked="allTransfersSelected"
-                  :indeterminate="someTransfersSelected" :disabled="changingRecords || !selectableTransfers.length" @change="toggleSelectAll" />
+              <th data-column-key="selection" data-column-fixed="start" data-column-hideable="false" data-resizable="false" class="inventory-document-selection-cell" scope="col">
+                <label class="inventory-document-check">
+                  <input type="checkbox" aria-label="选择全部可删除调拨单" :checked="allTransfersSelected"
+                    :indeterminate="someTransfersSelected" :disabled="changingRecords || !selectableTransfers.length" @change="toggleSelectAll" />
+                </label>
               </th>
-              <th data-column-key="document-no" scope="col">单据编号</th><th data-column-key="date" scope="col">单据日期</th><th data-column-key="store" scope="col">门店</th><th data-column-key="source-warehouse" scope="col">调出仓库</th><th data-column-key="destination-warehouse" scope="col">调入仓库</th><th data-column-key="creator" scope="col">制单人</th><th data-column-key="reviewer" scope="col">审核人</th><th data-column-key="item-count" scope="col">调拨项数</th><th data-column-key="status" scope="col">状态</th><th data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" scope="col">操作</th>
+              <th data-column-key="document-no" scope="col">单据编号</th>
+              <th data-column-key="date" scope="col">单据日期</th>
+              <th data-column-key="store" scope="col">门店</th>
+              <th data-column-key="source-warehouse" scope="col">调出仓库</th>
+              <th data-column-key="destination-warehouse" scope="col">调入仓库</th>
+              <th data-column-key="creator" scope="col">制单人</th>
+              <th data-column-key="reviewer" scope="col">审核人</th>
+              <th data-column-key="item-count" class="inventory-document-qty" scope="col">调拨项数</th>
+              <th data-column-key="status" scope="col">状态</th>
+              <th data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-if="loadingHistory && !transfers.length"><td colspan="11" class="empty-cell">正在读取调拨单据…</td></tr>
-            <tr v-else-if="!visibleTransfers.length"><td colspan="11" class="empty-cell">{{ historyError ? '调拨单据暂不可用' : transfers.length ? '没有符合筛选条件的调拨单' : '暂无调拨单，点击「新建调拨」录入。' }}</td></tr>
             <tr v-for="transfer in visibleTransfers" :key="transfer.id">
-              <td data-column-key="selection" class="selection-cell">
-                <input type="checkbox" :aria-label="'选择调拨单 ' + transfer.documentNo" :checked="selectedIds.includes(transfer.id)"
-                  :disabled="changingRecords || !canDelete(transfer)"
-                  :title="transfer.status === 'posted' ? (canDelete(transfer) ? '删除时保留库存及流水' : '需要审核权限') : '选择此调拨单'"
-                  @change="toggleTransfer(transfer.id)" />
+              <td data-column-key="selection" class="inventory-document-selection-cell">
+                <label class="inventory-document-check">
+                  <input type="checkbox" :aria-label="'选择调拨单 ' + transfer.documentNo" :checked="selectedIds.includes(transfer.id)"
+                    :disabled="changingRecords || !canDelete(transfer)"
+                    :title="transfer.status === 'posted' ? (canDelete(transfer) ? '删除时保留库存及流水' : '需要审核权限') : '选择此调拨单'"
+                    @change="toggleTransfer(transfer.id)" />
+                </label>
               </td>
-              <td data-column-key="document-no"><button class="link-button document-no" type="button" @click="goDetail(transfer.id)">{{ transfer.documentNo }}</button></td>
-              <td data-column-key="date">{{ transfer.documentDate }}</td>
-              <td data-column-key="store">{{ storeName(transfer.storeId) }}</td>
-              <td data-column-key="source-warehouse">{{ warehouseName(transfer.sourceWarehouseId) }}</td>
-              <td data-column-key="destination-warehouse">{{ warehouseName(transfer.destinationWarehouseId) }}</td>
-              <td data-column-key="creator">{{ transfer.createdBy || '—' }}</td>
-              <td data-column-key="reviewer">{{ transfer.status === 'posted' ? (transfer.auditedBy || '—') : '—' }}</td>
-              <td data-column-key="item-count" class="transfer-item-count">{{ transfer.itemCount || 0 }} 项</td>
-              <td data-column-key="status"><span class="status-label" :class="{ posted: transfer.status === 'posted' }">{{ statusLabel(transfer.status) }}</span></td>
+              <td data-column-key="document-no"><button class="inventory-document-link inventory-document-number" type="button" :title="transfer.documentNo" @click="goDetail(transfer.id)">{{ transfer.documentNo }}</button></td>
+              <td data-column-key="date" class="transfer-date">{{ transfer.documentDate }}</td>
+              <td data-column-key="store" :title="storeName(transfer.storeId)">{{ storeName(transfer.storeId) }}</td>
+              <td data-column-key="source-warehouse" :title="warehouseName(transfer.sourceWarehouseId)">{{ warehouseName(transfer.sourceWarehouseId) }}</td>
+              <td data-column-key="destination-warehouse" :title="warehouseName(transfer.destinationWarehouseId)">{{ warehouseName(transfer.destinationWarehouseId) }}</td>
+              <td data-column-key="creator" :title="transfer.createdBy">{{ transfer.createdBy || '—' }}</td>
+              <td data-column-key="reviewer" :title="transfer.status === 'posted' ? transfer.auditedBy : undefined">{{ transfer.status === 'posted' ? (transfer.auditedBy || '—') : '—' }}</td>
+              <td data-column-key="item-count" class="inventory-document-qty">{{ transfer.itemCount || 0 }} 项</td>
+              <td data-column-key="status"><span class="inventory-document-status" :class="{ 'is-approved': transfer.status === 'posted' }">{{ statusLabel(transfer.status) }}</span></td>
               <td data-column-key="actions">
-                <div class="record-actions">
-                  <button v-if="canReview && transfer.status === 'draft'" class="link-button review-button" type="button"
+                <div class="inventory-document-row-actions">
+                  <button v-if="canReview && transfer.status === 'draft'" class="inventory-document-link is-emphasized" type="button"
                     :disabled="loadingHistory || changingRecords" @click="reviewTransfer(transfer)">
                     {{ auditBusy === transfer.id ? '审核中…' : '审核' }}
                   </button>
-                  <button v-else-if="canReverse && transfer.status === 'posted'" class="link-button review-button" type="button"
+                  <button v-else-if="canReverse && transfer.status === 'posted'" class="inventory-document-link" type="button"
                     :disabled="loadingHistory || changingRecords" @click="reviewTransfer(transfer, true)">
                     {{ auditBusy === transfer.id ? '反审核中…' : '反审核' }}
                   </button>
-                  <button class="link-button" type="button" @click="goDetail(transfer.id)">查看明细</button>
+                  <button class="inventory-document-link" type="button" @click="goDetail(transfer.id)">查看明细</button>
                 </div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+      <div v-if="!visibleTransfers.length" class="inventory-document-empty">
+        <template v-if="loadingHistory || loadingReferences">
+          <p role="status">正在读取调拨单据…</p>
+        </template>
+        <template v-else-if="historyError">
+          <strong>调拨单据暂不可用</strong>
+          <p>点击「刷新」重新加载。</p>
+        </template>
+        <template v-else>
+          <ArrowLeftRight :size="22" aria-hidden="true" />
+          <strong>{{ transfers.length ? '没有符合筛选条件的调拨单' : '暂无调拨单据' }}</strong>
+          <template v-if="transfers.length">
+            <p>试试其他关键词，或清除当前筛选条件。</p>
+            <button class="inventory-document-button" type="button" @click="clearFilters">清除筛选</button>
+          </template>
+          <p v-else-if="canCreate">点击「新建调拨」录入第一张单据。</p>
+        </template>
+      </div>
+      <footer class="inventory-document-list-footer">
+        <span role="status" aria-atomic="true">
+          <template v-if="!loadingHistory && !loadingReferences && (!historyError || transfers.length)">
+            <template v-if="hasFilters"><strong>{{ visibleTransfers.length }}</strong> / {{ transfers.length }} 张单据</template>
+            <template v-else>共 <strong>{{ visibleTransfers.length }}</strong> 张单据</template>
+          </template>
+        </span>
+        <span v-if="visibleTransfers.length" class="inventory-document-scroll-hint">可横向滚动查看全部列</span>
+      </footer>
     </section>
 
-    <section v-if="mode" ref="sheet" class="transfer-sheet transfer-editor" aria-labelledby="transfer-sheet-title">
-        <form novalidate class="sheet-form" :aria-busy="saving || loadingDetail" @submit.prevent="submitTransfer">
-          <header class="sheet-header">
-            <ArrowLeftRight class="sheet-symbol" :size="20" aria-hidden="true" />
-            <h2 id="transfer-sheet-title">仓库调拨单</h2>
-            <span v-if="detail" class="status-label" :class="{ posted: detail.status === 'posted' && !detail.isDeleted }">{{ detail.isDeleted ? '已删除' : statusLabel(detail.status) }}</span>
-            <button class="sheet-button icon-button close-button" type="button" title="返回单据列表" aria-label="关闭调拨单" :disabled="saving" @click="closeSheet()">
-              <X :size="18" aria-hidden="true" />
-            </button>
-          </header>
-
-          <p v-if="dialogError" class="inline-message error" role="alert">{{ dialogError }}</p>
-          <p v-if="detail?.isDeleted" class="sheet-tip">此单据已从列表移除。已有库存流水可继续查询。</p>
-          <p v-else-if="detail?.status === 'draft'" class="sheet-tip">此单据当前未过账。请在单据列表点击「审核」。</p>
-          <p v-if="loadingDetail" class="sheet-empty" role="status">正在读取单据明细…</p>
+    <section v-if="mode || (entryOnly && loadingReferences)" class="transfer-editor" aria-labelledby="transfer-sheet-title">
+      <header class="inventory-document-heading">
+        <div class="inventory-document-intro">
+          <component :is="entryOnly ? 'h1' : 'h2'" id="transfer-sheet-title" ref="entryTitle" tabindex="-1">{{ isNewEntry ? '新建调拨单' : '调拨单明细' }}</component>
+          <p v-if="isNewEntry">选择调出与调入仓库并填写调拨数量，保存后在列表审核，审核后才更新库存。</p>
+          <p v-else-if="detail?.isDeleted">此单据已从列表移除，库存流水仍可查询。</p>
+          <p v-else-if="detail?.status === 'draft'">此单据待审核，可在调拨列表审核。</p>
+          <p v-else>查看调拨仓库和商品明细。</p>
+        </div>
+        <div class="inventory-document-heading-actions">
+          <button class="inventory-document-button" type="button" title="返回单据列表" :disabled="saving" @click="closeSheet()">
+            <ArrowLeft :size="16" aria-hidden="true" />关闭调拨单
+          </button>
+        </div>
+      </header>
+      <form novalidate class="sheet-form inventory-document-panel" :aria-busy="saving || loadingDetail || loadingReferences" @submit.prevent="submitTransfer">
+          <p v-if="dialogError" class="inventory-document-alert is-error" role="alert">{{ dialogError }}</p>
+          <p v-if="loadingDetail || !mode" class="sheet-empty" role="status">
+            {{ loadingReferences ? '正在加载门店和仓库…' : '正在读取单据明细…' }}
+          </p>
           <template v-else-if="editing || detail">
+            <div class="sheet-section-heading">
+              <h2>基本信息</h2>
+              <span v-if="detail" class="inventory-document-status" :class="{ 'is-approved': detail.status === 'posted' && !detail.isDeleted }">
+                {{ detail.isDeleted ? '已删除' : statusLabel(detail.status) }}
+              </span>
+            </div>
             <div class="sheet-fields">
               <label class="document-field">
-                <span>门店</span>
-                <select v-if="editing" :value="form.storeId ?? ''" :disabled="saving || loadingReferences" @change="changeStore">
+                <span>门店 <b v-if="editing" class="required-marker" aria-hidden="true">*</b></span>
+                <select v-if="editing" :value="form.storeId ?? ''" :disabled="saving || loadingReferences" required @change="changeStore">
                   <option value="">请选择</option>
                   <option v-for="store in activeStores" :key="store.id" :value="store.id">{{ store.name }}</option>
                 </select>
                 <input v-else :value="storeName(detail.storeId)" readonly />
               </label>
               <label class="document-field">
-                <span>调出仓库</span>
-                <select v-if="editing" :value="form.sourceWarehouseId ?? ''" :disabled="saving || !sourceWarehouses.length" @change="changeSourceWarehouse">
+                <span>调出仓库 <b v-if="editing" class="required-marker" aria-hidden="true">*</b></span>
+                <select v-if="editing" :value="form.sourceWarehouseId ?? ''" :disabled="saving || !sourceWarehouses.length" required @change="changeSourceWarehouse">
                   <option value="">请选择</option>
                   <option v-for="warehouse in sourceWarehouses" :key="warehouse.id" :value="warehouse.id">{{ warehouse.name }}</option>
                 </select>
                 <input v-else :value="warehouseName(detail.sourceWarehouseId)" readonly />
               </label>
               <label class="document-field">
-                <span>调入仓库</span>
-                <select v-if="editing" v-model.number="form.destinationWarehouseId" :disabled="saving || !destinationWarehouses.length">
+                <span>调入仓库 <b v-if="editing" class="required-marker" aria-hidden="true">*</b></span>
+                <select v-if="editing" v-model.number="form.destinationWarehouseId" :disabled="saving || !destinationWarehouses.length" required>
                   <option :value="null">请选择</option>
                   <option v-for="warehouse in destinationWarehouses" :key="warehouse.id" :value="warehouse.id">{{ warehouse.name }}</option>
                 </select>
                 <input v-else :value="warehouseName(detail.destinationWarehouseId)" readonly />
               </label>
               <label class="document-field">
-                <span>单据日期</span>
-                <input v-if="editing" v-model="form.documentDate" type="date" :disabled="saving" />
+                <span>单据日期 <b v-if="editing" class="required-marker" aria-hidden="true">*</b></span>
+                <input v-if="editing" v-model="form.documentDate" type="date" :disabled="saving" required />
                 <input v-else :value="detail.documentDate" readonly />
               </label>
               <label class="document-field">
@@ -151,12 +216,24 @@
               </label>
             </div>
 
-            <p v-if="editing && referenceError" class="inline-message error" role="alert">{{ referenceError }}</p>
+            <p v-if="editing && referenceError" class="inventory-document-alert is-error" role="alert">{{ referenceError }}</p>
             <p v-else-if="editing && !loadingReferences && !canPick" class="sheet-tip">没有可用的调出范围，请先选择有权限的门店和仓库。</p>
             <p v-else-if="editing && form.sourceWarehouseId && !destinationWarehouses.length" class="sheet-tip">当前门店没有其他可访问的启用仓库。</p>
-            <p v-if="editing && staleModeRows.length" class="inline-message error" role="alert">属性库存合并设置已变更，请重新选择标记行的商品并填写调拨数量。</p>
+            <p v-if="editing && staleModeRows.length" class="inventory-document-alert is-error" role="alert">属性库存合并设置已变更，请重新选择标记行的商品并填写调拨数量。</p>
 
-            <section v-if="editing && pickerTarget != null" class="product-picker" :style="pickerStyle" role="dialog" aria-label="选择调拨商品">
+            <div class="sheet-section-heading details-heading">
+              <div>
+                <h2>商品明细</h2>
+                <p v-if="editing">从调出仓库选择商品，调拨数量不得超过在库数量。</p>
+              </div>
+              <button v-if="editing" class="inventory-document-button" type="button"
+                :disabled="saving || !canPick || enteredRows.length >= MAX_LINES"
+                aria-haspopup="dialog" @click="pickNextProduct($event.currentTarget)">
+                <Plus :size="16" aria-hidden="true" />选择商品
+              </button>
+            </div>
+
+            <section v-if="editing && pickerTarget != null" id="transfer-product-picker" class="product-picker" :style="pickerStyle" role="dialog" aria-label="选择调拨商品" @keydown.esc.stop.prevent="closePicker(true)">
               <div class="picker-toolbar">
                 <div class="picker-types" role="group" aria-label="库存类型">
                   <button v-for="type in stockTypes" :key="type.value" type="button" :class="{ selected: pickerType === type.value }" :aria-pressed="pickerType === type.value" :disabled="saving" @click="pickerType = type.value">
@@ -167,14 +244,14 @@
                   <Search :size="15" aria-hidden="true" />
                   <input ref="pickerSearch" v-model.trim="pickerQuery" type="search" aria-label="搜索调出库存" :placeholder="showAttributeColumn ? '搜索名称、编码、属性、分类或批次' : '搜索名称、编码、分类或批次'" :disabled="saving" @keydown.enter.prevent />
                 </label>
-                <button class="sheet-button icon-button" type="button" aria-label="刷新调出库存" title="刷新调出库存" :disabled="loadingBalances || saving" @click="loadBalances()">
+                <button class="inventory-document-button picker-icon-button" type="button" aria-label="刷新调出库存" title="刷新调出库存" :disabled="loadingBalances || saving" @click="loadBalances()">
                   <RefreshCw :size="15" aria-hidden="true" />
                 </button>
-                <button class="sheet-button icon-button" type="button" aria-label="关闭商品选择" title="关闭商品选择" @click="closePicker(true)">
+                <button class="inventory-document-button picker-icon-button" type="button" aria-label="关闭商品选择" title="关闭商品选择" @click="closePicker(true)">
                   <X :size="16" aria-hidden="true" />
                 </button>
               </div>
-              <p v-if="balancesError" class="inline-message error" role="alert">{{ balancesError }}</p>
+              <p v-if="balancesError" class="inventory-document-alert is-error" role="alert">{{ balancesError }}</p>
               <InventoryProductPickerTable
                 :items="pickerBalances" :item-key="balanceKey" :item-disabled="isSelected"
                 :loading="loadingBalances" :show-attributes="showAttributeColumn" loading-message="正在读取调出仓库存…"
@@ -184,7 +261,7 @@
               />
             </section>
 
-            <div class="grid-wrap">
+            <div class="grid-wrap" tabindex="0" role="region" aria-label="调拨商品明细表格">
               <table v-table-layout="lineTableLayout" class="products-table" aria-label="调拨商品明细">
                 <colgroup>
                   <col data-column-key="index" data-min-width="36" class="sequence-column" /><col v-if="editing" data-column-key="actions" data-min-width="60" class="actions-column" /><col data-column-key="product" data-min-width="96" class="product-column" />
@@ -196,11 +273,11 @@
                 </colgroup>
                 <thead>
                   <tr>
-                    <th data-column-key="index" scope="col" class="center-cell">序号</th><th v-if="editing" data-column-key="actions" scope="col" class="center-cell" data-column-hideable="false">操作</th><th data-column-key="product" scope="col" data-column-hideable="false">商品信息 <b v-if="editing">*</b></th>
+                    <th data-column-key="index" scope="col" class="center-cell">序号</th><th v-if="editing" data-column-key="actions" scope="col" class="center-cell" data-column-hideable="false">操作</th><th data-column-key="product" scope="col" data-column-hideable="false">商品信息 <b v-if="editing" class="required-marker" aria-hidden="true">*</b></th>
                     <th data-column-key="model-code" scope="col">型号编码</th><th v-if="showAttributeColumn" data-column-key="specification" scope="col">属性规格</th><th data-column-key="unit" scope="col">单位</th>
                     <th data-column-key="warehouse" scope="col">调出仓库</th><th data-column-key="category" scope="col">分类</th><th data-column-key="type" scope="col">库存类型</th>
                     <th data-column-key="batch" scope="col">批次号</th><th data-column-key="bin" scope="col">库位</th>
-                    <th v-if="editing" data-column-key="available" scope="col" class="number-cell">在库数量</th><th data-column-key="quantity" scope="col" data-min-width="76" :data-column-hideable="editing ? 'false' : undefined" class="number-cell">调拨数量 <b v-if="editing">*</b></th>
+                    <th v-if="editing" data-column-key="available" scope="col" class="number-cell">在库数量</th><th data-column-key="quantity" scope="col" data-min-width="76" :data-column-hideable="editing ? 'false' : undefined" class="number-cell">调拨数量 <b v-if="editing" class="required-marker" aria-hidden="true">*</b></th>
                     <th data-column-key="line-remark" scope="col">行内备注</th>
                   </tr>
                 </thead>
@@ -215,7 +292,9 @@
                       <input :id="'transfer-product-' + line.key" class="product-entry" type="text" readonly
                         :value="line.item?.productName || ''" :title="line.item?.productName" :disabled="!canPick || saving"
                         :aria-label="'为第 ' + (index + 1) + ' 行选择商品' + (line.item ? '，当前为 ' + line.item.productName : '')"
-                        aria-haspopup="dialog" @click="openPicker(line, $event.currentTarget)"
+                        aria-haspopup="dialog" :aria-expanded="pickerTarget === line.key"
+                        :aria-controls="pickerTarget === line.key ? 'transfer-product-picker' : undefined"
+                        @click="openPicker(line, $event.currentTarget)"
                         @keydown.enter.prevent="openPicker(line, $event.currentTarget)"
                         @keydown.space.prevent="openPicker(line, $event.currentTarget)"
                         @keydown.down.prevent="openPicker(line, $event.currentTarget)" />
@@ -240,7 +319,7 @@
                     <td>{{ line.item?.binCode || '' }}</td>
                     <td class="number-cell" :class="{ 'stale-stock': line.item && !currentBalance(line) && !loadingBalances }">{{ line.item ? (stockModeChanged(line) ? '请重新选择' : formatQuantity(currentQuantity(line))) : '' }}</td>
                     <td>
-                      <input v-if="line.item" :ref="element => setQuantityRef(line.key, element)" v-model="line.quantity" type="number" min="0.0000001" step="0.0000001" :max="currentQuantity(line)" :disabled="saving" :aria-label="'第 ' + (index + 1) + ' 行调拨数量'" placeholder="填写数量" @wheel="blurOnWheel" />
+                      <input v-if="line.item" :ref="element => setQuantityRef(line.key, element)" v-model="line.quantity" type="number" inputmode="decimal" min="0.0000001" step="0.0000001" :max="currentQuantity(line)" :disabled="saving" :aria-label="'第 ' + (index + 1) + ' 行调拨数量'" required placeholder="填写数量" @wheel="blurOnWheel" />
                     </td>
                     <td>
                       <input v-if="line.item" v-model.trim="line.remark" class="line-remark-input" type="text"
@@ -279,28 +358,32 @@
                 <span>制单人</span><input :value="editing ? (userStore.name || userStore.username) : (detail.createdBy || '—')" readonly />
               </label>
               <label class="document-field remark-field">
-                <span>备注信息</span>
-                <input v-if="editing" v-model.trim="form.remark" maxlength="500" placeholder="请输入调拨备注" :disabled="saving" />
+                <span>单据备注</span>
+                <input v-if="editing" v-model.trim="form.remark" maxlength="500" placeholder="选填" :disabled="saving" />
                 <input v-else :value="detail.remark" readonly />
               </label>
-              <button v-if="editing" class="sheet-button primary-button save-button" type="submit" :disabled="saving || loadingBalances || !itemCount || staleModeRows.length > 0">
-                {{ saving ? '正在保存…' : '保存调拨单' }}
-              </button>
+              <div v-if="editing" class="sheet-footer-actions">
+                <button class="inventory-document-button" type="button" :disabled="saving" @click="closeSheet()">取消</button>
+                <button class="inventory-document-button is-primary save-button" type="submit" :disabled="saving || loadingBalances || !itemCount || staleModeRows.length > 0">
+                  {{ saving ? '正在保存…' : '保存调拨单' }}
+                </button>
+              </div>
             </footer>
           </template>
-        </form>
+      </form>
     </section>
-  </main>
+  </div>
 </template>
 
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { ArrowLeftRight, Plus, RefreshCw, Search, Trash2, X } from '@lucide/vue'
+import { ArrowLeft, ArrowLeftRight, Plus, RefreshCw, Search, Trash2, X } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
 import InventoryProductPickerTable from '@/components/admin/InventoryProductPickerTable.vue'
 import { useInventoryProductPickerPosition } from '@/composables/useInventoryProductPickerPosition'
 import { useUserStore } from '@/stores/user'
+import '@/views/admin/inventory/inventory-document-ui.css'
 
 const MAX_LINES = 300
 const stockTypes = [
@@ -316,12 +399,13 @@ const warehouses = ref([])
 const transfers = ref([])
 const storeFilter = ref(null)
 const query = ref('')
+const listSearch = ref(null)
 const loadingHistory = ref(false)
-const loadingReferences = ref(false)
+const loadingReferences = ref(true)
 const historyError = ref('')
 const referenceError = ref('')
 const successMessage = ref('')
-const sheet = ref(null)
+const entryTitle = ref(null)
 const mode = ref('')
 const detail = ref(null)
 const loadingDetail = ref(false)
@@ -354,6 +438,7 @@ const balanceKey = item => item.balanceId
 
 const entryOnly = computed(() => route.name === 'admin-inventory-transfer-new' || route.name === 'admin-inventory-transfer-detail')
 const editing = computed(() => mode.value === 'create')
+const isNewEntry = computed(() => editing.value || route.name === 'admin-inventory-transfer-new')
 const showAttributeColumn = computed(() => !editing.value || attributeStockMerged.value === false)
 const lineTableLayout = computed(() => ({
   storageKey: editing.value ? 'inventory-transfer-entry-lines' : 'inventory-transfer-detail-lines',
@@ -371,6 +456,7 @@ const sourceWarehouses = computed(() => warehouses.value.filter(warehouse =>
   warehouse.status === 'active' && Number(warehouse.storeId) === form.storeId &&
   (userStore.isSuperAdmin || userStore.allWarehouses || userStore.warehouseIds.map(Number).includes(Number(warehouse.id)))))
 const destinationWarehouses = computed(() => sourceWarehouses.value.filter(warehouse => Number(warehouse.id) !== form.sourceWarehouseId))
+const hasFilters = computed(() => Boolean(storeFilter.value || statusFilter.value || query.value))
 const visibleTransfers = computed(() => {
   const keyword = query.value.toLocaleLowerCase()
   return transfers.value.filter(transfer => (!storeFilter.value || Number(transfer.storeId) === storeFilter.value) &&
@@ -476,6 +562,12 @@ function toggleSelectAll() {
   selectedIds.value = allTransfersSelected.value
     ? selectedIds.value.filter(id => !ids.includes(id))
     : [...new Set([...selectedIds.value, ...ids])]
+}
+function clearFilters() {
+  storeFilter.value = null
+  statusFilter.value = ''
+  query.value = ''
+  listSearch.value?.focus({ preventScroll: true })
 }
 function storeName(id) {
   return stores.value.find(item => Number(item.id) === Number(id))?.name || (id ? '门店 #' + id : '—')
@@ -692,6 +784,14 @@ async function openPicker(line, trigger) {
   anchorPicker(trigger)
   pickerSearch.value?.focus({ preventScroll: true })
 }
+function pickNextProduct(trigger) {
+  let line = rows.value.find(row => !row.item)
+  if (!line && rows.value.length < MAX_LINES) {
+    addRow(rows.value.length - 1)
+    line = rows.value[rows.value.length - 1]
+  }
+  if (line) void openPicker(line, trigger)
+}
 function closePicker(restoreFocus = false) {
   pickerTarget.value = null
   detachPicker()
@@ -718,9 +818,9 @@ function chooseAttribute(line, value) {
   line.quantity = ''
   dialogError.value = ''
 }
-async function showSheet() {
+async function focusEntryTitle() {
   await nextTick()
-  if (mode.value && sheet.value) sheet.value.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  if (entryOnly.value) entryTitle.value?.focus()
 }
 function openCreate() {
   if (!canCreate.value) return
@@ -733,7 +833,7 @@ function openCreate() {
   pickerType.value = route.query.productType === 'raw-material' ? 'raw-material' : 'all'
   resetProducts()
   initializeScope()
-  void showSheet()
+  void focusEntryTitle()
 }
 async function openDetail(id) {
   const currentRequest = ++detailRequest
@@ -741,7 +841,7 @@ async function openDetail(id) {
   dialogError.value = ''
   detail.value = null
   loadingDetail.value = true
-  void showSheet()
+  void focusEntryTitle()
   try {
     const result = await request.get('/warehouse-transfers/' + id)
     if (currentRequest === detailRequest) detail.value = result?.transfer || null
@@ -801,7 +901,7 @@ async function submitTransfer() {
       await loadHistory()
     }
   } catch (error) {
-    dialogError.value = getErrorMessage(error, '调拨未能确认，请核对库存后重试。')
+    dialogError.value = getErrorMessage(error, '调拨单保存失败，请核对库存后重试。')
     const issue = error?.response?.data
     if (issue?.code === 'TRANSFER_STOCK_MODE_CHANGED' && typeof issue.attributeStockMerged === 'boolean') {
       attributeStockMerged.value = issue.attributeStockMerged
@@ -840,135 +940,137 @@ watch(() => route.fullPath, async () => {
 </script>
 
 <style scoped>
-.transfer-page { display: grid; gap: 14px; min-width: 0; }
-.transfer-list, .transfer-sheet {
-  --ink: #17212b;
-  --muted: #637383;
-  --border: #dce6ed;
-  --line: #e9eef1;
-  --surface: #fff;
-  --soft: #f8fafb;
-  --accent: #08755e;
-  --primary: #0d8b70;
-  color: var(--ink);
+.transfer-date { font-variant-numeric: tabular-nums; }
+.transfer-editor { min-width: 0; }
+.sheet-form { --sheet-gutter: 16px; margin: 0; }
+.sheet-section-heading {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 8px 16px; padding: 14px var(--sheet-gutter) 10px;
 }
-.transfer-list { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 2px 7px #17212b08; }
-.list-toolbar, .list-title, .list-actions, .sheet-header, .sheet-footer, .picker-toolbar {
-  display: flex; align-items: center; gap: 10px;
+.sheet-section-heading h2 { margin: 0; font-size: 15px; line-height: 1.5; font-weight: 650; }
+.sheet-section-heading p { margin: 3px 0 0; color: var(--inv-muted); font-size: 13px; line-height: 1.5; }
+.details-heading { border-top: 1px solid var(--inv-line); }
+.sheet-fields {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 12px; padding: 0 var(--sheet-gutter) 16px;
 }
-.list-toolbar { justify-content: space-between; padding: 14px 16px; flex-wrap: wrap; }
-.list-title h1, .sheet-header h2 { margin: 0; font-size: 18px; line-height: 1.4; font-weight: 700; white-space: nowrap; }
-.list-title > span { color: var(--muted); font-size: 12px; white-space: nowrap; }
-.list-actions { flex-wrap: wrap; }
-.list-actions select, .search-field, .sheet-button {
-  min-height: 34px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px;
+.document-field {
+  display: grid; align-content: start; gap: 5px; min-width: 0;
+  color: var(--inv-muted); font-size: 13px; font-weight: 500;
 }
-.list-actions select { padding: 0 8px; }
-.search-field { display: flex; align-items: center; gap: 6px; padding: 0 8px; color: var(--muted); }
-.search-field input { width: 176px; min-width: 0; border: 0; background: transparent; color: var(--ink); font: inherit; }
-.sheet-button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 10px; cursor: pointer; white-space: nowrap; }
-.sheet-button:hover:not(:disabled) { background: #edf8f4; }
-.sheet-button.primary-button { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
-.sheet-button.primary-button:hover:not(:disabled) { background: var(--accent); }
-.sheet-button.delete-button { color: #a72e24; border-color: #efc5c2; background: #fff8f7; }
-.sheet-button.delete-button:hover:not(:disabled) { background: #fff0ef; }
-.list-table .selection-cell { width: 46px; text-align: center; }
-.selection-cell input { margin: 0; accent-color: var(--accent); vertical-align: middle; }
-.record-actions { display: flex; gap: 12px; }
-.record-actions .review-button { color: #986009; }
-.record-actions .review-button:disabled { opacity: .55; cursor: not-allowed; }
-.icon-button { width: 34px; padding: 0; }
-.list-table-wrap, .grid-wrap { overflow: auto; }
-.list-table, .products-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.list-table { min-width: 840px; }
-.list-table th, .list-table td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
-.list-table th, .products-table th { background: var(--soft); color: var(--muted); font-size: 12px; font-weight: 650; white-space: nowrap; }
-.list-table tbody tr:last-child td { border-bottom: 0; }
-.list-table tbody tr:hover { background: #f5faf8; }
-.transfer-item-count { color: #344654; font-variant-numeric: tabular-nums; }
-.status-label { display: inline-block; padding: 3px 8px; border-radius: 4px; background: #eff2f5; color: var(--muted); font-size: 12px; white-space: nowrap; }
-.status-label.posted { background: #e6f6ef; color: var(--accent); }
-.link-button { border: 0; padding: 3px 0; background: none; color: var(--accent); font: inherit; cursor: pointer; white-space: nowrap; }
-.link-button:hover:not(:disabled) { text-decoration: underline; }
-.document-no { font-weight: 650; font-variant-numeric: tabular-nums; }
-.list-table .empty-cell { text-align: center; padding: 34px 12px; color: var(--muted); }
-.inline-message { border-radius: 4px; padding: 8px 10px; margin: 6px 14px; font-size: 13px; }
-.inline-message.error { color: #9b2d37; background: #fff1f2; }
-.inline-message.success { color: var(--accent); background: #e6f6ef; }
-
-.transfer-sheet {
-  width: 100%; max-width: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 8px;
-  background: var(--surface); box-shadow: 0 2px 7px #17212b08; overflow: hidden;
+.document-field input, .document-field select {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; padding: 0 9px;
+  border: 1px solid var(--inv-entry-border); border-radius: 6px;
+  color: var(--inv-text); background: var(--inv-surface); font: inherit; font-weight: 400;
 }
-.transfer-editor { scroll-margin-top: 14px; }
-.sheet-form { margin: 0; }
-.sheet-header { padding: 10px 14px; border-bottom: 1px solid var(--line); }
-.sheet-symbol { color: var(--accent); }
-.close-button { margin-left: auto; }
-.sheet-fields { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
-.document-field { display: flex; align-items: stretch; flex: 0 1 220px; min-width: 0; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; font-size: 13px; }
-.document-field > span { display: flex; align-items: center; flex: none; padding: 0 9px; min-height: 35px; color: var(--muted); background: var(--soft); border-right: 1px solid var(--border); white-space: nowrap; }
-.document-field input, .document-field select { width: 100%; min-width: 0; padding: 0 8px; border: 0; border-radius: 0; background: var(--surface); color: var(--ink); font: inherit; }
-.document-field input[readonly] { color: var(--muted); background: #fcfdfd; }
-.sheet-tip, .sheet-empty { margin: 0; padding: 0 14px 10px; font-size: 13px; color: var(--muted); }
-.sheet-empty { padding: 28px 14px; text-align: center; }
-.grid-wrap { margin: 0 14px; border: 1px solid var(--border); border-radius: 4px; max-height: min(52vh, 480px); }
-.products-table { min-width: 1300px; table-layout: fixed; }
-.products-table th, .products-table td { height: 40px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
-.products-table th { position: sticky; top: 0; z-index: 1; }
-.products-table th:last-child, .products-table td:last-child { border-right: 0; }
-.products-table tfoot td { height: 38px; border-bottom: 0; background: var(--soft); color: var(--accent); font-weight: 700; }
+.document-field input[readonly] { border-color: var(--inv-border); background: var(--inv-subtle); text-overflow: ellipsis; }
+.document-field select:not(:disabled) { cursor: pointer; }
+.required-marker { color: var(--inv-danger); }
+.sheet-tip, .sheet-empty { margin: 0; padding: 0 var(--sheet-gutter) 12px; color: var(--inv-muted); font-size: 13px; }
+.sheet-empty { display: grid; min-height: 132px; place-items: center; padding: 16px var(--sheet-gutter); text-align: center; }
+.grid-wrap {
+  max-width: 100%; max-height: min(52vh, 480px); margin: 0 var(--sheet-gutter); overflow: auto;
+  border: 1px solid var(--inv-border); border-radius: 6px;
+}
+.products-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 13px; }
+.products-table th, .products-table td {
+  height: 40px; padding: 4px 8px; border-bottom: 1px solid var(--inv-line);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
+}
+.products-table th {
+  position: sticky; top: 0; z-index: 1; border-color: var(--inv-border);
+  color: var(--inv-muted); background: var(--inv-subtle); font-size: 12px; font-weight: 650;
+}
+.products-table tfoot td { height: 38px; border-bottom: 0; background: var(--inv-subtle); font-weight: 650; }
 .products-table tfoot .number-cell { white-space: normal; overflow-wrap: anywhere; }
-.products-table tfoot span { margin-left: 10px; color: var(--muted); font-weight: 400; }
-.products-table b { color: #ba343e; }
-.products-table tbody tr:focus-within, .products-table .active-row { background: #f2faf7; }
-.sequence-column { width: 45px; }
-.actions-column { width: 72px; }
-.product-column { width: 17%; }
+.products-table tfoot span { margin-inline-start: 10px; color: var(--inv-muted); font-weight: 400; }
+.products-table tbody tr:focus-within, .products-table .active-row { background: var(--inv-tint); }
+.sequence-column { width: 42px; }
+.actions-column { width: 68px; }
+.product-column { width: 174px; }
 .model-column, .warehouse-column { width: 96px; }
-.spec-column { width: 14%; }
-.unit-column { width: 56px; }
-.type-column, .category-column { width: 80px; }
-.batch-column, .bin-column { width: 75px; }
-.number-column { width: 104px; }
-.line-remark-column { width: 160px; }
+.spec-column { width: 104px; }
+.unit-column { width: 48px; }
+.type-column, .category-column, .batch-column { width: 80px; }
+.bin-column { width: 64px; }
+.number-column { width: 96px; }
+.line-remark-column { width: 120px; }
 .products-table .center-cell { text-align: center; }
 .products-table .number-cell { text-align: right; font-variant-numeric: tabular-nums; }
-.sequence-cell { color: var(--muted); background: var(--soft); font-variant-numeric: tabular-nums; }
+.sequence-cell { color: var(--inv-muted); font-variant-numeric: tabular-nums; }
 .products-table .actions-cell { padding: 2px; }
-.row-button { width: 26px; height: 26px; display: inline-grid; place-items: center; border: 0; border-radius: 4px; background: transparent; color: var(--accent); cursor: pointer; padding: 0; }
-.row-button:hover:not(:disabled) { background: #e1f4ec; }
-.row-button.remove-button { color: #b5363e; }
-.row-button.remove-button:hover:not(:disabled) { background: #fff1f2; }
-.product-entry { display: block; box-sizing: border-box; width: 100%; min-width: 0; height: 28px; padding: 0 7px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); color: var(--accent); font: inherit; font-weight: 650; text-overflow: ellipsis; cursor: pointer; }
-.product-entry:hover:not(:disabled) { border-color: #8cc5b5; }
-.product-entry:disabled { opacity: .55; cursor: not-allowed; }
-.attribute-select { width: 100%; min-width: 0; height: 28px; padding: 0 4px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); color: var(--ink); font: inherit; text-overflow: ellipsis; }
+.row-button {
+  width: 28px; height: 28px; display: inline-grid; place-items: center; padding: 0;
+  border: 0; border-radius: 4px; color: var(--inv-muted); background: transparent; cursor: pointer;
+}
+.row-button + .row-button { margin-inline-start: 4px; }
+.row-button:hover:not(:disabled) { color: var(--inv-accent-hover); background: var(--inv-tint); }
+.row-button.remove-button:hover:not(:disabled), .row-button.remove-button:focus-visible {
+  color: var(--inv-danger); background: var(--inv-danger-bg);
+}
+.product-entry, .attribute-select, .products-table input[type="number"], .line-remark-input {
+  box-sizing: border-box; width: 100%; min-width: 0; height: 30px; padding: 0 7px;
+  border: 1px solid var(--inv-control-border); border-radius: 4px;
+  color: var(--inv-text); background: var(--inv-surface); font: inherit; text-overflow: ellipsis;
+}
+.product-entry { display: block; color: var(--inv-accent); font-weight: 600; cursor: pointer; }
+.product-entry, .products-table input[type="number"] { border-color: var(--inv-entry-border); }
+.product-entry:hover:not(:disabled), .attribute-select:hover:not(:disabled) { border-color: var(--inv-accent); }
 .attribute-select:not(:disabled) { cursor: pointer; }
-.products-table input[type="number"], .line-remark-input { width: 100%; height: 30px; min-width: 0; padding: 0 6px; border: 1px solid #cfe6dc; border-radius: 3px; color: var(--ink); background: var(--surface); font: inherit; }
 .products-table input[type="number"] { appearance: textfield; font-variant-numeric: tabular-nums; text-align: right; }
-.line-remark-input { box-sizing: border-box; text-overflow: ellipsis; }
 .products-table input::-webkit-inner-spin-button, .products-table input::-webkit-outer-spin-button { appearance: none; margin: 0; }
-.stale-stock { color: #a2313a; }
-.sheet-footer { flex-wrap: wrap; padding: 12px 14px; }
-.creator-field { flex-basis: 190px; }
-.remark-field { flex: 1 1 230px; }
-.save-button { min-width: 132px; min-height: 37px; }
+.stale-stock { color: var(--inv-danger); }
+.sheet-footer {
+  display: flex; align-items: end; flex-wrap: wrap; gap: 12px;
+  padding: 16px var(--sheet-gutter);
+}
+.creator-field { flex: 0 1 160px; }
+.remark-field { flex: 1 1 225px; }
+.sheet-footer-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
+.save-button { min-width: 108px; }
 
-.product-picker { position: fixed; z-index: 1000; display: flex; flex-direction: column; box-sizing: border-box; max-width: calc(100vw - 24px); max-height: 360px; overflow: hidden; border: 1px solid #cbe5dc; border-radius: 5px; background: #fff; box-shadow: 0 8px 23px #17212b26; }
-.picker-toolbar { padding: 6px 8px; flex-wrap: wrap; flex-shrink: 0; }
-.picker-types { display: inline-flex; gap: 2px; margin-right: auto; padding: 3px; border-radius: 5px; background: #edf4f1; }
-.picker-types button { min-height: 26px; border: 0; border-radius: 3px; padding: 0 9px; white-space: nowrap; color: var(--muted); background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
-.picker-types .selected { color: var(--accent); background: var(--surface); box-shadow: 0 1px 3px #17212b15; font-weight: 650; }
-.picker-toolbar .search-field input { width: 235px; }
-button:disabled { opacity: .55; cursor: default; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #76cbb4; outline-offset: -1px; }
+.product-picker {
+  position: fixed; z-index: 1000; display: flex; flex-direction: column; box-sizing: border-box;
+  max-width: calc(100vw - 24px); max-height: 360px; overflow: hidden;
+  border: 1px solid var(--inv-border); border-radius: var(--inv-radius); background: var(--inv-surface);
+  box-shadow: 0 8px 24px #202c3a26;
+}
+.picker-toolbar { display: flex; align-items: center; flex-wrap: wrap; flex-shrink: 0; gap: 8px; padding: 8px; }
+.picker-types { display: inline-flex; gap: 2px; max-width: 100%; padding: 3px; border-radius: 6px; background: var(--inv-subtle); }
+.picker-types button {
+  min-height: 28px; padding: 0 8px; border: 1px solid transparent; border-radius: 4px; white-space: nowrap;
+  color: var(--inv-muted); background: transparent; font: inherit; font-size: 12px; cursor: pointer;
+}
+.picker-types button:not(:disabled):hover { background: var(--inv-tint); }
+.picker-types .selected { color: var(--inv-accent); border-color: var(--inv-border); background: var(--inv-surface); font-weight: 650; }
+.search-field {
+  display: flex; align-items: center; flex: 1 1 180px; min-width: 0; min-height: 36px; gap: 6px;
+  padding: 0 8px; border: 1px solid var(--inv-control-border); border-radius: 6px; color: var(--inv-muted);
+}
+.search-field input {
+  width: 100%; min-width: 0; padding: 0; border: 0;
+  color: var(--inv-text); background: transparent; font: inherit; font-size: 13px;
+}
+.search-field:focus-within { outline: 2px solid var(--inv-accent); outline-offset: 1px; }
+.search-field input:focus { outline: none; }
+.picker-icon-button { width: 36px; padding: 0; }
+.sheet-form :is(button, input, select):disabled { opacity: .55; cursor: not-allowed; }
+.sheet-form :where(.grid-wrap, .picker-types button, .row-button, input, select):focus-visible {
+  outline: 2px solid var(--inv-accent); outline-offset: -2px;
+}
+.search-field input:focus-visible { outline: none; }
 
 @media (max-width: 760px) {
-  .list-toolbar, .sheet-header, .sheet-fields, .sheet-footer { padding-inline: 9px; }
-  .grid-wrap { margin-inline: 9px; }
-  .document-field { flex: 1 1 145px; }
-  .sheet-footer .remark-field { flex-basis: 190px; }
-  .picker-toolbar .search-field input { width: 170px; }
+  .sheet-form { --sheet-gutter: 12px; }
+  .sheet-section-heading { gap: 8px; }
+  .sheet-fields { gap: 8px; }
+}
+@media (max-width: 480px) {
+  .creator-field { flex-grow: 1; }
+  .remark-field, .sheet-footer-actions { flex-basis: 100%; }
+  .sheet-footer-actions { justify-content: flex-end; }
+  .document-field input, .document-field select, .search-field input { font-size: 16px; }
+  .document-field input, .document-field select, .search-field { min-height: 44px; }
+  .picker-icon-button { width: 44px; }
 }
 </style>
