@@ -194,6 +194,9 @@ const buttons = root => [...(root?.querySelectorAll('button, a[href]') || [])].f
 const button = (name, root = page()) => buttons(root).find(node =>
   text(node) === name || node.getAttribute('aria-label') === name || node.title === name)
 const documentLink = no => rows().map(row => row.querySelector('.document-link')).find(node => text(node) === no)
+const actionRow = index => documentLink(number('CK', index))?.closest('tr')
+const rowMenu = () => document.querySelector('.inventory-list-actions-menu[role="menu"]')
+const menuItems = menu => [...menu.querySelectorAll('[role="menuitem"]')]
 const search = () => page()?.querySelector('input[type="search"]')
 const current = () => router.currentRoute.value
 const listCalls = mode => requests.filter(call => call.url === (mode === 'outbound' ? '/material-outbounds' : '/stock-inbounds'))
@@ -213,6 +216,43 @@ const click = (name, root) => {
   const control = button(name, root)
   assert(control && !control.disabled, 'Missing or disabled control: ' + name)
   control.click()
+}
+const pressKey = async (node, key) => {
+  node.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  await nextTick()
+}
+const openOutboundMenu = async index => {
+  const group = actionRow(index)?.querySelector('.table-row-actions')
+  assert(group, 'Missing action group for ' + number('CK', index))
+  const trigger = button('更多操作', group)
+  assert(trigger && !trigger.disabled && trigger.getAttribute('aria-haspopup') === 'menu' && trigger.getAttribute('aria-expanded') === 'false',
+    'A permitted outbound row must have a named menu button')
+  trigger.scrollIntoView({ block: 'center', inline: 'nearest' })
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  trigger.focus({ preventScroll: true })
+  trigger.click()
+  const menu = await waitFor(() => rowMenu(), 'More actions did not open for ' + number('CK', index))
+  const items = menuItems(menu)
+  await waitFor(() => document.activeElement === items[0], 'Opening the menu must focus its first action')
+  assert(trigger.getAttribute('aria-expanded') === 'true' && trigger.getAttribute('aria-controls') === menu.id,
+    'More actions must announce its expanded menu')
+  return { trigger, menu, items }
+}
+const closeOutboundMenu = async trigger => {
+  await pressKey(document.activeElement, 'Escape')
+  await waitFor(() => !rowMenu() && document.activeElement === trigger && trigger.getAttribute('aria-expanded') === 'false',
+    'Escape must close the menu and return focus to its button')
+}
+const expectMenuLabels = (items, labels) => {
+  const actual = items.map(text)
+  assert(JSON.stringify(actual) === JSON.stringify(labels), 'Expected menu actions ' + labels.join(', ') + '; found ' + actual.join(', '))
+}
+const chooseOutboundAction = async (index, label) => {
+  const { items } = await openOutboundMenu(index)
+  const action = items.find(item => text(item) === label)
+  assert(action && !action.disabled, 'Missing or disabled outbound menu action: ' + label)
+  action.click()
+  await waitFor(() => !rowMenu(), 'Selecting a workflow action should close the menu')
 }
 const statusButton = (mode, status, label) => mode === 'inbound'
   ? page().querySelector('.status-tabs button[data-status="' + status + '"]')
@@ -278,6 +318,12 @@ const layout = async mode => {
     assert(mobile ? inViewport(inboundStatusSelect()) && !visible(chips) : !visible(inboundStatusSelect()) && visible(chips),
       'Inbound must expose exactly one status control for the viewport')
   }
+  const actionHead = scroller().querySelector(mode === 'outbound' ? 'th.table-action-column' : '.actions-column, .operation-column')
+  const actionGroup = mode === 'outbound' ? rows()[0].querySelector('td.table-action-column .table-row-actions') : null
+  if (mode === 'outbound') {
+    assert(visible(actionHead) && visible(actionGroup) && getComputedStyle(actionHead).position === 'sticky' &&
+      getComputedStyle(actionGroup.closest('td')).position === 'sticky', 'Outbound must keep its action header and row controls fixed at the right')
+  }
   if (mobile || short) {
     const region = scroller()
     const firstDocument = rows()[0].querySelector('.document-link')
@@ -294,14 +340,16 @@ const layout = async mode => {
           'The first receipt status must not be covered by pinned actions')
       }
     }
+    const pinnedRight = actionHead?.getBoundingClientRect().right
     region.scrollLeft = region.scrollWidth
     assert(region.scrollLeft > 100 && scrollX === 0, 'Swiping the table must not move the document')
-    const actionHead = region.querySelector('.actions-column, .operation-column')
     const regionBounds = region.getBoundingClientRect()
     const actionFits = node => visible(node) && node.getBoundingClientRect().left >= regionBounds.left - 1 &&
       node.getBoundingClientRect().right <= regionBounds.right + 1
-    assert(actionFits(actionHead) && buttons(rows()[0].querySelector('.row-actions')).every(actionFits),
+    assert(actionFits(actionHead) && buttons(actionGroup || rows()[0].querySelector('.row-actions')).every(actionFits),
       'Right-hand action heading and row buttons should fit after swiping')
+    if (mode === 'outbound') assert(Math.abs(actionHead.getBoundingClientRect().right - pinnedRight) < 2,
+      'Sliding other columns must not displace the outbound actions')
     region.scrollLeft = 0
   } else {
     assert(measured.gutters.every(value => Math.abs(value - 16) <= 2), 'Desktop list gutters should be 16px: ' + JSON.stringify(measured))
@@ -316,6 +364,43 @@ const layout = async mode => {
     region.scrollTop = 0
   }
   return measured
+}
+
+const testOutboundOperationColumn = async () => {
+  const row = actionRow(0)
+  const group = row?.querySelector('td.table-action-column .table-row-actions')
+  const controls = buttons(group)
+  const labels = readonly ? ['查看明细'] : ['查看明细', '更多操作']
+  assert(JSON.stringify(controls.map(control => control.getAttribute('aria-label'))) === JSON.stringify(labels),
+    'The row should show a detail icon followed only by a permitted More button')
+  const minimumTarget = matchMedia('(pointer: coarse)').matches ? 44 : 24
+  for (const control of controls) {
+    const { width, height } = control.getBoundingClientRect()
+    assert(control.classList.contains('table-action-button') && control.querySelector('svg[aria-hidden="true"]') && !text(control) &&
+      width >= minimumTarget && height >= minimumTarget, 'The row action must be a named icon with an adequate hit target')
+  }
+  assert(!button('修改', row) && !button('删除', row), 'Workflow actions must not crowd the fixed column')
+  controls[0].click()
+  await waitFor(() => text(dialog('outbound')?.querySelector('h2')) === number('CK', 0), 'The detail icon must open the original outbound detail')
+  await hideDetail('outbound')
+  if (readonly) return
+
+  const { trigger, menu, items } = await openOutboundMenu(0)
+  expectMenuLabels(items, ['审核', '修改', '删除'])
+  assert(!scroller().contains(menu) && inViewport(menu) && !dialog('outbound'),
+    'More actions must stay inside the viewport, outside the table scroll area, and not open the row detail')
+  for (const item of items) {
+    const bounds = item.getBoundingClientRect()
+    assert(item.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)),
+      'The menu item must not be covered by the workbench or viewport edges')
+  }
+  await pressKey(document.activeElement, 'ArrowDown')
+  assert(document.activeElement === items[1], 'ArrowDown must move focus to the next action')
+  await pressKey(document.activeElement, 'End')
+  assert(document.activeElement === items.at(-1), 'End must focus the last action')
+  await pressKey(document.activeElement, 'ArrowDown')
+  assert(document.activeElement === items[0], 'Keyboard menu navigation must wrap')
+  await closeOutboundMenu(trigger)
 }
 
 const openLinked = async (mode, id, no) => {
@@ -359,10 +444,8 @@ const testOutbound = async () => {
   click('关闭', settings)
   await waitFor(() => !document.querySelector('.settings-modal'), 'Touch settings dialog did not close')
 
-  const first = documentLink(number('CK', 0)).closest('tr')
-  const audit = first.querySelector('.audit-action')
-  assert(visible(audit) && !audit.disabled, 'A ready draft must offer the audit action')
-  audit.click()
+  const first = actionRow(0)
+  await chooseOutboundAction(0, '审核')
   const panel = await waitFor(() => dialog('outbound')?.querySelector('.audit-choice'), 'Audit should open the existing choice and slide confirmation')
   assert(text(panel).includes('生产领料') && text(panel).includes('仅原材料出库'), 'Both audit purpose choices must be present')
   assert(visible(dialog('outbound').querySelector('input[type="range"]')), 'Audit cannot bypass the slide step')
@@ -370,7 +453,9 @@ const testOutbound = async () => {
   await waitFor(() => !dialog('outbound')?.querySelector('.audit-choice'), 'Cancel audit should return to the document without writing')
   await hideDetail('outbound')
   const missingNo = number('CK', 2)
-  assert(documentLink(missingNo).closest('tr').querySelector('.audit-action'), 'A blank touch estimate does not block audit')
+  const touchActions = await openOutboundMenu(2)
+  assert(touchActions.items.some(item => text(item) === '审核' && !item.disabled), 'A blank touch estimate does not block audit')
+  await closeOutboundMenu(touchActions.trigger)
   const missing = await showDetail('outbound', missingNo)
   click('审核并扣减库存', missing)
   const touchPurpose = await waitFor(() => missing.querySelector('.audit-choice'), 'Touch audit must offer an explicit purpose choice')
@@ -389,6 +474,27 @@ const testOutbound = async () => {
   checkbox.click()
   await waitFor(() => !page().querySelector('.batch-toolbar'), 'Clearing selection should hide the bulk toolbar')
   if (innerWidth < 520) return
+
+  const reviewedActions = await openOutboundMenu(1)
+  expectMenuLabels(reviewedActions.items, ['反审核', '申请删除'])
+  await closeOutboundMenu(reviewedActions.trigger)
+  await chooseOutboundAction(1, '反审核')
+  const reverse = await waitFor(() => document.querySelector('[role="alertdialog"]'), 'Reverse audit must retain its confirmation')
+  assert(text(reverse).includes('原材料库存将按原流水回补') && button('确认反审核', reverse), 'Reverse audit should still explain the inventory effect')
+  click('取消', reverse)
+  await waitFor(() => !document.querySelector('[role="alertdialog"]'), 'Canceling reverse audit must dismiss the confirmation')
+
+  const cancelledActions = await openOutboundMenu(4)
+  expectMenuLabels(cancelledActions.items, ['重新启用', '删除'])
+  await closeOutboundMenu(cancelledActions.trigger)
+  const pendingActions = await openOutboundMenu(5)
+  expectMenuLabels(pendingActions.items, ['批准作废', '驳回删除', '撤销删除'])
+  await closeOutboundMenu(pendingActions.trigger)
+  await chooseOutboundAction(5, '驳回删除')
+  const reject = await waitFor(() => document.querySelector('[role="alertdialog"]'), 'Rejecting a deletion must retain its confirmation')
+  assert(reject.querySelector('textarea[aria-required="true"]') && button('确认驳回', reject), 'Rejecting a deletion must still require a reason')
+  click('取消', reject)
+  await waitFor(() => !document.querySelector('[role="alertdialog"]'), 'Canceling the rejection must dismiss the confirmation')
 
   await openLinked('outbound', 702, number('CK', 1))
   const related = (await showDetail('outbound', number('CK', 1))).querySelector('.inbound-record-link')
@@ -473,10 +579,17 @@ window.inventoryFixture = {
   },
   async check(mode) {
     const measured = await layout(mode)
+    if (mode === 'outbound') await testOutboundOperationColumn()
     if (readonly) {
       assert(!button('录入出库单') && !button('触屏录入设置') && !button('导出 Excel') && !button('打印单据'),
         'Read-only users must not gain create, settings, export, or print')
-      assert(!page().querySelector('.audit-action') && !button('补齐') && !button('去审核'), 'Read-only users must not gain editing or audit')
+      if (mode === 'outbound') {
+        assert(rows().every(row => {
+          const controls = buttons(row.querySelector('.table-row-actions'))
+          return controls.length === 1 && controls[0].getAttribute('aria-label') === '查看明细'
+        }), 'Every read-only outbound row must offer only its detail action')
+      }
+      assert(!button('补齐') && !button('去审核'), 'Read-only users must not gain editing or audit')
       const no = number(mode === 'outbound' ? 'CK' : 'RK', 0)
       const detail = await showDetail(mode, no)
       assert(!button('修改', detail) && !button('审核并扣减库存', detail) && !button('审核', detail), 'Read-only detail must exclude write actions')
@@ -490,6 +603,26 @@ window.inventoryFixture = {
     }
     noAppErrors()
     return { ...measured, permission: readonly ? 'read-only' : 'full' }
+  },
+  async resizeOutboundColumn() {
+    await router.push({ name: Outbound })
+    await this.ready()
+    const handle = scroller().querySelector('thead [role="separator"]')
+    const originalWidth = handle?.getAttribute('aria-valuenow')
+    assert(originalWidth, 'Expected a resizable outbound column')
+    await pressKey(handle, 'ArrowRight')
+    assert(handle.getAttribute('aria-valuenow') !== originalWidth, 'Resizing must change the column width')
+    localStorage.removeItem('table-column-widths:inventory-material-outbound-list')
+  },
+  async checkOutboundWidthAfterResize() {
+    await waitFor(() => matchMedia('(max-width: 600px)').matches, 'Expected the narrow layout after resizing the viewport')
+    const cell = actionRow(0).querySelector('.table-action-column')
+    const bounds = cell.getBoundingClientRect()
+    const controls = buttons(cell)
+    assert(controls.length === 2 && controls.every(control => {
+      const { left, right, width } = control.getBoundingClientRect()
+      return width >= 44 && left >= bounds.left && right <= bounds.right
+    }), 'After a column resize, switching to a narrow viewport must not clip the pinned actions')
   },
   async checkFailure(mode) {
     await router.isReady()
@@ -616,6 +749,11 @@ try {
         }
         const metrics = await evaluate('window.inventoryFixture.check(' + JSON.stringify(mode) + ')', true)
         if (metrics.viewport[0] !== width || metrics.viewport[1] !== height) throw new Error('Wrong viewport: ' + metrics.viewport.join('×'))
+        if (name === 'desktop-outbound') {
+          await evaluate('window.inventoryFixture.resizeOutboundColumn()', true)
+          await send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, mobile: true, deviceScaleFactor: 1 })
+          await evaluate('window.inventoryFixture.checkOutboundWidthAfterResize()', true)
+        }
         console.log(name + ': ' + JSON.stringify(metrics))
       } catch (error) {
         console.error(name + ': ' + error.message)

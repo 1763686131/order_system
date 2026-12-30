@@ -3,10 +3,10 @@
     <button ref="viewButton" class="table-action-button" type="button" title="查看明细" aria-label="查看明细" @click.stop="emit('view')">
       <Eye :size="15" aria-hidden="true" />
     </button>
-    <button v-if="reviewAction" ref="trigger" class="table-action-button" type="button"
+    <button v-if="actions.length" ref="trigger" class="table-action-button" type="button"
       :title="moreLabel" :aria-label="moreLabel" aria-haspopup="menu" :aria-expanded="open"
-      :aria-controls="open ? menuId : undefined" :aria-busy="reviewing || undefined" :disabled="reviewDisabled || reviewing"
-      @click.stop="open ? closeMenu(true) : openMenu()" @keydown.down.stop.prevent="openMenu" @keydown.up.stop.prevent="openMenu">
+      :aria-controls="open ? menuId : undefined" :aria-busy="reviewing || undefined" :disabled="disabled"
+      @click.stop="open ? closeMenu(true) : openMenu()" @keydown.down.stop.prevent="openMenu()" @keydown.up.stop.prevent="openMenu(-1)">
       <LoaderCircle v-if="reviewing" class="review-spinner" :size="15" aria-hidden="true" />
       <EllipsisVertical v-else :size="15" aria-hidden="true" />
     </button>
@@ -14,13 +14,12 @@
 
   <Teleport to="body">
     <div v-if="open" :id="menuId" ref="menu" class="inventory-list-actions-menu" role="menu"
-      :aria-label="`单据 ${documentNo} 操作`" :style="menuStyle"
-      @keydown.esc.stop.prevent="closeMenu(true)" @keydown.tab="closeMenu(true)"
-      @keydown.down.prevent="focusMenuItem" @keydown.up.prevent="focusMenuItem"
-      @keydown.home.prevent="focusMenuItem" @keydown.end.prevent="focusMenuItem">
-      <button ref="item" type="button" role="menuitem" tabindex="-1" @click="runReview">
-        <component :is="reviewAction === 'reverse' ? RotateCcw : Check" :size="15" aria-hidden="true" />
-        {{ reviewLabel }}
+      :aria-label="documentNo ? `单据 ${documentNo} 操作` : '单据操作'" :style="menuStyle"
+      @keydown="handleMenuKeydown">
+      <button v-for="action in actions" :key="action.id" :class="{ 'is-danger': action.danger }"
+        type="button" role="menuitem" tabindex="-1" @click="runAction(action.id)">
+        <component :is="action.icon" :size="15" aria-hidden="true" />
+        {{ action.label }}
       </button>
     </div>
   </Teleport>
@@ -32,26 +31,59 @@ import { Check, EllipsisVertical, Eye, LoaderCircle, RotateCcw } from '@lucide/v
 
 const props = defineProps({
   documentNo: { type: String, default: '' },
+  menuActions: { type: Array, default: null },
+  menuDisabled: Boolean,
   reviewAction: { type: String, default: '' },
   reviewDisabled: Boolean,
   reviewing: Boolean
 })
-const emit = defineEmits(['view', 'review'])
+const emit = defineEmits(['view', 'review', 'action'])
 
 const menuId = useId()
 const viewButton = ref(null)
 const trigger = ref(null)
 const menu = ref(null)
-const item = ref(null)
 const open = ref(false)
 const menuStyle = shallowRef({})
 const reviewLabel = computed(() => props.reviewAction === 'reverse' ? '反审核' : '审核')
 const moreLabel = computed(() => props.reviewing ? `${reviewLabel.value}中…` : '更多操作')
+const actions = computed(() => props.menuActions ?? (props.reviewAction ? [{
+  id: props.reviewAction,
+  label: reviewLabel.value,
+  icon: props.reviewAction === 'reverse' ? RotateCcw : Check
+}] : []))
+const disabled = computed(() => props.menuDisabled || props.reviewDisabled || props.reviewing)
 const viewportMargin = 8
 const menuGap = 6
 
-function focusMenuItem() {
-  item.value?.focus({ preventScroll: true })
+function menuItems() {
+  return Array.from(menu.value?.querySelectorAll('[role="menuitem"]') ?? [])
+}
+
+function focusMenuItem(index) {
+  menuItems().at(index)?.focus()
+}
+
+function handleMenuKeydown(event) {
+  if (event.key === 'Escape' || event.key === 'Tab') {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    closeMenu(true)
+    return
+  }
+
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const items = menuItems()
+  if (!items.length) return
+
+  const current = items.indexOf(document.activeElement)
+  if (event.key === 'Home') items[0].focus()
+  else if (event.key === 'End') items.at(-1).focus()
+  else if (event.key === 'ArrowDown') items[(current + 1) % items.length].focus()
+  else items.at(current <= 0 ? -1 : current - 1).focus()
 }
 
 function closeOnOutside(event) {
@@ -72,9 +104,9 @@ function closeMenu(restoreFocus = false) {
   if (restoreFocus === true) trigger.value?.focus({ preventScroll: true })
 }
 
-async function openMenu() {
-  if (!props.reviewAction || props.reviewDisabled || props.reviewing) return
-  if (open.value) return focusMenuItem()
+async function openMenu(index = 0) {
+  if (!actions.value.length || disabled.value) return
+  if (open.value) return focusMenuItem(index)
 
   menuStyle.value = { visibility: 'hidden' }
   open.value = true
@@ -95,18 +127,19 @@ async function openMenu() {
     top: `${Math.max(viewportMargin, Math.min(top, window.innerHeight - height - viewportMargin))}px`
   }
   await nextTick()
-  if (open.value) focusMenuItem()
+  if (open.value) focusMenuItem(index)
 }
 
-function runReview() {
-  if (!props.reviewAction || props.reviewDisabled || props.reviewing) return
+function runAction(id) {
+  if (disabled.value) return
   closeMenu()
-  // The more-actions button may be disabled or removed during the review.
+  // The more-actions button may be disabled or removed while the action runs.
   viewButton.value?.focus({ preventScroll: true })
-  emit('review', props.reviewAction === 'reverse')
+  if (props.menuActions) emit('action', id)
+  else emit('review', id === 'reverse')
 }
 
-watch([() => props.reviewAction, () => props.reviewDisabled], () => {
+watch([actions, disabled], () => {
   if (!open.value) return
   const focusInMenu = menu.value?.contains(document.activeElement)
   closeMenu()
@@ -119,9 +152,9 @@ onBeforeUnmount(closeMenu)
 
 <style scoped>
 .table-action-button:hover:not(:disabled),
-.table-action-button[aria-expanded="true"] { color: var(--inv-accent); background: var(--inv-tint); }
+.table-action-button[aria-expanded="true"] { color: var(--inv-accent, #3c5973); background: var(--inv-tint, #eff4f8); }
 .table-action-button:focus-visible,
-.inventory-list-actions-menu button:focus-visible { outline: 2px solid var(--inv-accent); outline-offset: -2px; }
+.inventory-list-actions-menu button:focus-visible { outline: 2px solid var(--inv-accent, #3c5973); outline-offset: -2px; }
 .table-action-button:disabled { cursor: not-allowed; }
 .table-action-button:disabled:not([aria-busy="true"]) { opacity: .5; }
 .review-spinner { animation: inventory-review-spin .9s linear infinite; }
@@ -135,9 +168,9 @@ onBeforeUnmount(closeMenu)
   max-height: calc(100vh - 16px);
   overflow: auto;
   padding: 5px;
-  border: 1px solid var(--inv-border);
-  border-radius: var(--inv-radius);
-  background: var(--inv-surface);
+  border: 1px solid var(--inv-border, #e2e7ed);
+  border-radius: var(--inv-radius, 8px);
+  background: var(--inv-surface, #fff);
   box-shadow: 0 8px 24px rgb(32 44 58 / 14%);
 }
 .inventory-list-actions-menu button {
@@ -150,12 +183,14 @@ onBeforeUnmount(closeMenu)
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: var(--inv-text);
+  color: var(--inv-text, #202c3a);
   font: inherit;
   font-size: 13px;
   cursor: pointer;
 }
-.inventory-list-actions-menu button:is(:hover, :focus) { background: var(--inv-tint); }
+.inventory-list-actions-menu button:is(:hover, :focus) { background: var(--inv-tint, #eff4f8); }
+.inventory-list-actions-menu button.is-danger { color: var(--inv-danger, #8c3e3a); }
+.inventory-list-actions-menu button.is-danger:is(:hover, :focus) { background: var(--inv-danger-bg, #fbf1f0); }
 
 @media (max-width: 600px), (pointer: coarse) {
   .table-row-actions { gap: 8px; }

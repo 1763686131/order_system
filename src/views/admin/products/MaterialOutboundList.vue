@@ -179,7 +179,7 @@
               <th scope="col">成品入库进度</th>
               <th scope="col">备注</th>
               <th scope="col">状态 / 审核</th>
-              <th class="actions-column" scope="col">操作</th>
+              <th class="actions-column table-action-column" scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -250,55 +250,14 @@
                   <small>{{ outboundPurposeLabel(record) }}</small>
                 </div>
               </td>
-              <td class="actions-column">
-                <div class="row-actions" @click.stop>
-                  <template v-if="record.deleteRequestedAt">
-                    <button
-                      v-if="record.canApproveDeletion"
-                      type="button"
-                      class="approve-action"
-                      @click="requestAction('approve-deletion', record)"
-                    >批准作废</button>
-                    <button
-                      v-if="canRejectDeletion(record)"
-                      type="button"
-                      @click="requestAction('reject-deletion', record)"
-                    >驳回删除</button>
-                    <button
-                      v-if="record.canWithdrawDeletion"
-                      type="button"
-                      @click="requestAction('withdraw-deletion', record)"
-                    >撤销删除</button>
-                    <span v-if="!record.canApproveDeletion && !canRejectDeletion(record) && !record.canWithdrawDeletion" class="muted">—</span>
-                  </template>
-                  <template v-else>
-                    <button
-                      v-if="canStartAudit(record)"
-                      type="button"
-                      class="audit-action"
-                      :aria-label="`审核出库单 ${record.documentNo}`"
-                      :disabled="actionLoading || auditLoading || auditPreparing"
-                      @click="requestAction('audit', record)"
-                    >审核</button>
-                    <button v-if="record.status === 'draft' && canEdit" type="button" @click="requestAction('edit', record)">
-                      修改
-                    </button>
-                    <button
-                      v-else-if="isPostedOutbound(record) && canReverse"
-                      type="button"
-                      @click="requestAction('reverse', record)"
-                    >反审核</button>
-                    <button
-                      v-else-if="record.status === 'cancelled' && !record.voidedAt && canRestart"
-                      type="button"
-                      @click="requestAction('restart', record)"
-                    >重新启用</button>
-                    <button v-if="isSelectable(record)" type="button" class="delete-action" @click="requestAction('delete', record)">
-                      {{ isPostedOutbound(record) ? '申请删除' : '删除' }}
-                    </button>
-                    <span v-if="!hasRowActions(record)" class="muted">—</span>
-                  </template>
-                </div>
+              <td class="actions-column table-action-column" @click.stop>
+                <InventoryListRowActions
+                  :document-no="record.documentNo"
+                  :menu-actions="rowMenus.get(record.id)"
+                  :menu-disabled="actionLoading || auditLoading || auditPreparing"
+                  @view="openDetail(record)"
+                  @action="requestAction($event, record)"
+                />
               </td>
             </tr>
           </tbody>
@@ -692,9 +651,10 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { MoveHorizontal, Plus, RefreshCw, RotateCcw, Search, Settings2, X } from '@lucide/vue'
+import { Check, MoveHorizontal, Pencil, Play, Plus, RefreshCw, RotateCcw, Search, Settings2, Trash2, Undo2, X } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
+import InventoryListRowActions from '@/components/admin/inventory/InventoryListRowActions.vue'
 import InventoryWorkbenchHeader from '@/components/admin/inventory/InventoryWorkbenchHeader.vue'
 import vTableLayout from '@/directives/tableLayout'
 import { useUserStore } from '@/stores/user'
@@ -981,12 +941,35 @@ const detailSummary = (values, fallback = '-') => {
 const canStartAudit = record => (
   canAuditOutbound.value && record?.status === 'draft' && !record.deleteRequestedAt
 )
-const hasRowActions = record => (
-  canStartAudit(record) || isSelectable(record)
-  || (record.status === 'draft' && canEdit.value)
-  || (isPostedOutbound(record) && canReverse.value)
-  || (record.status === 'cancelled' && !record.voidedAt && canRestart.value)
-)
+
+const outboundActions = {
+  audit: { id: 'audit', label: '审核', icon: Check },
+  edit: { id: 'edit', label: '修改', icon: Pencil },
+  reverse: { id: 'reverse', label: '反审核', icon: RotateCcw },
+  restart: { id: 'restart', label: '重新启用', icon: Play },
+  delete: { id: 'delete', label: '删除', icon: Trash2, danger: true },
+  requestDeletion: { id: 'delete', label: '申请删除', icon: Trash2, danger: true },
+  approveDeletion: { id: 'approve-deletion', label: '批准作废', icon: Trash2, danger: true },
+  rejectDeletion: { id: 'reject-deletion', label: '驳回删除', icon: X },
+  withdrawDeletion: { id: 'withdraw-deletion', label: '撤销删除', icon: Undo2 }
+}
+
+const rowMenus = computed(() => new Map(filteredRecords.value.map(record => {
+  const items = []
+  if (record.deleteRequestedAt) {
+    if (record.canApproveDeletion) items.push(outboundActions.approveDeletion)
+    if (canRejectDeletion(record)) items.push(outboundActions.rejectDeletion)
+    if (record.canWithdrawDeletion) items.push(outboundActions.withdrawDeletion)
+  } else {
+    const posted = isPostedOutbound(record)
+    if (canStartAudit(record)) items.push(outboundActions.audit)
+    if (record.status === 'draft' && canEdit.value) items.push(outboundActions.edit)
+    else if (posted && canReverse.value) items.push(outboundActions.reverse)
+    else if (record.status === 'cancelled' && !record.voidedAt && canRestart.value) items.push(outboundActions.restart)
+    if (isSelectable(record)) items.push(posted ? outboundActions.requestDeletion : outboundActions.delete)
+  }
+  return [record.id, items.filter(({ id }) => actionAllowed(id))]
+})))
 
 const workflowEventLabel = action => ({
   audited: '审核出库',
@@ -1425,6 +1408,7 @@ defineExpose({ reload: loadData })
   --border-strong: #bacbc3;
   --text: #183128;
   --text-secondary: #526578;
+  --outbound-action-width: 88px;
   color: var(--text);
 }
 
@@ -1462,7 +1446,6 @@ svg {
 
 .date-filters,
 .toolbar-actions,
-.row-actions,
 .modal-footer,
 .modal-footer > div,
 .confirm-actions {
@@ -1894,6 +1877,8 @@ select:focus-visible {
 
 .records-footer strong { color: var(--text); }
 
+.workbench-table-scroll { scroll-padding-inline-end: var(--outbound-action-width); }
+
 .workbench-table {
   min-width: 920px;
   table-layout: fixed;
@@ -1921,7 +1906,8 @@ select:focus-visible {
 .workbench-table col[data-column-key='quantity'] { width: 8.5%; }
 .workbench-table col[data-column-key='finished-inbound'] { width: 13%; }
 .workbench-table col[data-column-key='status'] { width: 13.5%; }
-.workbench-table col[data-column-key='actions'] { width: 150px; }
+/* Resizing any column snapshots all widths inline. Keep this fixed column responsive. */
+.workbench-table col[data-column-key='actions'] { width: var(--outbound-action-width) !important; }
 
 .workbench-table .selection-column {
   padding: 0;
@@ -1994,7 +1980,6 @@ select:focus-visible {
 .review-cell { margin-top: 2px; }
 .review-cell small { font-size: 11px; }
 .finished-cell strong { font-weight: 650; }
-.muted { color: var(--text-secondary); }
 
 .document-link {
   max-width: 100%;
@@ -2050,56 +2035,19 @@ select:focus-visible {
   background: #f1f2f4;
 }
 
-.workbench-table .actions-column {
-  text-align: center;
+.workbench-table .table-action-column {
+  position: sticky;
+  inset-inline-end: 0;
+  z-index: 2;
+  box-shadow: -4px 0 6px -5px #9caabd;
+  text-align: end;
+  cursor: default;
 }
+
+.workbench-table th.table-action-column { z-index: 3; }
 
 .record-row {
   cursor: pointer;
-}
-
-.row-actions {
-  justify-content: center;
-  gap: 4px;
-}
-
-.row-actions button {
-  min-height: 30px;
-  padding: 0 5px;
-  color: #41574d;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 650;
-  white-space: nowrap;
-}
-
-.row-actions button:hover:not(:disabled) { background: #edf2ef; }
-.row-actions button:disabled { opacity: .55; cursor: not-allowed; }
-
-.row-actions .audit-action {
-  color: var(--accent-dark);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-}
-
-.row-actions .audit-action:hover:not(:disabled) { background: #d5ecdf; }
-
-.row-actions .approve-action,
-.row-actions .delete-action {
-  color: #a02c24;
-}
-
-.row-actions .approve-action {
-  background: #fff0ee;
-  border-color: #edc5c0;
-}
-
-.row-actions .approve-action:hover:not(:disabled),
-.row-actions .delete-action:hover:not(:disabled) {
-  background: #ffebe8;
 }
 
 .modal-layer {
@@ -2899,8 +2847,6 @@ select:focus-visible {
   .load-error .button,
   .list-feedback .button { min-height: 36px; }
 
-  .row-actions button { min-height: 36px; }
-
   .form-grid,
   .product-options,
   .detail-grid {
@@ -2956,6 +2902,10 @@ select:focus-visible {
   }
 }
 
+@media (max-width: 600px), (pointer: coarse) {
+  .outbound-page { --outbound-action-width: 112px; }
+}
+
 @media (pointer: coarse) {
   .search-field,
   .store-filter select,
@@ -2964,8 +2914,7 @@ select:focus-visible {
   .filter-tabs button,
   .batch-actions .button,
   .load-error .button,
-  .list-feedback .button,
-  .row-actions button { min-height: 44px; }
+  .list-feedback .button { min-height: 44px; }
 
   .clear-search { width: 36px; min-height: 40px; flex-basis: 36px; }
 }
