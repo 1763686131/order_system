@@ -71,7 +71,7 @@
             <col data-column-key="variance-overview" style="width: 136px" />
             <col data-column-key="status" style="width: 88px" />
             <col data-column-key="remark" style="width: 124px" />
-            <col data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" style="width: 166px" />
+            <col data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" style="width: var(--inv-action-width)" />
           </colgroup>
           <thead>
             <tr>
@@ -99,7 +99,7 @@
               <th data-column-key="variance-overview" scope="col">盈亏概览</th>
               <th data-column-key="status" scope="col">状态</th>
               <th data-column-key="remark" scope="col">备注</th>
-              <th data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" scope="col">操作</th>
+              <th data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" class="table-action-column" scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -129,16 +129,15 @@
               </td>
               <td data-column-key="status"><span class="inventory-document-status" :class="status.className">{{ status.label }}</span></td>
               <td data-column-key="remark" :title="record.remark">{{ record.remark || '—' }}</td>
-              <td data-column-key="actions">
-                <div class="inventory-document-row-actions">
-                  <button v-if="canAudit(record)" class="inventory-document-link is-emphasized" type="button" :disabled="changingRecords || loading" @click="reviewRecord(record)">
-                    {{ auditBusy === record.id ? '审核中…' : '审核' }}
-                  </button>
-                  <button v-else-if="canReverse && record.status === 'audited'" class="inventory-document-link is-emphasized" type="button" :disabled="changingRecords || loading" @click="reviewRecord(record, true)">
-                    {{ auditBusy === record.id ? '反审核中…' : '反审核' }}
-                  </button>
-                  <button class="inventory-document-link" type="button" @click="openRecord(record.id)">{{ record.status === 'audited' ? '查看' : '打开单据' }}</button>
-                </div>
+              <td data-column-key="actions" class="table-action-column">
+                <InventoryListRowActions
+                  :document-no="record.documentNo"
+                  :review-action="canAudit(record) ? 'audit' : canReverse && record.status === 'audited' ? 'reverse' : ''"
+                  :review-disabled="changingRecords || loading"
+                  :reviewing="auditBusy === record.id"
+                  @view="openRecord(record.id)"
+                  @review="reviewRecord(record, $event)"
+                />
               </td>
             </tr>
           </tbody>
@@ -178,6 +177,7 @@ import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ArrowDown, ArrowDownUp, ArrowUp, ClipboardList, Plus, RefreshCw, Search, Trash2 } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
+import InventoryListRowActions from '@/components/admin/inventory/InventoryListRowActions.vue'
 import { useUserStore } from '@/stores/user'
 import './inventory-document-ui.css'
 

@@ -66,7 +66,7 @@
             <col data-column-key="reviewer" style="width: 88px" />
             <col data-column-key="item-count" style="width: 88px" />
             <col data-column-key="status" style="width: 88px" />
-            <col data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" style="width: 166px" />
+            <col data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" style="width: var(--inv-action-width)" />
           </colgroup>
           <thead>
             <tr>
@@ -85,7 +85,7 @@
               <th data-column-key="reviewer" scope="col">审核人</th>
               <th data-column-key="item-count" class="inventory-document-qty" scope="col">调拨项数</th>
               <th data-column-key="status" scope="col">状态</th>
-              <th data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" scope="col">操作</th>
+              <th data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" class="table-action-column" scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -107,18 +107,15 @@
               <td data-column-key="reviewer" :title="transfer.status === 'posted' ? transfer.auditedBy : undefined">{{ transfer.status === 'posted' ? (transfer.auditedBy || '—') : '—' }}</td>
               <td data-column-key="item-count" class="inventory-document-qty">{{ transfer.itemCount || 0 }} 项</td>
               <td data-column-key="status"><span class="inventory-document-status" :class="{ 'is-approved': transfer.status === 'posted' }">{{ statusLabel(transfer.status) }}</span></td>
-              <td data-column-key="actions">
-                <div class="inventory-document-row-actions">
-                  <button v-if="canReview && transfer.status === 'draft'" class="inventory-document-link is-emphasized" type="button"
-                    :disabled="loadingHistory || changingRecords" @click="reviewTransfer(transfer)">
-                    {{ auditBusy === transfer.id ? '审核中…' : '审核' }}
-                  </button>
-                  <button v-else-if="canReverse && transfer.status === 'posted'" class="inventory-document-link" type="button"
-                    :disabled="loadingHistory || changingRecords" @click="reviewTransfer(transfer, true)">
-                    {{ auditBusy === transfer.id ? '反审核中…' : '反审核' }}
-                  </button>
-                  <button class="inventory-document-link" type="button" @click="goDetail(transfer.id)">查看明细</button>
-                </div>
+              <td data-column-key="actions" class="table-action-column">
+                <InventoryListRowActions
+                  :document-no="transfer.documentNo"
+                  :review-action="canReview && transfer.status === 'draft' ? 'audit' : canReverse && transfer.status === 'posted' ? 'reverse' : ''"
+                  :review-disabled="loadingHistory || changingRecords"
+                  :reviewing="auditBusy === transfer.id"
+                  @view="goDetail(transfer.id)"
+                  @review="reviewTransfer(transfer, $event)"
+                />
               </td>
             </tr>
           </tbody>
@@ -381,6 +378,7 @@ import { ArrowLeft, ArrowLeftRight, Plus, RefreshCw, Search, Trash2, X } from '@
 import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
 import InventoryProductPickerTable from '@/components/admin/InventoryProductPickerTable.vue'
+import InventoryListRowActions from '@/components/admin/inventory/InventoryListRowActions.vue'
 import { useInventoryProductPickerPosition } from '@/composables/useInventoryProductPickerPosition'
 import { useUserStore } from '@/stores/user'
 import '@/views/admin/inventory/inventory-document-ui.css'

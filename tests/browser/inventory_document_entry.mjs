@@ -55,6 +55,9 @@ const visibleDialog = () => document.querySelector('.transfer-editor, .stocktake
 const findButton = (label, scope = document) => [...scope.querySelectorAll('button')]
   .find(button => button.getAttribute('aria-label') === label || button.textContent.trim() === label)
 const documentRow = number => findButton(number)?.closest('tr')
+const rowMenu = () => document.querySelector('[role="menu"]')
+const menuItem = (menu, label) => [...menu.querySelectorAll('[role="menuitem"]')]
+  .find(item => item.textContent.trim() === label)
 const click = async (label, scope) => {
   const button = findButton(label, scope)
   assert(button && !button.disabled, 'Must have an enabled button: ' + label)
@@ -65,6 +68,42 @@ const pressKey = async (element, key) => {
   element.focus()
   element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
   await nextTick()
+}
+const openRowMenu = async (row, label) => {
+  const trigger = findButton('更多操作', row)
+  assert(trigger && !trigger.disabled && trigger.getAttribute('aria-expanded') === 'false',
+    'A permitted row must have an enabled, closed more-actions button')
+  trigger.focus({ preventScroll: true })
+  trigger.click()
+  const menu = await waitFor(rowMenu, 'More actions must open a menu')
+  const item = menuItem(menu, label)
+  assert(item && !item.disabled && item.getAttribute('aria-disabled') !== 'true' && trigger.getAttribute('aria-expanded') === 'true',
+    'The expanded menu must offer the permitted action: ' + label)
+  await waitFor(() => menu.contains(document.activeElement), 'Opening the menu must move focus to its actions')
+  return { trigger, menu, item }
+}
+const closeRowMenuWithEscape = async trigger => {
+  await pressKey(document.activeElement, 'Escape')
+  await waitFor(() => !rowMenu() && document.activeElement === trigger, 'Escape must close the menu and restore trigger focus')
+  assert(trigger.getAttribute('aria-expanded') === 'false', 'The closed more-actions button must reset its expanded state')
+}
+const clickRowMenuItem = async (row, label) => {
+  const { item } = await openRowMenu(row, label)
+  item.click()
+  await nextTick()
+}
+const verifyReverseConfirmation = async (row, documentNo) => {
+  const originalConfirm = window.confirm
+  const previousCalls = calls.length
+  let prompt
+  window.confirm = text => { prompt = text; return false }
+  try {
+    await clickRowMenuItem(row, '反审核')
+    assert(!rowMenu() && prompt?.includes(documentNo) && calls.length === previousCalls && row.textContent.includes('已审核'),
+      'Canceling the original reverse-audit confirmation must leave the document untouched')
+  } finally {
+    window.confirm = originalConfirm
+  }
 }
 const enter = async (element, value) => {
   assert(element && !element.disabled, 'Must have an enabled field for ' + value)
@@ -251,8 +290,55 @@ const assertContained = (child, parent, message) => {
   const bounds = parent.getBoundingClientRect()
   assert(width > 0 && height > 0 && left >= bounds.left - 1 && right <= bounds.right + 1, message)
 }
+const verifyRowActions = async (fixture, table, scroll) => {
+  const row = documentRow(fixture.document)
+  const head = getHeader(table, 'actions')
+  const cell = row.querySelector('td[data-column-key="actions"]')
+  const group = cell?.querySelector('.table-row-actions')
+  const detail = group && findButton('查看明细', group)
+  const more = group && findButton('更多操作', group)
+  assert(head?.classList.contains('table-action-column') && cell?.classList.contains('table-action-column') && group,
+    'The action column must reuse the sales header and cell styles')
+  same([...group.querySelectorAll('button')].map(button => button.getAttribute('aria-label')), ['查看明细', '更多操作'],
+    'Show the detail icon before the overflow menu, without adding unrelated actions')
+  for (const icon of [detail, more]) {
+    assert(icon?.classList.contains('table-action-button') && icon.querySelector('svg[aria-hidden="true"]') && !icon.textContent.trim(),
+      'Each inline action must have a named button with only a decorative icon')
+    const { width, height } = icon.getBoundingClientRect()
+    assert(width >= 24 && height >= 24, 'A compact icon must still have a usable pointer target')
+  }
+  assert(more.getAttribute('aria-haspopup') === 'menu' && !findButton('反审核', row),
+    'The secondary action must be in the overflow menu, not shown as a text button')
+  for (const element of [head, cell, detail, more]) assertContained(element, scroll, 'Pinned operations must start in view')
+  if (viewport !== 'desktop') {
+    const pinnedRight = cell.getBoundingClientRect().right
+    assert(scroll.scrollWidth > scroll.clientWidth, 'Wide columns must remain scrollable inside the table region')
+    scroll.scrollLeft = scroll.scrollWidth
+    assert(scroll.scrollLeft > 0 && Math.abs(cell.getBoundingClientRect().right - pinnedRight) <= 1,
+      'The action column must stay fixed as the other columns scroll')
+    for (const element of [head, cell, detail, more]) assertContained(element, scroll, 'Pinned operations must stay in view after scrolling')
+    // Let the native scroll event finish before opening the next overlay.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  }
+  const page = scroll.closest('.inventory-document-page')
+  // Exercise a row near the bottom edge of a short viewport without adding dummy records.
+  const bottomGap = innerHeight - more.getBoundingClientRect().bottom
+  if (viewport === 'landscape' && bottomGap > 8) page.style.paddingTop = (bottomGap - 8) + 'px'
+  try {
+    const { trigger, menu, item } = await openRowMenu(row, '反审核')
+    const bounds = menu.getBoundingClientRect()
+    const choice = item.getBoundingClientRect()
+    assert(document.body.contains(menu) && !scroll.contains(menu) && bounds.width > 0 && bounds.height > 0 &&
+      bounds.left >= 0 && bounds.top >= 0 && bounds.right <= innerWidth + 1 && bounds.bottom <= innerHeight + 1 &&
+      item.contains(document.elementFromPoint(choice.x + choice.width / 2, choice.y + choice.height / 2)),
+      'The menu must remain fully visible and clickable outside the table scroll container')
+    await closeRowMenuWithEscape(trigger)
+  } finally {
+    page.style.paddingTop = ''
+  }
+}
 const verifyList = async fixture => {
-  await mount(fixture.path, { scoped: false })
+  await mount(fixture.path, { scoped: false, audit: true })
   await waitFor(() => findButton(fixture.document), 'The document list must load: ' + fixture.path)
   const page = document.querySelector('.inventory-document-page')
   const heading = page?.querySelector('.inventory-document-heading')
@@ -283,11 +369,7 @@ const verifyList = async fixture => {
   for (const control of [search, ...selects, refresh]) {
     assertContained(control, filters, 'Filter controls must fit within the toolbar')
   }
-  if (viewport !== 'desktop') {
-    assert(scroll.scrollWidth > scroll.clientWidth, 'Wide columns must remain scrollable inside the table region')
-    scroll.scrollLeft = scroll.scrollWidth
-    assert(scroll.scrollLeft > 0, 'The table can scroll horizontally at a narrow width')
-  }
+  await verifyRowActions(fixture, table, scroll)
 
   await enter(search, 'not-a-matching-document')
   const empty = panel.querySelector('.inventory-document-empty')
@@ -312,6 +394,11 @@ const verifyList = async fixture => {
   await waitFor(() => countRequests('get', fixture.endpoint) === previousReads + 1 &&
     !refresh.disabled && documentRow(fixture.document), 'Refreshing must reload the documents')
 
+  await mount(fixture.path, { scoped: false, create: false })
+  const viewerRow = await waitFor(() => documentRow(fixture.document), 'A viewer can still read the documents')
+  assert(findButton('查看明细', viewerRow) && !findButton('更多操作', viewerRow),
+    'A read-only viewer must have a detail icon but no overflow actions')
+
   await mount(fixture.path, { scoped: false, create: false, empty: true })
   const emptyPage = await waitFor(() => {
     const empty = document.querySelector('.inventory-document-empty')
@@ -320,6 +407,7 @@ const verifyList = async fixture => {
   assert(!findButton(fixture.create) && !emptyPage.textContent.includes(fixture.create) && !findButton('清除筛选', emptyPage),
     'A viewer without create permission must not be prompted to create a document or clear inactive filters')
   result.checks.push(fixture.path + ' list structure, keyboard scroll, filters, counts, and permission-aware empty states')
+  result.checks.push(fixture.path + ' pinned action icons, overflow clipping, Escape focus restore, and row permissions')
 }
 
 const verifyNarrowEntry = async fixture => {
@@ -391,10 +479,12 @@ const verifyEntryWorkflows = async () => {
   assert(transferPayload.attributeStockMerged === false, 'Transfer must save with the selected attribute stock mode')
   assert(transferRow().textContent.includes('待审核') && !countRequests('post', '/warehouse-transfers/2/audit') && !confirmations.length,
     'Saving a transfer must leave it pending without auditing or confirming posting')
-  await click('审核', transferRow())
-  await waitFor(() => transferRow()?.textContent.includes('已审核') && findButton('反审核', transferRow()), 'Transfer list must show the audited document')
+  await clickRowMenuItem(transferRow(), '审核')
+  await waitFor(() => !rowMenu() && transferRow()?.textContent.includes('已审核') && findButton('更多操作', transferRow())?.disabled === false,
+    'Transfer list must show the audited document and close the menu')
   assert(countRequests('post', '/warehouse-transfers/2/audit') === 1, 'Clicking audit must post the saved transfer once')
-  await click('DBT20261224000002')
+  await verifyReverseConfirmation(transferRow(), 'DBT20261224000002')
+  await click('查看明细', transferRow())
   dialog = await waitFor(visibleDialog, 'Saved transfer must reopen in the inline editor')
   await waitFor(() => dialog.textContent.includes('测试树脂'), 'Transfer detail must display the saved lines')
   assert(dialog.textContent.includes('测试成品胶') && !dialog.querySelector('button[type="submit"]'), 'Posted transfer must be displayed read-only')
@@ -458,10 +548,12 @@ const verifyEntryWorkflows = async () => {
   ], 'Stocktake must retain zero count and refreshed book quantity in the single document')
   assert(stocktakeRow().textContent.includes('待审核') && !countRequests('post', '/inventory-stocktakes/21/audit'),
     'Saving a stocktake must leave it pending even for an auditor')
-  await click('审核', stocktakeRow())
-  await waitFor(() => stocktakeRow()?.textContent.includes('已审核') && findButton('反审核', stocktakeRow()), 'Stocktake list must show the audited document')
+  await clickRowMenuItem(stocktakeRow(), '审核')
+  await waitFor(() => !rowMenu() && stocktakeRow()?.textContent.includes('已审核') && findButton('更多操作', stocktakeRow())?.disabled === false,
+    'Stocktake list must show the audited document and close the menu')
   assert(countRequests('post', '/inventory-stocktakes/21/audit') === 1, 'Clicking audit must post the saved stocktake once')
-  await click('PD20261224-000021')
+  await verifyReverseConfirmation(stocktakeRow(), 'PD20261224-000021')
+  await click('查看明细', stocktakeRow())
   dialog = await waitFor(visibleDialog, 'Saved stocktake must reopen in the inline editor')
   await waitFor(() => dialog.textContent.includes('零库存成品'), 'Stocktake detail must display the saved finished product')
   assert(dialog.textContent.includes('测试树脂') && !dialog.querySelector('button[type="submit"]'), 'Posted stocktake must be displayed read-only')
@@ -479,9 +571,10 @@ const verifyEntryWorkflows = async () => {
   await enter(quantity(dialog, '第 1 行实际数量'), '10')
   await click('保存盘点单', dialog)
   const clerkRow = await waitFor(() => !visibleDialog() && documentRow('PD20261224-000022'), 'Clerk must be able to save for review')
-  assert(clerkRow.textContent.includes('待审核') && !findButton('审核', clerkRow) && !countRequests('post', '/inventory-stocktakes/22/audit'),
+  assert(clerkRow.textContent.includes('待审核') && !findButton('更多操作', clerkRow) && !countRequests('post', '/inventory-stocktakes/22/audit'),
     'Clerk must save for review without seeing the audit action')
   result.checks.push('stocktake audit permission, pending-review save')
+  result.checks.push('reverse-audit confirmation is preserved and canceling makes no request')
   result.checks.push('blank product inputs, anchored pickers, complete stock columns, and persistent resize/reorder on all four tables')
 }
 
