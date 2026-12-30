@@ -1640,12 +1640,20 @@
                   修改物流
                 </button>
                 <button
-                  v-if="mode === 'logistics' && (!selectedOrder.shipmentId || hasReceipt(selectedOrder) || canUploadReceipt)"
+                  v-if="mode === 'logistics' && canUploadReceipt"
                   class="button button-secondary"
                   type="button"
-                  @click="handleShippingTagClick(selectedOrder)"
+                  @click="handleReceiptUpload(selectedOrder)"
                 >
-                  {{ hasReceipt(selectedOrder) ? '管理回单' : '上传回单' }}
+                  {{ hasReceipt(selectedOrder) ? '替换回单' : '上传回单' }}
+                </button>
+                <button
+                  v-else-if="mode === 'logistics' && hasReceipt(selectedOrder)"
+                  class="button button-secondary"
+                  type="button"
+                  @click="handleReceiptClick(selectedOrder)"
+                >
+                  查看回单
                 </button>
               </div>
             </footer>
@@ -3633,7 +3641,7 @@ const closeFreightDetail = () => {
 // 判断订单是否已录入物流单号
 const hasLogistics = (order) => {
   if (order.shipmentId) return true
-  const logistics = order.logistics_no || ''
+  const logistics = String(order.logistics_no || '').trim()
   return logistics &&
          logistics !== '暂未录入单号' &&
          logistics !== '无单号记录' &&
@@ -3797,7 +3805,18 @@ const handleCopyOrderInfo = async (order, bindingTarget = 'logistics-info') => {
 }
 
 const handleReceiptClick = (order) => {
-  if (hasReceipt(order)) window.triggerShippedActionModal(order.id, 'view_receipt', order)
+  if (!hasReceipt(order)) return
+  closeDetailModal()
+  window.triggerShippedActionModal(order.id, 'view_receipt', order)
+}
+
+const handleReceiptUpload = (order) => {
+  if (!canUploadReceipt.value) {
+    showNotice('当前账号没有上传回单权限', 'error')
+    return
+  }
+  closeDetailModal()
+  window.triggerShippedActionModal(order.id, 'receipt', order)
 }
 
 const updateOrderReceipt = ({ orderId, imageUrl }) => {
@@ -3982,19 +4001,11 @@ const handleAuditSlideRelease = async () => {
 
 const handleReverseAuditOrder = (order) => updateOrderAuditState(order, false)
 
-// 点击发货方式标签 - 回单随时可上传或管理
+// 发货方式标签在缺少物流信息时才进入物流录入。
 const handleShippingTagClick = (order) => {
-  if (order?.status === 'completed' || !hasLogistics(order)) {
-    handleShippingClick(order)
-    return
-  }
-  closeDetailModal()
-  if (order.shipmentId && !canUploadReceipt.value) {
-    if (hasReceipt(order)) handleReceiptClick(order)
-    else showNotice('当前账号没有上传回单权限', 'error')
-    return
-  }
-  window.triggerShippedActionModal(order.id, 'receipt', order)
+  if (!hasLogistics(order)) return handleShippingClick(order)
+  if (!canUploadReceipt.value && hasReceipt(order)) return handleReceiptClick(order)
+  handleReceiptUpload(order)
 }
 
 // 复制单号

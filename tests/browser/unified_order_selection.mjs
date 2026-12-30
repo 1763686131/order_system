@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 // Run from the repository root: node tests/browser/unified_order_selection.mjs [scenario]
-// Scenarios also include goods-hover, stock-inventory, sticky-navigation (-mobile), inline-mobile, create-mobile, audit-mobile, inactive-store, and copy-ios (cold, legacy, denied).
+// Scenarios also include goods-hover, stock-inventory, sticky-navigation (-mobile), inline-mobile, create-mobile, audit-mobile, inactive-store, logistics-receipt, and copy-ios (cold, legacy, denied).
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const scenario = process.argv[2] || 'reordered-hidden'
 const browserPath = [
@@ -42,6 +42,7 @@ const results = { errors: [], calls: [], scroll: [] }
 const stockInventoryCheck = location.search.includes('stock-inventory')
 const goodsHoverCheck = location.search.includes('goods-hover')
 const inactiveStoreCheck = location.search.includes('inactive-store')
+const logisticsReceiptCheck = location.search.includes('logistics-receipt')
 if (inactiveStoreCheck) history.replaceState(null, '', '/admin/sales' + location.search)
 if (location.search.includes('legacy')) Element.prototype.moveBefore = undefined
 const copyIOS = location.search.includes('copy-ios')
@@ -128,6 +129,11 @@ let orderData = Array.from({ length: 40 }, (_, index) => ({
 let otherStoreStatus = 'active'
 if (inactiveStoreCheck) {
   orderData = [orderData[0], { ...orderData[1], store_id: 2 }, { ...orderData[2], store_id: null, type: 0 }]
+}
+if (logisticsReceiptCheck) {
+  orderData[0] = { ...orderData[0], status: 'completed', audit_state: 1, logistics_no: 'Test carrier-123' }
+  orderData[1] = { ...orderData[1], status: 'completed', audit_state: 0, logistics_no: ' 无单号记录 ' }
+  orderData[2] = { ...orderData[2], logistics_no: '', receipt_img_url: '/uploads/test-receipt.jpg' }
 }
 const inline = location.search.includes('inline')
 const creating = location.search.includes('create-')
@@ -705,6 +711,47 @@ const checkGoodsHover = async () => {
 const findOrderRow = id => [...document.querySelectorAll('.record-row')].find(row =>
   row.querySelector('[data-column-key="order-number"]')?.textContent.trim() === 'TEST-' + id
 )
+const checkLogisticsReceipt = async () => {
+  const modalCalls = []
+  window.triggerShippedActionModal = (id, mode, order) => modalCalls.push({ id, mode, orderId: order?.id })
+  await router.push('/logistics')
+  await waitForOrders()
+
+  const expectModal = (button, id, mode, context) => {
+    assert(button, context + ': missing control')
+    const count = modalCalls.length
+    button.click()
+    const call = modalCalls.at(-1)
+    assert(modalCalls.length === count + 1 && call.id === id && call.orderId === id && call.mode === mode,
+      context + ': expected ' + mode + ' for order ' + id + ', got ' + JSON.stringify(call))
+  }
+  const detailButtons = async id => {
+    const row = findOrderRow(id)
+    assert(row, 'Expected logistics row ' + id)
+    row.click()
+    await settle()
+    assert(document.querySelector('.detail-modal-header h2')?.textContent.trim() === 'TEST-' + id,
+      'Expected logistics detail for order ' + id)
+    return [...document.querySelectorAll('.detail-modal-footer .detail-modal-actions button')]
+  }
+  const byLabel = (buttons, label) => buttons.find(button => button.textContent.trim() === label)
+
+  expectModal(findOrderRow(1)?.querySelector('.shipping-tag'), 1, 'receipt', 'Completed audited order with a tracking number')
+  expectModal(findOrderRow(2)?.querySelector('.shipping-tag'), 2, 'entry', 'Shipping method without a tracking number')
+  expectModal(byLabel(await detailButtons(2), '上传回单'), 2, 'receipt', 'Direct upload without a tracking number')
+  expectModal(byLabel(await detailButtons(3), '替换回单'), 3, 'receipt', 'Direct replacement without a tracking number')
+
+  useUserStore(pinia).$patch({ isSuperAdmin: false, canAccessAdmin: true, permissions: ['admin.route.sales.logistics', 'touch.receipt.read'] })
+  const noReceipt = await detailButtons(2)
+  assert(!byLabel(noReceipt, '上传回单'), 'Users without upload permission must not see a detail upload button')
+  document.querySelector('.detail-modal-close').click()
+  await settle()
+  const withReceipt = await detailButtons(3)
+  assert(!byLabel(withReceipt, '替换回单'), 'Users without upload permission must not see a detail replace button')
+  expectModal(byLabel(withReceipt, '查看回单'), 3, 'view_receipt', 'Read-only user with an existing receipt')
+  assert(!results.errors.length, 'Logistics receipt navigation must not report runtime errors')
+  results.checks = ['completed audited order routes to receipt', 'missing tracking number routes to logistics entry', 'detail opens upload or replacement directly', 'read-only detail opens receipt view']
+}
 const checkInactiveStore = async () => {
   const total = () => document.querySelector('.table-footer strong')?.textContent.trim()
   for (let count = 0; count < 100 && !findOrderRow(3); count++) await pause()
@@ -1553,6 +1600,8 @@ try {
     await checkGoodsHover()
   } else if (inactiveStoreCheck) {
     await checkInactiveStore()
+  } else if (logisticsReceiptCheck) {
+    await checkLogisticsReceipt()
   } else if (location.search.includes('sticky-navigation')) {
     await checkStickyNavigation()
   } else if (copyIOS) {
