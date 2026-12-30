@@ -56,7 +56,19 @@
       <label class="form-field">
         <span>出库单号</span><input :value="record?.documentNo || (isCreate ? '保存后自动生成' : '—')" type="text" readonly />
       </label>
-      <label class="form-field"><span>出库类型</span><input value="原材料出库" type="text" readonly /></label>
+      <div v-if="!isTouchDraft" class="field-stack">
+        <label class="form-field" :class="{ invalid: errors.purpose }">
+          <span>出库用途 <em aria-hidden="true">*</em></span>
+          <select id="outbound-purpose-input" v-model="form.purpose" aria-label="出库用途" aria-required="true"
+            :aria-invalid="Boolean(errors.purpose)" :aria-describedby="errors.purpose ? 'outbound-purpose-error' : undefined"
+            :disabled="fieldsDisabled" @change="errors.purpose = ''">
+            <option value="" disabled>请选择用途</option>
+            <option v-for="purpose in outboundPurposes" :key="purpose.value" :value="purpose.value">{{ purpose.label }}</option>
+          </select>
+        </label>
+        <small v-if="errors.purpose" id="outbound-purpose-error" class="field-error">{{ errors.purpose }}</small>
+      </div>
+      <label v-else class="form-field"><span>出库用途</span><input value="由审核人选择" type="text" readonly /></label>
       <label class="form-field"><span>单据来源</span><input :value="sourceLabel" type="text" readonly /></label>
       <label v-if="!isCreate" class="form-field"><span>制单时间</span><input :value="record?.createdAt || '—'" :title="record?.createdAt || undefined" type="text" readonly /></label>
       <label v-if="!isCreate" class="form-field"><span>修改人</span><input :value="operatorName" type="text" readonly /></label>
@@ -67,14 +79,14 @@
           :aria-expanded="activePickerKey === sourcePickerKey" aria-haspopup="dialog"
           :aria-controls="activePickerKey === sourcePickerKey ? pickerId : undefined" :disabled="optionsDisabled"
           @click="openTouchPicker($event)" @keydown.down.prevent="openTouchPicker($event)">
-          <span class="cell-text">{{ rows[0]?.productName || '选择原材料' }}</span><Search :size="13" aria-hidden="true" />
+          <span class="cell-text">{{ rows[0]?.productName || '' }}</span><Search :size="13" aria-hidden="true" />
         </button>
       </div>
       <div v-if="isTouchDraft" class="field-stack">
         <label class="form-field" :class="{ invalid: errors.producedQuantity }">
-          <span>成品数量 (kg) <em aria-hidden="true">*</em></span>
-          <input id="outbound-produced-input" v-model="form.producedQuantity" type="number" step="any" inputmode="decimal" placeholder="必填"
-            aria-label="成品数量（kg）" aria-required="true" :aria-invalid="Boolean(errors.producedQuantity)"
+          <span>预计产量 (kg)</span>
+          <input id="outbound-produced-input" v-model="form.producedQuantity" type="text" inputmode="decimal" placeholder="留空按 0"
+            aria-label="预计成品数量（kg）" :aria-invalid="Boolean(errors.producedQuantity)"
             :aria-describedby="errors.producedQuantity ? 'outbound-produced-error' : undefined" :disabled="fieldsDisabled"
             @input="errors.producedQuantity = ''" />
         </label>
@@ -249,6 +261,8 @@ import { AlertTriangle, LoaderCircle, LockKeyhole, Search } from '@lucide/vue'
 import request from '@/api/request'
 import { useUserStore } from '@/stores/user'
 import { filterActiveStores } from '@/utils/storeHelper'
+import { parseOptionalTouchProducedQuantity } from '@/utils/materialOutboundRemark'
+import { isOutboundPurpose, outboundPurposes } from '@/utils/materialOutboundStatus'
 import InventoryDocumentEditor from './InventoryDocumentEditor.vue'
 import InventoryDocumentProductPicker from './InventoryDocumentProductPicker.vue'
 import InventoryDocumentRowActions from './InventoryDocumentRowActions.vue'
@@ -271,8 +285,8 @@ const stockBalances = ref([])
 const units = ref([])
 const rows = ref([])
 const selectedRows = ref([])
-const form = reactive({ storeId: '', warehouseId: '', documentDate: '', remark: '', producedQuantity: '' })
-const errors = reactive({ storeId: '', warehouseId: '', documentDate: '', producedQuantity: '' })
+const form = reactive({ storeId: '', warehouseId: '', documentDate: '', purpose: '', remark: '', producedQuantity: '' })
+const errors = reactive({ storeId: '', warehouseId: '', documentDate: '', purpose: '', producedQuantity: '' })
 const rowErrors = ref({})
 const formError = ref('')
 const optionsError = ref('')
@@ -366,14 +380,16 @@ const canEditRows = computed(() => !optionsDisabled.value && (!isCreate.value ||
 const entryHint = computed(() => {
   if (pendingLocation.value) return '请先选择门店和出库仓库，再录入原材料明细。'
   if (!eligibleProducts.value.length) return '请检查原材料目录，确认材料已启用并关联当前门店。'
-  return '请核对出库仓库和原材料明细。审核通过后才扣减库存。'
+  if (isTouchDraft.value) return '审核人选择出库用途；预计成品数量仅作备注参考，不会计入实际入库。'
+  return '请确认出库用途和原材料明细。审核通过后才扣减库存。'
 })
 const validationErrors = computed(() => {
   const items = []
   if (errors.storeId) items.push({ id: 'store', target: 'outbound-store-input', label: '门店', message: errors.storeId })
   if (errors.warehouseId) items.push({ id: 'warehouse', target: 'outbound-warehouse-input', label: '出库仓库', message: errors.warehouseId })
   if (errors.documentDate) items.push({ id: 'date', target: 'outbound-date-input', label: '单据日期', message: errors.documentDate })
-  if (errors.producedQuantity) items.push({ id: 'produced', target: 'outbound-produced-input', label: '成品数量', message: errors.producedQuantity })
+  if (errors.purpose) items.push({ id: 'purpose', target: 'outbound-purpose-input', label: '出库用途', message: errors.purpose })
+  if (errors.producedQuantity) items.push({ id: 'produced', target: 'outbound-produced-input', label: '预计成品数量', message: errors.producedQuantity })
   if (detailRequired.value && !filledRows.value.length) {
     const target = pendingLocation.value || rows.value[0].key + '-product-input'
     items.push({ id: 'detail-empty', target, label: '原材料明细', message: '请添加至少一条原材料。' })
@@ -497,6 +513,7 @@ const initialize = () => {
     storeId: record?.storeId ? String(record.storeId) : '',
     warehouseId: record?.warehouseId ? String(record.warehouseId) : '',
     documentDate: record?.documentDate || (isCreate.value ? localDate() : ''),
+    purpose: !isTouchDraft.value && isOutboundPurpose(record?.purpose) ? record.purpose : '',
     remark: record?.remark || '',
     producedQuantity: isTouchDraft.value ? (record.touchProducedQuantity ?? '') : ''
   })
@@ -586,8 +603,9 @@ const validate = () => {
   if (!form.storeId) errors.storeId = '请选择门店。'
   if (!form.warehouseId) errors.warehouseId = '请选择出库仓库。'
   if (!/^\d{4}-\d{2}-\d{2}$/.test(form.documentDate)) errors.documentDate = '请选择有效的单据日期。'
-  if (isTouchDraft.value && !isPositive(form.producedQuantity)) {
-    errors.producedQuantity = '请填写大于 0 的成品数量（kg）。'
+  if (!isTouchDraft.value && !isOutboundPurpose(form.purpose)) errors.purpose = '请选择出库用途。'
+  if (isTouchDraft.value && parseOptionalTouchProducedQuantity(form.producedQuantity) === null) {
+    errors.producedQuantity = '请填写不小于 0 的预计成品数量（kg），也可留空。'
   }
   detailRequired.value = !filledRows.value.length
   for (const row of filledRows.value) {
@@ -614,7 +632,7 @@ const submitChanges = async () => {
     productId: Number(firstRow.productId),
     quantity: Number(firstRow.quantity),
     remark: form.remark,
-    ...(isTouchDraft.value ? { producedQuantity: Number(form.producedQuantity) } : {}),
+    ...(isTouchDraft.value ? { producedQuantity: parseOptionalTouchProducedQuantity(form.producedQuantity) } : { purpose: form.purpose }),
     items: filledRows.value.map(row => ({
       ...(row.existingItemId != null ? { id: row.existingItemId } : {}),
       productId: Number(row.productId),

@@ -54,6 +54,7 @@ const waitFor = async (read, message) => {
   throw new Error(message)
 }
 const sheet = () => document.querySelector('.stock-in-sheet')
+const receiptTotal = () => sheet().querySelector('.detail-table tfoot td.numeric').textContent.trim()
 const lines = () => [...(sheet()?.querySelectorAll('.detail-table tbody tr') || [])]
 const button = (label, scope = document) => [...scope.querySelectorAll('button')].find(element =>
   [element.textContent.trim(), element.getAttribute('aria-label'), element.title].includes(label))
@@ -63,6 +64,8 @@ const click = async (label, scope) => {
   element.click()
   await nextTick()
 }
+const drawer = () => document.querySelector('.detail-drawer')
+const actionPanel = () => document.querySelector('.production-action-dialog[open]')
 const selectIncompleteStatus = async () => {
   const select = document.querySelector('select[aria-label="单据状态"]')
   if (select?.getClientRects().length) {
@@ -171,7 +174,7 @@ const products = [
 const draft = {
   id: 91, documentNo: 'RK20261228000091', documentDate: '2026-12-28', status: 'draft', type: 'finished-product',
   documentSource: 'production', sourceMaterialOutboundId: 311, sourceMaterialOutboundNo: 'CLCK20261228000311',
-  storeId: 1, storeName: '测试门店', warehouseId: 11, workshop: '大车间', version: 2, createdBy: '原制单人',
+  storeId: 1, storeName: '测试门店', warehouseId: 11, workshop: '大车间', version: 2, createdBy: '原制单人', needsCompletion: false,
   auditedBy: '已撤回的审核人', remark: '  ', settlementRemark: '原结算备注',
   inspector: '原检验员', qualityNo: 'QC-91', attachments: [{ name: 'report.pdf' }],
   items: [{ productId: 10, name: products[0].name, unit: '件', receivedQty: 4, batchNo: 'B-91', unitPrice: 2, remark: '原明细备注' }]
@@ -179,14 +182,14 @@ const draft = {
 const completionDraft = {
   id: 95, documentNo: 'RK20261228000095', documentDate: '2026-12-28', status: 'draft', type: 'finished-product',
   documentSource: 'production', sourceMaterialOutboundId: 315, sourceMaterialOutboundNo: 'CLCK20261228000315',
-  needsCompletion: true, storeId: 1, warehouseId: null, workshop: '小车间', version: 1, items: [],
+  needsCompletion: true, sourceDeletionPending: true, storeId: 1, warehouseId: null, workshop: '小车间', version: 1, items: [],
   remark: '白管'.repeat(100) + '｜成品数量：25.5 kg'
 }
 const withdrawn = { ...completionDraft, id: 97, documentNo: 'RK20261228000097', sourceMaterialOutboundId: 317,
-  sourceMaterialOutboundNo: 'CLCK20261228000317', status: 'cancelled', needsCompletion: false }
+  sourceMaterialOutboundNo: 'CLCK20261228000317', status: 'cancelled', needsCompletion: false, sourceDeletionPending: false, sourceVoided: true }
 const reopened = {
   ...completionDraft, id: 98, documentNo: 'RK20261228000098', sourceMaterialOutboundId: 318,
-  sourceMaterialOutboundNo: 'CLCK20261228000318', warehouseId: 11, version: 6,
+  sourceMaterialOutboundNo: 'CLCK20261228000318', warehouseId: 11, version: 6, sourceDeletionPending: false,
   remark: '保留原单据备注', inspector: '历史检验员', qualityNo: 'QC-98',
   attachments: [{ name: 'legacy.pdf', url: '/mock/legacy.pdf', type: 'application/pdf' }, '旧附件名称'],
   items: [11, 14, 14, 12].map((warehouseId, index) => ({
@@ -227,11 +230,13 @@ const originalPermissions = [listPermission, createPermission, 'admin.route.inve
   'admin.inventory.stock_inbound.delete', 'admin.inventory.stock_inbound.reverse_audit']
 const calls = []
 const countRequests = (method, url) => calls.filter(call => call.method === method && call.url === url).length
-let editPayload, legacyPayload, completionPayload, reopenedPayload
+let editPayload, sharedPayload, legacyPayload, completionPayload, completionDraftPayload, reopenedPayload, reopenedDraftPayload
+let reversePreviewCount = 0
 let pauseListLoad
 request.defaults.adapter = async config => {
   const { method, url } = config
-  calls.push({ method, url, params: config.params })
+  const input = config.data ? JSON.parse(config.data) : {}
+  calls.push({ method, url, params: config.params, input })
   let data
   if (method === 'get' && url === '/stock-inbounds') {
     if (pauseListLoad) await pauseListLoad
@@ -259,24 +264,59 @@ request.defaults.adapter = async config => {
   else if (url === '/settings/ai') data = { enabled: false }
   else if (url === '/admin/notifications') data = { notifications: [] }
   else if (url === '/admin/notifications/unread-count') data = { unreadCount: 0 }
-  else if (method === 'put' && url === '/stock-inbounds/91') {
-    if (countRequests(method, url) === 1) {
-      const problem = { message: '测试：暂时无法提交' }
-      throw Object.assign(new Error(problem.message), { response: { status: 503, data: problem } })
-    }
-    editPayload = JSON.parse(config.data)
-    data = { stockIn: { ...draft, ...editPayload, version: 3 } }
-  } else if (method === 'put' && url === '/stock-inbounds/92') {
-    legacyPayload = JSON.parse(config.data)
+  else if (method === 'put' && url === '/stock-inbounds/92') {
+    legacyPayload = input
     data = { stockIn: { ...legacyDraft, ...legacyPayload, version: 3 } }
-  } else if (method === 'put' && url === '/stock-inbounds/95') {
-    completionPayload = JSON.parse(config.data)
-    data = { stockIn: { ...completionDraft, ...completionPayload, needsCompletion: false, version: 2 } }
-    inboundDocs.splice(inboundDocs.findIndex(doc => doc.id === 95), 1, data.stockIn)
-  } else if (method === 'put' && url === '/stock-inbounds/98') {
-    reopenedPayload = JSON.parse(config.data)
-    data = { stockIn: { ...reopened, ...reopenedPayload, needsCompletion: false, version: 7 } }
-    inboundDocs.splice(inboundDocs.findIndex(doc => doc.id === 98), 1, data.stockIn)
+  } else if ((method === 'put' || method === 'post' || method === 'delete') && url.startsWith('/stock-inbounds/')) {
+    const [, , rawId, action] = url.split('/')
+    const index = inboundDocs.findIndex(doc => Number(doc.id) === Number(rawId))
+    const current = inboundDocs[index]
+    const time = '2026-12-29 08:25:00'
+    const patch = {}
+    const workflowEvent = (type, reason = '') => ({ id: current.version + 1, action: type, actor: '测试库管', createdAt: time, reason })
+    assert(current && input.version === current.version, 'Linked writes must include the latest server version: ' + url)
+    if (method === 'put') {
+      assert(current.needsCompletion, 'Only a shared draft may be updated')
+      if (current.id === 91 && !input.saveDraft && countRequests(method, url) === 2) {
+        const problem = { message: '测试：暂时无法提交' }
+        throw Object.assign(new Error(problem.message), { response: { status: 503, data: problem } })
+      }
+      if (current.id === 91) { if (input.saveDraft) sharedPayload = input; else editPayload = input }
+      if (current.id === 95) { if (input.saveDraft) completionDraftPayload = input; else completionPayload = input }
+      if (current.id === 98) { if (input.saveDraft) reopenedDraftPayload = input; else reopenedPayload = input }
+      Object.assign(patch, input, { needsCompletion: input.saveDraft, canWithdrawSubmission: !input.saveDraft,
+        draftSavedBy: '测试库管', draftSavedAt: time, submittedAt: input.saveDraft ? null : time })
+      if (!input.saveDraft) Object.assign(patch, { workflowHistory: [...(current.workflowHistory || []), workflowEvent('submitted')], returnReason: '' })
+    } else if (action === 'return-for-completion' || action === 'withdraw-submission') {
+      const isReturn = action === 'return-for-completion'
+      assert(!current.needsCompletion && (!isReturn || input.reason), 'Rollback from pending validates state and a return reason')
+      Object.assign(patch, { needsCompletion: true, canWithdrawSubmission: false, submittedAt: null, returnReason: input.reason || '',
+        workflowHistory: [...(current.workflowHistory || []), workflowEvent(isReturn ? 'returned' : 'submission-withdrawn', input.reason)] })
+    } else if (action === 'audit' && method === 'post') {
+      assert(!current.needsCompletion && !current.sourceDeletionPending, 'Approval must not be attempted before completion or during deletion')
+      Object.assign(patch, { status: 'reviewed', canWithdrawSubmission: false, zeroProduction: Boolean(current.zeroReason),
+        workflowHistory: [...(current.workflowHistory || []), workflowEvent('reviewed')] })
+    } else if (action === 'audit' && method === 'delete') {
+      if (current.id === 93 && (!input.forceNegativeStock || reversePreviewCount === 1)) {
+        if (input.forceNegativeStock) assert(input.confirmation === 'preview-1' && input.reason, 'A forced attempt includes its preview and reason')
+        reversePreviewCount += 1
+        const problem = { code: 'NEGATIVE_STOCK_CONFIRMATION_REQUIRED', message: '冲销将形成负库存', confirmation: 'preview-' + reversePreviewCount,
+          shortages: [{ productId: 10, productName: products[0].name, warehouseId: 11, warehouseName: '一号仓',
+            batchNo: 'B-91', binCode: 'F-区', variantId: 1, availableQuantity: 3, resultingQuantity: -reversePreviewCount }] }
+        throw Object.assign(new Error(problem.message), { response: { status: 409, data: problem } })
+      }
+      if (current.id === 93) assert(input.forceNegativeStock && input.confirmation === 'preview-2' && input.reason === '修正历史数量',
+        'Forced reversal must confirm the refreshed balance and keep its typed reason')
+      else assert(!input.forceNegativeStock, 'Zero receipt reverse must not require forced stock changes')
+      Object.assign(patch, { status: 'draft', needsCompletion: true, zeroProduction: false,
+        workflowHistory: [...(current.workflowHistory || []), workflowEvent('reversed', input.reason || current.zeroReason)] })
+    } else {
+      throw new Error('Unsupported workflow mock: ' + url)
+    }
+    inboundDocs[index] = { ...current, ...patch, version: current.version + 1 }
+    const returned = { ...inboundDocs[index] }
+    if (method === 'put') delete returned.sourceMaterialOutbound
+    data = { stockIn: returned }
   } else {
     result.errors.push('Unexpected request to mock: ' + method + ' ' + url)
     throw new Error(result.errors.at(-1))
@@ -500,8 +540,20 @@ try {
     'shared layout settings, reorder, hide, keyboard and edge resizing, sticky actions, loading, empty rows and legacy preferences')
 
   await click(draft.documentNo)
-  await click('修改草稿', await waitFor(() => button('修改草稿')?.closest('[role="dialog"]') || (button('修改草稿') && document), 'Production draft detail must offer editing'))
-  await waitEditor('Existing production draft must open in the inline editor')
+  await waitFor(() => drawer() && button('退回补齐', drawer())?.disabled === false, 'Pending linked receipt must offer return for completion')
+  assert(!button('修改草稿', drawer()) && !button('补齐成品入库', drawer()), 'Pending linked receipt cannot be edited')
+  await click('退回补齐', drawer())
+  await waitFor(actionPanel, 'Reviewer must confirm the return')
+  await click('确认退回', actionPanel())
+  assert(!countRequests('post', '/stock-inbounds/91/return-for-completion'), 'A return must have a reason')
+  await enter(actionPanel().querySelector('textarea'), '请复核成品数量')
+  await click('确认退回', actionPanel())
+  const editDrawer = await waitFor(() => drawer() && button('补齐成品入库', drawer())?.disabled === false && drawer(), 'Returned receipt must offer completion')
+  assert(!actionPanel() && editDrawer.textContent.includes('请复核成品数量') && editDrawer.textContent.includes('退回补齐'),
+    'Return reason persists with the same receipt in the history and overview')
+  assert(document.activeElement === editDrawer.querySelector('h2'), 'Completing a workflow dialog focuses the surviving drawer heading')
+  await click('补齐成品入库', editDrawer)
+  await waitEditor('Returned production draft must open in the inline editor')
   assert(!sheet().matches('dialog, [role="dialog"]') && sheet().closest('main'), 'The editor must render inline, not as a modal')
   assert(router.currentRoute.value.name === inboundEditRoute && router.currentRoute.value.path === inboundPath + '/91/edit' &&
     router.currentRoute.value.params.id === '91' && inboundMenu()?.getAttribute('aria-current') === 'page',
@@ -512,8 +564,8 @@ try {
   assert(sourcePanel()?.textContent.includes(draft.sourceMaterialOutboundNo) && !sourceDetails() && !sourcePanel().querySelector('a'),
     'An out-of-scope source must not expose details or a link')
   assert(sheet().querySelector('.quality-toggle').getAttribute('aria-expanded') === 'true' && sheet().textContent.includes('report.pdf'), 'Existing quality details and attachments must be visible')
-  assert(!field('生产车间') && productTrigger(0).textContent.trim() === draft.items[0].name,
-    'Ordinary draft editing hides the workshop control and keeps the selected product name')
+  assert(!field('生产车间') && productTrigger(0).textContent.trim() === draft.items[0].name && sheet().textContent.includes('请复核成品数量'),
+    'Returned draft editing hides the workshop control and retains product and return reason')
   same(lines().length, 6, 'Existing lines count toward the six-row minimum')
   assertBlankProductTrigger(1)
   const table = sheet().querySelector('.detail-table')
@@ -528,12 +580,16 @@ try {
   assert(!countRequests('put', '/stock-inbounds/91') && lines()[1].querySelector('[role="alert"]')?.textContent.includes('选择'),
     'A partially entered placeholder must be reported and not submitted')
   await enter(cellInput(1, '备注'), '')
-  await enter(cellInput(0, '实收数量'), '5')
+  await enter(cellInput(0, '实收数量'), '1e-12')
+  assert(receiptTotal().toLowerCase() === '1e-12' && !field('零产出原因'), 'An extremely small positive receipt stays nonzero')
+  await enter(cellInput(0, '实收数量'), '0.00001')
+  same(receiptTotal(), '0.00001', 'Linked sheet total retains positive fractions below both legacy display precisions')
   await enter(cellInput(0, '备注'), '修改明细')
   await enter(field('单据备注'), '修改原单')
   await click('暂存草稿', sheet())
-  await waitList()
-  assert(!countRequests('put', '/stock-inbounds/91'), 'Saving an edit draft in this session must not update the receipt yet')
+  await waitFor(() => sheet()?.textContent.includes('共享草稿已暂存') && button('提交审核', sheet())?.disabled === false, 'Save shared draft without leaving')
+  same([sharedPayload.saveDraft, sharedPayload.version, sharedPayload.remark], [true, 3, '修改原单'], 'Save the current version to the shared draft')
+  assert(sheet().textContent.includes('最近暂存：测试库管 · 2026-12-29 08:25'), 'The latest saver and time are visible')
   await router.push(oldInboundPath + '/' + legacyDraft.id + '/edit?bookmark=1#old-edit')
   await waitEditor('An already saved manual production draft must still open for editing')
   same([router.currentRoute.value.name, router.currentRoute.value.path, router.currentRoute.value.query.bookmark, router.currentRoute.value.hash],
@@ -572,19 +628,27 @@ try {
   await router.push({ name: inboundEditRoute, params: { id: 91 } })
   await waitEditor('The edited document must finish loading before saving')
   same([field('单据备注').value, cellInput(0, '备注').value], ['修改原单', '修改明细'],
-    'Matching edit draft must restore document and line remarks after fetching the authoritative record')
+    'Authoritative server draft restores document and line remarks')
   await click('提交审核', sheet())
   await waitFor(() => sheet()?.textContent.includes('测试：暂时无法提交'), 'Server failure should leave the sheet open with an explanation')
-  same([cellInput(0, '实收数量').value, cellInput(0, '备注').value], ['5', '修改明细'], 'Server failure must retain entered values for retry')
+  same([cellInput(0, '实收数量').value, cellInput(0, '备注').value], ['0.00001', '修改明细'], 'Server failure must retain entered values for retry')
   await click('提交审核', sheet())
   await waitList()
   same([editPayload.id, editPayload.documentNo, editPayload.sourceMaterialOutboundId, editPayload.sourceMaterialOutboundNo, editPayload.status],
     [91, draft.documentNo, 311, draft.sourceMaterialOutboundNo, 'draft'], 'Editing must update the same pending record and preserve its inbound source and number')
-  same(editPayload.workshop, draft.workshop, 'The hidden workshop value must survive saving and restoring a local draft and then updating the record')
+  same([editPayload.workshop, editPayload.version], [draft.workshop, 4], 'Save updates the live version without changing the hidden historical workshop')
   same(editPayload.items.map(line => [Number(line.productId), line.receivedQty, line.batchNo, line.remark]),
-    [[10, 5, 'B-91', '修改明细']], 'Untouched placeholders must never reach the inbound payload')
+    [[10, 0.00001, 'B-91', '修改明细']], 'Untouched placeholders must never reach the inbound payload')
   assert(!calls.some(call => call.url.endsWith('/audit')), 'Editing must not audit any document')
-  result.checks.push('inline linked and legacy editors, narrow table scroll when applicable, row validation, isolated drafts, dirty navigation and PUT retry')
+  await waitFor(() => recordRow(draft), 'The tiny positive receipt is still listed after submit')
+  same(recordCell(draft, 'received-quantity').textContent.trim(), '0.00001 件', 'Linked list groups precise received quantities by unit')
+  await click(draft.documentNo)
+  const precisionDrawer = await waitFor(() => drawer()?.textContent.includes(draft.documentNo) && drawer(), 'Tiny receipt opens the detail drawer')
+  same(precisionDrawer.querySelectorAll('.summary-strip strong')[1].textContent.trim(), '0.00001 件', 'Linked drawer total keeps the same precision')
+  same(precisionDrawer.querySelector('.detail-table tbody .numeric').textContent.trim(), '0.00001', 'Linked item detail must not round a positive actual to zero')
+  await click('关闭', precisionDrawer)
+  await waitFor(() => !drawer(), 'Close the precise receipt detail before changing routes')
+  result.checks.push('reviewer return with reason; shared server draft/version, inline linked and legacy editors, narrow table scroll, validation, dirty navigation, PUT retry and tiny positive actuals')
   for (const id of [93, 94]) {
     await router.push({ name: inboundEditRoute, params: { id } })
     await waitFor(() => calls.some(call => call.url === '/stock-inbounds/' + id) &&
@@ -634,9 +698,28 @@ try {
     countRequests('get', '/material-outbounds/315') === sourceRequestCount, 'Without source access retain only the receipt’s source number')
   await router.push({ name: inboundRoute })
   await waitList()
+
+  inboundDocs.find(doc => doc.id === completionDraft.id).sourceMaterialOutbound = completionSource
+  await router.push({ name: inboundEditRoute, params: { id: String(completionDraft.id) } })
+  await waitEditor('Receipt editor with a projected source opens without raw scope')
+  assert(sourceDetails()?.open && sourceDetails().textContent.includes('测试原料') && !sourcePanel().querySelector('a') &&
+    countRequests('get', '/material-outbounds/315') === sourceRequestCount,
+    'Receipt-scoped projection shows its expanded source even when the raw page is not readable')
+  await enter(field('单据日期'), '')
+  await click('暂存草稿', sheet())
+  await waitFor(() => sheet()?.textContent.includes('共享草稿已暂存') && !button('提交审核', sheet())?.disabled, 'Saving an omitted date keeps the draft')
+  same([completionDraftPayload.documentDate, field('单据日期').value], ['', ''], 'A deliberately cleared date stays blank after server save')
+  assert(sourceDetails()?.open && !sourcePanel().querySelector('a'), 'The authorized source remains visible if draft response omits the projection')
+  await click('提交审核', sheet())
+  assert(!completionPayload && sheet().textContent.includes('请选择单据日期'), 'An intentionally blank date still blocks submission until selected')
+  await enter(field('单据日期'), completionDraft.documentDate)
+  await click('暂存草稿', sheet())
+  await waitFor(() => completionDraftPayload.documentDate === completionDraft.documentDate && !button('提交审核', sheet())?.disabled,
+    'Complete the date for the following handoff tests')
+  await router.push({ name: inboundRoute })
+  await waitList()
   setPermissions(originalPermissions, completionScopes)
 
-  const drawer = () => document.querySelector('.detail-drawer')
   await router.push({ name: 'admin-stock-in', query: { documentId: '95', documentNo: completionDraft.documentNo }, hash: '#stored-notice' })
   await waitFor(() => drawer()?.textContent.includes(completionDraft.documentNo), 'Old completion notification must open the scoped receipt by ID')
   same([router.currentRoute.value.name, router.currentRoute.value.path, router.currentRoute.value.query, router.currentRoute.value.hash],
@@ -661,7 +744,6 @@ try {
     'Only active same-store warehouses available to the user are offered')
   await click('提交审核', sheet())
   assert(!completionPayload && sheet().textContent.includes('请选择目标仓库'), 'Completing requires both a target warehouse and product details')
-  await enter(field('目标仓库', 'select'), '11')
   await selectProduct(0, '测试成品胶', 'fp-10', '其他成品', '外部成品')
   assert(productTrigger(0).textContent.trim() === products[0].name && lines()[0].textContent.includes('F-100'),
     'Scoped product selection by code must display the selected name and autofill the model')
@@ -669,26 +751,82 @@ try {
   await click('清空已选', await waitFor(() => document.querySelector('.stock-in-picker'), 'A selected product can be reopened'))
   assertBlankProductTrigger(0)
   await selectProduct(0, '测试成品胶', 'fp-10', '其他成品', '外部成品')
+  assert(sheet().textContent.includes('原料单正在审批作废'), 'Deletion freeze is visible but does not disable saving or submitting')
+  await click('暂存草稿', sheet())
+  await waitFor(() => sheet()?.textContent.includes('共享草稿已暂存') && button('提交审核', sheet())?.disabled === false, 'Allow saving an incomplete draft')
+  same([completionDraftPayload.warehouseId, completionDraftPayload.items[0].receivedQty, cellInput(0, '实收数量').value], [null, null, ''],
+    'Saving and reopening the shared draft must not confuse a blank quantity with 0')
+  same(receiptTotal(), '', 'A blank shared draft has no received total yet')
+  await enter(field('目标仓库', 'select'), '11')
+  await click('提交审核', sheet())
+  assert(!completionPayload && sheet().textContent.includes('为零请明确输入 0'), 'Blank receipt is never treated as a zero receipt')
   await enter(cellInput(0, '实收数量'), '5')
-  await enter(cellInput(0, '批次号'), 'B-95')
+  await click('提交审核', sheet())
+  assert(!completionPayload && sheet().textContent.includes('批次号不能为空'), 'A positive receipt needs an actual batch')
+  await enter(cellInput(0, '实收数量'), '0')
+  same(receiptTotal(), '0', 'An explicitly entered zero displays as zero, unlike a blank actual')
+  await click('提交审核', sheet())
+  assert(!completionPayload && sheet().textContent.includes('请填写零产出原因'), 'All-zero actuals must have an explicit reason')
+  await enter(field('零产出原因'), '该批次没有成品')
   await click('提交审核', sheet())
   await waitList()
   same([completionPayload.id, completionPayload.storeId, completionPayload.warehouseId, completionPayload.status, completionPayload.items.length],
     [95, 1, 11, 'draft', 1], 'Completion PUT must update the same pending receipt without posting stock')
   same(completionPayload.workshop, completionDraft.workshop, 'Completing a receipt must also preserve an existing workshop value')
   same(completionPayload.remark, completionDraft.remark, 'The prefilled remark reaches the completion payload without truncation')
+  same([completionPayload.items[0].receivedQty, completionPayload.items[0].batchNo, completionPayload.zeroReason], [0, '', '该批次没有成品'],
+    'Zero receipt sends a real SKU, explicit 0 and a reason without creating a batch')
   assert(!calls.some(call => call.url.endsWith('/audit')), 'Completion does not automatically audit')
   await router.push(oldInboundPath + '?documentId=95&documentNo=' + completionDraft.documentNo + '#old-list')
   await waitFor(() => drawer()?.textContent.includes(completionDraft.documentNo), 'An old list bookmark must open the now-submitted receipt')
   same([router.currentRoute.value.name, router.currentRoute.value.query.documentNo, router.currentRoute.value.hash],
     [inboundRoute, completionDraft.documentNo, '#old-list'], 'The old list URL must preserve its receipt query and hash')
-  assert(button('审核', drawer()) && !button('补齐成品入库', drawer()), 'Only the submitted receipt offers audit')
+  assert(button('审核', drawer())?.disabled && drawer().textContent.includes('暂不能审核入库') && !button('补齐成品入库', drawer()),
+    'Submitted receipt stays locked and cannot post while the source deletion is awaiting approval')
   await router.push({ name: inboundEditRoute, params: { id: 95 } })
-  await waitEditor('A linked receipt may still be edited before inventory audit')
-  const regularSource = await waitFor(sourceDetails, 'The regular editor must retain the authorized source details')
-  assert(pageHeading()?.textContent.trim() === '修改成品入库单' && !regularSource.open &&
-    appearsAbove(pageHeading(), sourcePanel()) && appearsAbove(sourcePanel(), sheet()),
-    'Ordinary linked edits keep their title first and source details collapsed')
+  await waitFor(() => drawer()?.textContent.includes(completionDraft.documentNo) && !sheet(), 'A bookmarked edit of a pending linked receipt opens read-only detail')
+  await click('撤回提交', drawer())
+  await click('确认撤回', await waitFor(actionPanel, 'Withdrawal asks for confirmation'))
+  await waitFor(() => drawer() && button('补齐成品入库', drawer())?.disabled === false, 'Withdrawn submission returns to the shared draft')
+  await click('补齐成品入库', drawer())
+  await waitEditor('Withdrawn submission must be editable before resubmitting')
+  same([cellInput(0, '实收数量').value, field('零产出原因').value], ['0', '该批次没有成品'], 'Withdrawal retains zero and its reason')
+  await click('提交审核', sheet())
+  await waitList()
+  const currentCompletion = inboundDocs.find(doc => doc.id === 95)
+  currentCompletion.sourceDeletionPending = false
+  await router.push({ name: inboundRoute, query: { documentId: '95' } })
+  await waitFor(() => drawer() && button('审核', drawer())?.disabled === false, 'Original submission can be approved after the freeze is removed')
+  await click('审核', drawer())
+  await waitFor(() => drawer()?.textContent.includes('零入库审核通过'), 'Zero receipt approval arrives in the original drawer')
+  assert(drawer().textContent.includes('已审核 · 零入库') && drawer().textContent.includes('该批次没有成品'), 'Approved zero receipt is distinguished and shows reason')
+  await click('反审核', drawer())
+  await waitFor(actionPanel, 'Zero receipt has a reversal confirmation')
+  assert(actionPanel().textContent.includes('不改变库存'), 'Reverse a zero receipt without stock')
+  await click('确认反审核', actionPanel())
+  await waitFor(() => !actionPanel() && drawer()?.textContent.includes('原单已恢复为待补齐'), 'Zero reversal returns to the same shared receipt')
+  await router.push({ name: inboundRoute, query: { documentId: '93' } })
+  await waitFor(() => drawer()?.textContent.includes(posted.documentNo), 'Posted receipt detail must open')
+  await click('反审核', drawer())
+  await click('确认反审核', await waitFor(actionPanel, 'First confirm normal reversal'))
+  await waitFor(() => actionPanel()?.textContent.includes('确认负库存冲销'), 'Eligible shortages present a separate confirmation')
+  assert(['测试成品胶', '一号仓', 'B-91', '-1'].every(value => actionPanel().textContent.includes(value)), 'Preview identifies exact products, batches and future balances')
+  const actionBounds = actionPanel().getBoundingClientRect()
+  assert(actionBounds.left >= 0 && actionBounds.right <= window.innerWidth && actionBounds.bottom <= window.innerHeight,
+    'The native action dialog fits within the viewport')
+  await click('确认强制冲销', actionPanel())
+  assert(countRequests('delete', '/stock-inbounds/93/audit') === 1, 'Forced reversal cannot proceed without reason and acknowledgement')
+  await enter(actionPanel().querySelector('textarea'), '修正历史数量')
+  actionPanel().querySelector('[type="checkbox"]').click()
+  await nextTick()
+  await click('确认强制冲销', actionPanel())
+  await waitFor(() => actionPanel()?.textContent.includes('库存已有变化') && actionPanel()?.textContent.includes('-2'), 'Changed balance refreshes preview before confirming again')
+  assert(!actionPanel().querySelector('[type="checkbox"]').checked && actionPanel().querySelector('textarea').value === '修正历史数量',
+    'Refreshing confirmation clears acknowledgement and preserves reason for review')
+  actionPanel().querySelector('[type="checkbox"]').click()
+  await nextTick()
+  await click('确认强制冲销', actionPanel())
+  await waitFor(() => !actionPanel() && drawer()?.textContent.includes('已按核对结果强制冲销'), 'A confirmed force reversal retains the document and returns to completion')
   await router.push({ name: inboundRoute, query: { documentId: '96' } })
   await waitFor(() => document.querySelector('.load-message[role="alert"]')?.textContent.includes('无权'), 'A notification must not bypass warehouse authorization')
   assert(!drawer() || !drawer().textContent.includes(completionDraft.documentNo) || !document.querySelector('.drawer-layer:not(.drawer-leave-active)'),
@@ -699,7 +837,7 @@ try {
     !button('重新启用', drawer()) && !button('删除', drawer()), 'Withdrawn receipts preserve source and cannot independently restart or be deleted')
   await click('关闭', drawer())
   await waitFor(() => !router.currentRoute.value.query.documentId, 'Closing notification details clears the consumed link')
-  result.checks.push('direct production completion and permission guards, source-first completion with expanded authorized details, regular collapsed source, safe source fallback, icon-only empty product cells, preserved hidden workshop, scoped notification, completion PUT then audit, withdrawn history')
+  result.checks.push('source-first authorized completion, safe source fallback and icon-only product cells; blank vs 0, reason, freeze/resume, read-only pending, withdraw, audit and reverse zero, forced reversal with refreshed preview, archived linked history')
 
   setPermissions(originalPermissions, { allStores: false, storeIds: [1], allWarehouses: false, warehouseIds: [11, 12, 14, 15] })
   const openReopened = async () => {
@@ -727,9 +865,11 @@ try {
   await nextTick()
   await click('移除附件 discard.pdf', sheet())
   await click('暂存草稿', sheet())
+  await waitFor(() => reopenedDraftPayload && sheet()?.textContent.includes('共享草稿已暂存'), 'Reopened document saves a shared draft')
+  await router.push({ name: inboundRoute })
   await waitList()
   await openReopened()
-  same(lineWarehouses(), ['', '14', '', '11'], 'Local drafts retain the reassigned and inherited warehouse choices')
+  same(lineWarehouses(), ['', '14', '', '11'], 'Shared drafts retain the reassigned and inherited warehouse choices')
   assert(sheet().textContent.includes('legacy.pdf') && sheet().textContent.includes('new.pdf'), 'Adding an attachment retains legacy attachments across draft restore')
   await click('提交审核', sheet())
   await waitList()

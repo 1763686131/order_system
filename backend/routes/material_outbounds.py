@@ -23,6 +23,7 @@ from utils.auth import (
 )
 from utils.db import get_db
 from utils.document_numbers import configured_document_number
+from utils.inventory_document_workflow import record_event, workflow_events
 from utils.system_settings import allow_negative_raw_material, attribute_stock_merged, stock_variant_id
 from utils.store_visibility import store_is_visible, store_visibility_sql
 from utils.notifications import create_audit_notifications, complete_audit_notifications
@@ -43,7 +44,10 @@ _QUANTITY_EPSILON = 0.0000001
 _DELETION_NOTIFICATION_TYPE = "material_outbound_delete"
 _FINISHED_COMPLETION_NOTIFICATION = "production_inbound_completion"
 _OUTBOUND_PAGE_PERMISSION = ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["material_outbounds"]
-_OUTBOUND_AUDIT_PERMISSION = ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["material_outbound"]
+_DELETE_APPROVAL_PERMISSION = 'admin.inventory.material_outbound.delete_approve'
+_PRODUCTION_PURPOSE = "production"
+_MATERIAL_ONLY_PURPOSE = "material-only"
+_POSTED_OUTBOUND_STATUSES = ("reviewed", "posted")
 material_outbound_event_subscribers = set()
 material_outbound_event_subscribers_lock = threading.Lock()
 
@@ -89,18 +93,19 @@ def _positive_number(value, label, allow_zero=False):
 
 def _parse_touch_produced_quantity(value):
     if value is None or (isinstance(value, str) and not value.strip()):
-        raise ValueError("请填写成品数量（kg）")
+        return 0.0
     if isinstance(value, bool) or (isinstance(value, str) and "_" in value):
-        raise ValueError("成品数量（kg）必须是有效数字")
+        raise ValueError("预计成品数量（kg）必须是有效数字")
     try:
-        quantity = float(value)
-    except (TypeError, ValueError, OverflowError):
-        raise ValueError("成品数量（kg）必须是有效数字")
-    if not isfinite(quantity):
-        raise ValueError("成品数量（kg）必须是有效数字")
-    if quantity <= 0:
-        raise ValueError("成品数量（kg）必须大于 0")
-    return quantity
+        decimal_quantity = Decimal(str(value))
+        quantity = float(decimal_quantity)
+    except (InvalidOperation, TypeError, ValueError, OverflowError):
+        raise ValueError("预计成品数量（kg）必须是有效数字") from None
+    if not isfinite(quantity) or (quantity == 0 and decimal_quantity != 0):
+        raise ValueError("预计成品数量（kg）必须是有效数字")
+    if quantity < 0:
+        raise ValueError("预计成品数量（kg）不能小于 0")
+    return quantity or 0.0
 
 
 def _touch_produced_quantity(document, linked_inbound):
@@ -116,6 +121,8 @@ def _touch_produced_quantity(document, linked_inbound):
         # Old drafts kept the touch entry here, but the former combined audit
         # could overwrite it with an actual receipt quantity.
         quantity = document["produced_quantity"]
+    if quantity is None:
+        return None
     try:
         return _parse_touch_produced_quantity(quantity)
     except ValueError:
@@ -127,8 +134,23 @@ def _finished_inbound_touch_remark(document, quantity):
         return ""
     decimal = Decimal(str(quantity)).normalize()
     amount = format(decimal, "f") if 1e-6 <= quantity < 1e21 else str(decimal).lower()
-    quantity_remark = f"成品数量：{amount} kg"
+    quantity_remark = f"预计成品数量：{amount} kg"
     return "｜".join(filter(None, (_text(document["remark"]), quantity_remark)))
+
+
+def _resolve_purpose(data, fallback=None):
+    # Keep accepting an explicit branch from clients using the former flag.
+    legacy = None
+    if "finishedLinked" in data:
+        if type(data["finishedLinked"]) is not bool:
+            raise ValueError("是否关联成品入库必须为布尔值")
+        legacy = _PRODUCTION_PURPOSE if data["finishedLinked"] else _MATERIAL_ONLY_PURPOSE
+    purpose = data.get("purpose", legacy if legacy is not None else fallback)
+    if purpose not in (_PRODUCTION_PURPOSE, _MATERIAL_ONLY_PURPOSE):
+        raise ValueError("请选择出库用途：生产领料或仅原材料出库")
+    if legacy is not None and purpose != legacy:
+        raise ValueError("出库用途与关联成品入库选项不一致")
+    return purpose
 
 
 def _optional_int(value, label):
@@ -429,7 +451,7 @@ def _serialize_item(row):
     return item
 
 
-def _serialize_document(conn, row, include_items=True, viewer=None):
+def _serialize_document(conn, row, include_items=True, viewer=None, include_workflow=False):
     document = dict(row)
     document["documentNo"] = document.pop("document_no", "")
     document["documentDate"] = document.pop("document_date", "")
@@ -461,16 +483,23 @@ def _serialize_document(conn, row, include_items=True, viewer=None):
     document["finishedWarehouseId"] = document.pop("finished_warehouse_id", None)
     document["finishedWarehouseName"] = document.pop("finished_warehouse_name", "") or ""
     document["finishedRemark"] = document.pop("finished_remark", "") or ""
-    document["finishedLinked"] = bool(document.pop("finished_linked", 1))
+    legacy_linked = bool(document.pop("finished_linked", 1))
+    purpose = document.get("purpose")
+    if purpose is None and document["status"] in _POSTED_OUTBOUND_STATUSES:
+        # Preserve already approved historical branches, but do not infer a
+        # decision for a legacy draft from its former default-on flag.
+        purpose = _PRODUCTION_PURPOSE if legacy_linked else _MATERIAL_ONLY_PURPOSE
+    document["purpose"] = purpose
+    document["finishedLinked"] = purpose == _PRODUCTION_PURPOSE
     document.pop("legacy_finished_lines", None)
     finished_inbound_status = ""
     actual_produced_quantity = 0.0
-    if document["finishedLinked"] and linked_inbound and "status" in linked_inbound.keys():
+    if linked_inbound and "status" in linked_inbound.keys():
         from routes.stock_inbounds import inbound_needs_completion
 
         finished_inbound_status = linked_inbound["status"]
         document["finishedInboundNeedsCompletion"] = inbound_needs_completion(conn, linked_inbound)
-        if finished_inbound_status in ("reviewed", "posted"):
+        if document["finishedLinked"] and finished_inbound_status in ("reviewed", "posted"):
             item_columns = {column["name"] for column in conn.execute("PRAGMA table_info(stock_inbound_items)")}
             if {"inbound_id", "received_qty"}.issubset(item_columns):
                 actual_produced_quantity = float(conn.execute(
@@ -480,12 +509,18 @@ def _serialize_document(conn, row, include_items=True, viewer=None):
     document["declaredProducedQuantity"] = declared_produced_quantity
     document["actualProducedQuantity"] = actual_produced_quantity
     document["finishedInboundStatus"] = finished_inbound_status
+    document["finishedInboundZeroProduction"] = bool(
+        linked_inbound and finished_inbound_status in ("reviewed", "posted")
+        and actual_produced_quantity == 0 and dict(linked_inbound).get("zero_reason")
+    )
     document["producedQuantity"] = (
         declared_produced_quantity if document["status"] == "draft" else actual_produced_quantity
     )
     requested_by = document.pop("delete_requested_by", None)
     document["deleteRequestedAt"] = document.pop("delete_requested_at", None)
-    can_manage_deletion = bool(viewer and _can_delete_outbound(viewer, row))
+    document["voidedAt"] = document.pop("voided_at", None)
+    document["voidedBy"] = document.pop("voided_by", None)
+    can_manage_deletion = bool(viewer and not document["voidedAt"] and _can_delete_outbound(viewer, row))
     can_request_deletion = can_manage_deletion and admin_permission_granted('admin.inventory.material_outbound.delete')
     deletion_pending = bool(document["deleteRequestedAt"])
     document["canRequestDeletion"] = can_request_deletion and not deletion_pending
@@ -493,8 +528,19 @@ def _serialize_document(conn, row, include_items=True, viewer=None):
         can_request_deletion and deletion_pending and requested_by == viewer["id"]
     )
     document["canApproveDeletion"] = bool(
-        can_manage_deletion and deletion_pending and admin_permission_granted('admin.inventory.material_outbound.delete_approve')
+        can_manage_deletion and deletion_pending and admin_permission_granted(_DELETE_APPROVAL_PERMISSION)
     )
+    document["canRejectDeletion"] = document["canApproveDeletion"]
+    if include_workflow:
+        events = workflow_events(conn, "material_outbound", row["id"])
+        document["workflowEvents"] = events
+        last_deletion_event = next((event for event in reversed(events) if event["action"] in (
+            "deletion_requested", "deletion_withdrawn", "deletion_rejected", "voided",
+        )), None)
+        document["deletionRejectionReason"] = (
+            last_deletion_event["reason"] if last_deletion_event and last_deletion_event["action"] == "deletion_rejected"
+            else ""
+        )
     document["updatedAt"] = document.pop("updated_at", None)
     if include_items:
         items = conn.execute(
@@ -687,6 +733,7 @@ def _resolve_draft_items(
 
 
 def _resolve_admin_document_values(conn, data):
+    purpose = _resolve_purpose(data)
     store_id = _optional_int(data.get("storeId"), "门店")
     warehouse_id = _optional_int(data.get("warehouseId"), "仓库")
     if not store_id or not warehouse_id:
@@ -714,6 +761,7 @@ def _resolve_admin_document_values(conn, data):
         "warehouse_id": warehouse_id,
         "warehouse_name": warehouse["name"] or "",
         "remark": _text(data.get("remark"), 200),
+        "purpose": purpose,
     }
 
 
@@ -806,9 +854,9 @@ def _insert_draft(conn, values):
         INSERT INTO material_outbounds (
             document_no, document_date, store_id, store_name,
             warehouse_id, warehouse_name, status, total_quantity,
-            produced_quantity, touch_produced_quantity, remark, source,
+            produced_quantity, touch_produced_quantity, remark, source, finished_linked,
             created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, 'touch', ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, 'touch', 0, ?, ?, ?)
         """,
         (
             f"TEMP-{now.replace('-', '').replace(':', '').replace(' ', '')}-{threading.get_ident()}",
@@ -949,8 +997,8 @@ def _insert_admin_draft(conn, values, items, document_date):
         INSERT INTO material_outbounds (
             document_no, document_date, store_id, store_name,
             warehouse_id, warehouse_name, status, total_quantity,
-            remark, source, created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, 'admin', ?, ?, ?)
+            remark, source, purpose, finished_linked, created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, 'admin', ?, ?, ?, ?, ?)
         """,
         (
             f"TEMP-{now.replace('-', '').replace(':', '').replace(' ', '')}-{threading.get_ident()}",
@@ -961,6 +1009,8 @@ def _insert_admin_draft(conn, values, items, document_date):
             values["warehouse_name"],
             sum(item["quantity"] for item in items),
             values["remark"],
+            values["purpose"],
+            int(values["purpose"] == _PRODUCTION_PURPOSE),
             _operator(conn),
             now,
             now,
@@ -992,6 +1042,7 @@ def _post_inventory(conn, document, item):
         FROM stock_balances AS balance
         LEFT JOIN stock_movements AS movement
           ON movement.movement_type = 'in'
+         AND movement.source_type <> 'material_outbound_reversal'
          AND movement.product_type = balance.product_type
          AND movement.product_id = balance.product_id
          AND COALESCE(movement.variant_id, 0) = COALESCE(balance.variant_id, 0)
@@ -1132,24 +1183,42 @@ def _post_inventory(conn, document, item):
     )
 
 
-def _reverse_inventory(conn, document):
-    movements = conn.execute(
-        """
-        SELECT * FROM stock_movements
-        WHERE movement_type = 'out'
-          AND receipt_type = 'raw-material'
-          AND source_document_id = ?
-          AND source_document_no = ?
-          AND source_type IN ('material_outbound', 'legacy')
-        ORDER BY id
+def _outbound_movements(conn, document, *, active_only=True):
+    active = """
+        AND NOT EXISTS (
+            SELECT 1 FROM stock_movements AS reversal
+            WHERE reversal.reversal_of_movement_id = original.id
+        )
+    """ if active_only else ""
+    return conn.execute(
+        f"""
+        SELECT original.* FROM stock_movements AS original
+        WHERE original.movement_type = 'out'
+          AND original.receipt_type = 'raw-material' AND original.product_type = 'raw-material'
+          AND original.source_document_id = ?
+          AND original.source_document_no = ?
+          AND original.source_type IN ('material_outbound', 'legacy')
+          {active}
+        ORDER BY original.id
         """,
         (document["id"], document["document_no"]),
     ).fetchall()
+
+
+def _reverse_inventory(conn, document, *, preserve_snapshots=False):
+    movements = _outbound_movements(conn, document)
     if not movements:
         raise ValueError("该出库单没有对应的库存流水，无法反审核")
 
     now = _now()
     for movement in movements:
+        quantity = float(movement["quantity"])
+        if not isfinite(quantity) or quantity <= 0:
+            raise ValueError("原材料出库流水数量异常，无法冲销")
+        scope = (
+            movement["product_type"], movement["product_id"], movement["variant_id"] or 0,
+            movement["warehouse_id"], movement["store_id"], movement["bin_code"] or "", movement["batch_no"] or "",
+        )
         conn.execute(
             """
             INSERT INTO stock_balances (
@@ -1160,37 +1229,27 @@ def _reverse_inventory(conn, document):
             DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity,
                           updated_at = excluded.updated_at
             """,
-            (
-                movement["product_type"],
-                movement["product_id"],
-                movement["variant_id"] or 0,
-                movement["warehouse_id"],
-                movement["store_id"],
-                movement["bin_code"] or "",
-                movement["batch_no"] or "",
-                float(movement["quantity"] or 0),
-                now,
-            ),
+            (*scope, quantity, now),
         )
-    conn.execute(
-        """
-        DELETE FROM stock_movements
-        WHERE movement_type = 'out'
-          AND receipt_type = 'raw-material'
-          AND source_document_id = ?
-          AND source_document_no = ?
-          AND source_type IN ('material_outbound', 'legacy')
-        """,
-        (document["id"], document["document_no"]),
-    )
-
-    conn.execute(
-        """
-        UPDATE material_outbound_items SET stock_before = NULL, stock_after = NULL
-        WHERE outbound_id = ?
-        """,
-        (document["id"],),
-    )
+        conn.execute(
+            """
+            INSERT INTO stock_movements (
+                movement_type, receipt_type, source_type, source_document_id,
+                source_document_no, source_item_id, product_type, product_id, variant_id,
+                warehouse_id, store_id, bin_code, batch_no, quantity, created_at, reversal_of_movement_id
+            ) VALUES ('in', 'raw-material', 'material_outbound_reversal', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (document["id"], document["document_no"], movement["source_item_id"],
+             *scope, quantity, now, movement["id"]),
+        )
+    if not preserve_snapshots:
+        conn.execute(
+            """
+            UPDATE material_outbound_items SET stock_before = NULL, stock_after = NULL
+            WHERE outbound_id = ?
+            """,
+            (document["id"],),
+        )
 
 
 def _linked_finished_inbound(conn, document, *, strict=False):
@@ -1276,7 +1335,7 @@ def _create_finished_inbound_draft(conn, document, touch_produced_quantity):
             UPDATE stock_inbounds SET warehouse_id = ?, status = 'draft', needs_completion = 1,
                 source_material_outbound_id = ?,
                 source_material_outbound_no = COALESCE(NULLIF(source_material_outbound_no, ''), ?),
-                posted_at = NULL, updated_at = ?, version = version + 1
+                posted_at = NULL, submitted_by = NULL, submitted_at = NULL, updated_at = ?, version = version + 1
             WHERE id = ?
             """,
             (warehouse_id, document["id"], document["document_no"], now, inbound_id),
@@ -1317,6 +1376,8 @@ def _create_finished_inbound_draft(conn, document, touch_produced_quantity):
     inbound = conn.execute(
         "SELECT * FROM stock_inbounds WHERE id = ?", (inbound_id,),
     ).fetchone()
+    record_event(conn, "stock_inbound", inbound_id, "source-audited", version=inbound["version"],
+                 snapshot={"sourceMaterialOutboundId": document["id"], "sourceMaterialOutboundNo": document["document_no"]})
     create_audit_notifications(
         conn,
         _FINISHED_COMPLETION_NOTIFICATION,
@@ -1331,7 +1392,7 @@ def _create_finished_inbound_draft(conn, document, touch_produced_quantity):
     return inbound
 
 
-def _reverse_finished_inbound(conn, document):
+def _reverse_finished_inbound(conn, document, *, source_voided=False):
     from routes.stock_inbounds import _inbound_has_stock_movements
 
     inbound = _linked_finished_inbound(conn, document, strict=True)
@@ -1344,17 +1405,21 @@ def _reverse_finished_inbound(conn, document):
     if _inbound_has_stock_movements(conn, inbound):
         raise ValueError("关联的成品入库单仍有库存流水，不能撤回")
     inbound_id = inbound["id"]
-    conn.execute(
+    changed = conn.execute(
         """
-        UPDATE stock_inbounds SET status = 'cancelled', posted_at = NULL,
+        UPDATE stock_inbounds SET status = 'cancelled', posted_at = NULL, submitted_by = NULL, submitted_at = NULL,
             source_material_outbound_id = ?,
             source_material_outbound_no = COALESCE(NULLIF(source_material_outbound_no, ''), ?),
             updated_at = ?, version = version + 1
-        WHERE id = ? AND (status <> 'cancelled'
+        WHERE id = ? AND (status <> 'cancelled' OR ?
             OR source_material_outbound_id IS NULL OR COALESCE(source_material_outbound_no, '') = '')
         """,
-        (document["id"], document["document_no"], _now(), inbound_id),
+        (document["id"], document["document_no"], _now(), inbound_id, int(source_voided)),
     )
+    if changed.rowcount:
+        record_event(conn, "stock_inbound", inbound_id, "source-voided" if source_voided else "source-withdrawn",
+                     version=inbound["version"] + 1,
+                     snapshot={"sourceMaterialOutboundId": document["id"], "sourceMaterialOutboundNo": document["document_no"]})
     _complete_finished_inbound_notifications(conn, inbound_id)
 
 
@@ -1402,15 +1467,56 @@ def _broadcast_deletion_changes(ids, action):
         broadcast_material_outbound_event("batch-changed")
 
 
+def _outbound_workflow_snapshot(conn, document):
+    return {
+        "documentNo": document["document_no"], "status": document["status"], "purpose": document["purpose"],
+        "storeId": document["store_id"], "warehouseId": document["warehouse_id"], "remark": document["remark"],
+        "auditedBy": document["audited_by"], "auditedAt": document["audited_at"],
+        "items": [dict(item) for item in conn.execute(
+            """
+            SELECT id, line_no, product_id, product_code, product_name, variant_id, variant_name,
+                   quantity, remark, stock_before, stock_after
+            FROM material_outbound_items WHERE outbound_id = ? ORDER BY line_no, id
+            """,
+            (document["id"],),
+        )],
+    }
+
+
 def _delete_document(conn, document, *, reverse_stock=False):
-    _reverse_finished_inbound(conn, document)
-    if reverse_stock:
-        _reverse_inventory(conn, document)
+    if document["voided_at"]:
+        raise ValueError("已作废留档的出库单不能再删除")
     outbound_id = document["id"]
+    if not reverse_stock and _outbound_movements(conn, document):
+        raise ValueError("出库单仍有未冲销的库存流水，不能删除")
+    archive = reverse_stock or bool(
+        _outbound_movements(conn, document, active_only=False)
+        or _linked_finished_inbound(conn, document)
+        or document["audited_at"]
+    )
+    _reverse_finished_inbound(conn, document, source_voided=archive)
+    if archive:
+        snapshot = _outbound_workflow_snapshot(conn, document)
+        if reverse_stock:
+            _reverse_inventory(conn, document, preserve_snapshots=True)
+        now = _now()
+        conn.execute(
+            """
+            UPDATE material_outbounds SET status = 'cancelled', voided_at = ?, voided_by = ?, purpose = COALESCE(purpose, ?),
+                delete_requested_by = NULL, delete_requested_at = NULL, updated_at = ?, version = version + 1
+            WHERE id = ?
+            """,
+            (now, _operator(conn),
+             (_PRODUCTION_PURPOSE if document["finished_linked"] else _MATERIAL_ONLY_PURPOSE) if reverse_stock else None,
+             now, outbound_id),
+        )
+        record_event(conn, "material_outbound", outbound_id, "voided", snapshot=snapshot)
+    else:
+        conn.execute("DELETE FROM material_outbound_items WHERE outbound_id = ?", (outbound_id,))
+        conn.execute("DELETE FROM material_outbounds WHERE id = ?", (outbound_id,))
     complete_audit_notifications(conn, "material_outbound", outbound_id)
     complete_audit_notifications(conn, _DELETION_NOTIFICATION_TYPE, outbound_id)
-    conn.execute("DELETE FROM material_outbound_items WHERE outbound_id = ?", (outbound_id,))
-    conn.execute("DELETE FROM material_outbounds WHERE id = ?", (outbound_id,))
+    return "voided" if archive else "deleted"
 
 
 @material_outbounds_bp.route("/material-outbound-settings", methods=["GET"])
@@ -1586,7 +1692,7 @@ def get_material_outbound(outbound_id):
             return jsonify({"success": False, "message": "所属门店已停用"}), 404
         if admin_view and not _can_delete_outbound(viewer, row):
             return _deletion_forbidden()
-        return jsonify(_serialize_document(conn, row, viewer=viewer))
+        return jsonify(_serialize_document(conn, row, viewer=viewer, include_workflow=admin_view))
 
 
 @material_outbounds_bp.route("/material-outbounds/admin", methods=["POST"])
@@ -1594,6 +1700,8 @@ def get_material_outbound(outbound_id):
 def create_admin_material_outbound():
     data = request.get_json(silent=True) or {}
     try:
+        if not isinstance(data, dict):
+            raise ValueError("原材料出库参数无效")
         with _write_lock:
             with get_db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -1718,8 +1826,11 @@ def update_material_outbound(outbound_id):
                 if not _can_delete_outbound(get_current_user(), row):
                     return _deletion_forbidden()
                 touch_produced_quantity = None
+                purpose = row["purpose"]
                 if row["source"] == "touch" and "producedQuantity" in data:
                     touch_produced_quantity = _parse_touch_produced_quantity(data["producedQuantity"])
+                if row["source"] == "admin":
+                    purpose = _resolve_purpose(data, fallback=purpose)
                 old_items = conn.execute(
                     """
                     SELECT * FROM material_outbound_items
@@ -1766,9 +1877,10 @@ def update_material_outbound(outbound_id):
                     """
                     UPDATE material_outbounds SET
                         document_date = ?, store_id = ?, store_name = ?, warehouse_id = ?,
-                        warehouse_name = ?, total_quantity = ?, remark = ?,
+                        warehouse_name = ?, total_quantity = ?, remark = ?, purpose = ?,
+                        finished_linked = CASE WHEN ? IS NULL THEN finished_linked ELSE ? END,
                         touch_produced_quantity = COALESCE(?, touch_produced_quantity),
-                        produced_quantity = COALESCE(?, produced_quantity), updated_at = ?
+                        produced_quantity = COALESCE(?, produced_quantity), updated_at = ?, version = version + 1
                     WHERE id = ?
                     """,
                     (
@@ -1779,6 +1891,9 @@ def update_material_outbound(outbound_id):
                         values["warehouse_name"],
                         total_quantity,
                         values["remark"],
+                        purpose,
+                        purpose,
+                        int(purpose == _PRODUCTION_PURPOSE),
                         touch_produced_quantity,
                         touch_produced_quantity,
                         _now(),
@@ -1823,10 +1938,12 @@ def audit_material_outbound(outbound_id):
     data = request.get_json(silent=True)
     if data is None:
         data = {}
-    if not isinstance(data, dict) or (
-        "finishedLinked" in data and type(data["finishedLinked"]) is not bool
-    ):
-        return jsonify({"success": False, "message": "是否关联成品入库必须为布尔值"}), 400
+    try:
+        if not isinstance(data, dict):
+            raise ValueError("原材料出库参数无效")
+        purpose = _resolve_purpose(data)
+    except ValueError as exc:
+        return jsonify({"success": False, "message": str(exc)}), 400
     try:
         with _write_lock:
             with get_db() as conn:
@@ -1839,32 +1956,21 @@ def audit_material_outbound(outbound_id):
                     return jsonify(
                         {"success": False, "message": "原材料出库单不存在"}
                     ), 404
-                if document["status"] != "draft":
-                    return jsonify(
-                        {"success": False, "message": "只有草稿状态可以审核"}
-                    ), 409
                 if not all(can_access_scope(get_current_user(), scope_type, scope_id) for scope_type, scope_id in _outbound_scope(document)):
                     return _deletion_forbidden()
+                if "version" in data and (type(data["version"]) is not int or data["version"] != document["version"]):
+                    return jsonify({"success": False, "code": "OUTBOUND_VERSION_CONFLICT",
+                                    "message": "出库单已更新，请重新核对明细和用途后再审核"}), 409
+                if document["status"] != "draft":
+                    return jsonify({"success": False, "message": "只有草稿状态可以审核"}), 409
                 touch_produced_quantity = None
                 if document["source"] == "touch":
                     touch_produced_quantity = _touch_produced_quantity(
                         document, _linked_finished_inbound(conn, document)
                     )
                     if touch_produced_quantity is None:
-                        raise ValueError("请先在「修改草稿」中补录大于 0 的成品数量（kg）")
-                movement_exists = conn.execute(
-                    """
-                    SELECT 1 FROM stock_movements
-                    WHERE movement_type = 'out'
-                      AND receipt_type = 'raw-material'
-                      AND source_document_id = ?
-                      AND source_document_no = ?
-                      AND source_type IN ('material_outbound', 'legacy')
-                    LIMIT 1
-                    """,
-                    (outbound_id, document["document_no"]),
-                ).fetchone()
-                if movement_exists:
+                        touch_produced_quantity = 0.0
+                if _outbound_movements(conn, document):
                     return jsonify(
                         {"success": False, "message": "该单据已存在库存流水"}
                     ), 409
@@ -1878,7 +1984,7 @@ def audit_material_outbound(outbound_id):
                 ).fetchall()
                 if not items:
                     raise ValueError("出库单没有原材料明细")
-                finished_linked = data.get("finishedLinked", bool(document["finished_linked"]))
+                finished_linked = purpose == _PRODUCTION_PURPOSE
                 for item in items:
                     _post_inventory(conn, document, item)
                 finished_inbound = None
@@ -1893,8 +1999,8 @@ def audit_material_outbound(outbound_id):
                     UPDATE material_outbounds SET
                         status = 'reviewed', audited_by = ?,
                         audited_at = ?, finished_inbound_id = COALESCE(?, finished_inbound_id),
-                        finished_linked = ?,
-                        touch_produced_quantity = COALESCE(?, touch_produced_quantity), updated_at = ?
+                        finished_linked = ?, purpose = ?,
+                        touch_produced_quantity = COALESCE(?, touch_produced_quantity), updated_at = ?, version = version + 1
                     WHERE id = ?
                     """,
                     (
@@ -1902,6 +2008,7 @@ def audit_material_outbound(outbound_id):
                         now,
                         finished_inbound["id"] if finished_inbound else None,
                         1 if finished_linked else 0,
+                        purpose,
                         touch_produced_quantity,
                         now,
                         outbound_id,
@@ -1911,6 +2018,9 @@ def audit_material_outbound(outbound_id):
                     "SELECT * FROM material_outbounds WHERE id = ?",
                     (outbound_id,),
                 ).fetchone()
+                snapshot = _outbound_workflow_snapshot(conn, updated)
+                snapshot["previousPurpose"] = document["purpose"]
+                record_event(conn, "material_outbound", outbound_id, "audited", version=updated["version"], snapshot=snapshot)
                 complete_audit_notifications(conn, "material_outbound", outbound_id)
                 material_outbound = _serialize_document(conn, updated)
                 conn.commit()
@@ -1957,7 +2067,7 @@ def reverse_audit_material_outbound(outbound_id):
                     return jsonify(
                         {"success": False, "message": "原材料出库单不存在"}
                     ), 404
-                if document["status"] != "reviewed":
+                if document["status"] not in _POSTED_OUTBOUND_STATUSES:
                     return jsonify(
                         {"success": False, "message": "当前单据未审核"}
                     ), 409
@@ -1965,6 +2075,7 @@ def reverse_audit_material_outbound(outbound_id):
                     return _deletion_forbidden()
                 if document["delete_requested_at"]:
                     return jsonify({"success": False, "message": "单据正在删除审核中，不能反审核"}), 409
+                snapshot = _outbound_workflow_snapshot(conn, document)
                 _reverse_finished_inbound(conn, document)
                 _reverse_inventory(conn, document)
                 now = _now()
@@ -1972,7 +2083,7 @@ def reverse_audit_material_outbound(outbound_id):
                     """
                     UPDATE material_outbounds SET
                         status = 'draft', audited_by = NULL,
-                        audited_at = NULL, updated_at = ?
+                        audited_at = NULL, updated_at = ?, version = version + 1
                     WHERE id = ?
                     """,
                     (now, outbound_id),
@@ -1981,13 +2092,14 @@ def reverse_audit_material_outbound(outbound_id):
                     "SELECT * FROM material_outbounds WHERE id = ?",
                     (outbound_id,),
                 ).fetchone()
+                record_event(conn, "material_outbound", outbound_id, "reversed", version=updated["version"], snapshot=snapshot)
                 create_audit_notifications(
                     conn,
                     "material_outbound",
                     outbound_id,
                     updated["document_no"],
                     f"原材料出库单 {updated['document_no']} 已反审核，请重新审核。",
-                    event_version=f"reverse:{now}",
+                    event_version=f"reverse:{uuid4().hex}",
                 )
                 material_outbound = _serialize_document(conn, updated)
                 conn.commit()
@@ -2029,27 +2141,27 @@ def cancel_material_outbound(outbound_id):
                 ), 404
             if not _can_delete_outbound(get_current_user(), document):
                 return _deletion_forbidden()
-            if document["status"] == "reviewed":
+            if document["status"] in _POSTED_OUTBOUND_STATUSES:
                 return jsonify(
                     {"success": False, "message": "已审核单据需要提交删除申请"}
                 ), 409
             if document["status"] == "cancelled":
                 if not admin_permission_granted('admin.inventory.material_outbound.delete'):
                     return jsonify({'success': False, 'message': '没有删除原材料出库单的权限'}), 403
-                _delete_document(conn, document)
+                action = _delete_document(conn, document)
                 conn.commit()
                 broadcast_material_outbound_event(
-                    "deleted",
+                    action,
                     outbound_id=outbound_id,
                 )
-                return jsonify({"success": True, "message": "已作废单据已删除"})
+                return jsonify({"success": True, "message": "单据已作废留档" if action == "voided" else "已作废单据已删除"})
             if not admin_permission_granted('admin.inventory.material_outbound.cancel'):
                 return jsonify({'success': False, 'message': '没有作废原材料出库单的权限'}), 403
             _reverse_finished_inbound(conn, document)
             conn.execute(
                 """
                 UPDATE material_outbounds
-                SET status = 'cancelled', updated_at = ?
+                SET status = 'cancelled', updated_at = ?, version = version + 1
                 WHERE id = ?
                 """,
                 (_now(), outbound_id),
@@ -2091,24 +2203,27 @@ def request_material_outbound_deletion():
             if any(not _can_delete_outbound(user, doc) for doc in documents):
                 return _deletion_forbidden()
             for document in documents:
+                if document["voided_at"]:
+                    raise ValueError(f"单据 {document['document_no']} 已作废留档，不能再删除")
                 if document["delete_requested_at"]:
                     raise ValueError(f"单据 {document['document_no']} 已提交删除申请")
-                if document["status"] not in ("draft", "cancelled", "reviewed") or (
-                    (document["status"] == "reviewed") != (document["id"] in reviewed_ids)
+                if document["status"] not in ("draft", "cancelled", *_POSTED_OUTBOUND_STATUSES) or (
+                    (document["status"] in _POSTED_OUTBOUND_STATUSES) != (document["id"] in reviewed_ids)
                 ):
                     raise ValueError(f"单据 {document['document_no']} 状态已变化，请刷新后重试")
 
             now = _now()
             request_version = uuid4().hex
+            changes = {"deleted": [], "voided": [], "deletion-requested": []}
             for document in documents:
                 outbound_id = document["id"]
                 if outbound_id not in reviewed_ids:
-                    _delete_document(conn, document)
+                    changes[_delete_document(conn, document)].append(outbound_id)
                     continue
                 conn.execute(
                     """
                     UPDATE material_outbounds
-                    SET delete_requested_by = ?, delete_requested_at = ?, updated_at = ?
+                    SET delete_requested_by = ?, delete_requested_at = ?, updated_at = ?, version = version + 1
                     WHERE id = ?
                     """,
                     (user["id"], now, now, outbound_id),
@@ -2122,9 +2237,11 @@ def request_material_outbound_deletion():
                 )
                 if not notified:
                     raise ValueError(f"单据 {document_no} 没有可处理删除申请的管理员，请检查审核权限和门店、仓库范围")
+                record_event(conn, "material_outbound", outbound_id, "deletion_requested")
+                changes["deletion-requested"].append(outbound_id)
             conn.commit()
-            action = "deletion-requested" if reviewed_ids else "deleted"
-            _broadcast_deletion_changes(ids, action)
+            for action, changed_ids in changes.items():
+                _broadcast_deletion_changes(changed_ids, action)
     except ValueError as exc:
         return jsonify({"success": False, "message": str(exc)}), 409
     except Exception:
@@ -2132,8 +2249,9 @@ def request_material_outbound_deletion():
         return jsonify({"success": False, "message": "提交删除失败，请重试"}), 500
     return jsonify({
         "success": True,
-        "deletedCount": len(ids) - len(reviewed_ids),
-        "requestedCount": len(reviewed_ids),
+        "deletedCount": len(changes["deleted"]),
+        "voidedCount": len(changes["voided"]),
+        "requestedCount": len(changes["deletion-requested"]),
     })
 
 
@@ -2158,20 +2276,54 @@ def withdraw_material_outbound_deletion(outbound_id):
         conn.execute(
             """
             UPDATE material_outbounds
-            SET delete_requested_by = NULL, delete_requested_at = NULL, updated_at = ?
+            SET delete_requested_by = NULL, delete_requested_at = NULL, updated_at = ?, version = version + 1
             WHERE id = ?
             """,
             (_now(), outbound_id),
         )
         complete_audit_notifications(conn, _DELETION_NOTIFICATION_TYPE, outbound_id)
+        record_event(conn, "material_outbound", outbound_id, "deletion_withdrawn")
         conn.commit()
         broadcast_material_outbound_event("deletion-withdrawn", outbound_id=outbound_id)
     return jsonify({"success": True, "message": "已撤销删除申请"})
 
 
+@material_outbounds_bp.route("/material-outbounds/<int:outbound_id>/deletion-rejection", methods=["POST"])
+@require_admin_permission(_OUTBOUND_PAGE_PERMISSION)
+@require_admin_permission(_DELETE_APPROVAL_PERMISSION)
+def reject_material_outbound_deletion(outbound_id):
+    data = request.get_json(silent=True)
+    value = data.get("reason") if isinstance(data, dict) else None
+    reason = _text(value, 500) if isinstance(value, str) else ""
+    if not reason:
+        return jsonify({"success": False, "message": "请填写驳回删除的原因"}), 400
+
+    with _write_lock, get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        document = conn.execute("SELECT * FROM material_outbounds WHERE id = ?", (outbound_id,)).fetchone()
+        if not document:
+            return jsonify({"success": False, "message": "原材料出库单不存在"}), 404
+        if not _can_delete_outbound(get_current_user(), document):
+            return _deletion_forbidden()
+        if document["status"] not in _POSTED_OUTBOUND_STATUSES or not document["delete_requested_at"]:
+            return jsonify({"success": False, "message": "删除申请已处理"}), 409
+        conn.execute(
+            """
+            UPDATE material_outbounds SET delete_requested_by = NULL, delete_requested_at = NULL, updated_at = ?, version = version + 1
+            WHERE id = ?
+            """,
+            (_now(), outbound_id),
+        )
+        complete_audit_notifications(conn, _DELETION_NOTIFICATION_TYPE, outbound_id)
+        record_event(conn, "material_outbound", outbound_id, "deletion_rejected", reason=reason)
+        conn.commit()
+        broadcast_material_outbound_event("deletion-rejected", outbound_id=outbound_id)
+    return jsonify({"success": True, "message": "已驳回删除申请", "reason": reason})
+
+
 @material_outbounds_bp.route("/material-outbounds/deletion-approvals", methods=["POST"])
 @require_admin_permission(_OUTBOUND_PAGE_PERMISSION)
-@require_admin_permission('admin.inventory.material_outbound.delete_approve')
+@require_admin_permission(_DELETE_APPROVAL_PERMISSION)
 def approve_material_outbound_deletion():
     try:
         ids = _deletion_ids(request.get_json(silent=True))
@@ -2189,20 +2341,20 @@ def approve_material_outbound_deletion():
                 return _deletion_forbidden()
             for document in documents:
                 document_no = document["document_no"]
-                if document["status"] != "reviewed" or not document["delete_requested_at"]:
+                if document["status"] not in _POSTED_OUTBOUND_STATUSES or not document["delete_requested_at"]:
                     raise ValueError(f"单据 {document_no} 不在删除审核中，请刷新后重试")
                 try:
                     _delete_document(conn, document, reverse_stock=True)
                 except ValueError as exc:
-                    raise ValueError(f"单据 {document_no} 无法删除：{exc}") from exc
+                    raise ValueError(f"单据 {document_no} 无法作废：{exc}") from exc
             conn.commit()
-            _broadcast_deletion_changes(ids, "deleted")
+            _broadcast_deletion_changes(ids, "voided")
     except ValueError as exc:
         return jsonify({"success": False, "message": str(exc)}), 409
     except Exception:
         current_app.logger.exception("Failed to approve material outbound deletion")
         return jsonify({"success": False, "message": "删除审核失败，请重试"}), 500
-    return jsonify({"success": True, "deletedCount": len(ids)})
+    return jsonify({"success": True, "voidedCount": len(ids)})
 
 
 @material_outbounds_bp.route(
@@ -2228,11 +2380,13 @@ def restart_material_outbound(outbound_id):
                 ), 409
             if not _can_delete_outbound(get_current_user(), document):
                 return _deletion_forbidden()
+            if document["voided_at"]:
+                return jsonify({"success": False, "message": "已作废留档的出库单不能重新启用"}), 409
             now = _now()
             conn.execute(
                 """
                 UPDATE material_outbounds
-                SET status = 'draft', updated_at = ?
+                SET status = 'draft', updated_at = ?, version = version + 1
                 WHERE id = ?
                 """,
                 (now, outbound_id),

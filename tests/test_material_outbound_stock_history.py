@@ -46,7 +46,12 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
                 variant_id INTEGER NOT NULL DEFAULT 0,
                 store_id INTEGER NOT NULL, bin_code TEXT, batch_no TEXT,
                 quantity REAL NOT NULL, unit_price REAL, tax_rate REAL,
-                total_amount REAL, created_at TEXT
+                total_amount REAL, created_at TEXT, reversal_of_movement_id INTEGER UNIQUE
+            );
+            CREATE TABLE inventory_document_workflow (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, document_type TEXT, document_id INTEGER,
+                action TEXT, actor_id INTEGER, actor TEXT, reason TEXT, version INTEGER,
+                snapshot_json TEXT, created_at TEXT
             );
             CREATE TABLE stores (id INTEGER PRIMARY KEY, name TEXT, status TEXT);
             CREATE TABLE warehouses (id INTEGER PRIMARY KEY, name TEXT, store_id INTEGER);
@@ -142,7 +147,7 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
     def audit(self, document_id, expected=200):
         response = self.client.post(
             f"/api/material-outbounds/{document_id}/audit",
-            json={"stockAfter": 9999, "items": [{"stockAfter": 9999}]},
+            json={"purpose": "material-only", "stockAfter": 9999, "items": [{"stockAfter": 9999}]},
         )
         self.assertEqual(response.status_code, expected, response.get_json())
         return response.get_json()
@@ -153,7 +158,7 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
         self.assertIs(response.get_json()["data"]["allowNegativeRawMaterial"], enabled)
 
     def document(self, document_id):
-        response = self.client.get(f"/api/material-outbounds/{document_id}")
+        response = self.client.get(f"/api/material-outbounds/{document_id}", query_string={"view": "admin"})
         self.assertEqual(response.status_code, 200, response.get_json())
         return response.get_json()
 
@@ -223,18 +228,24 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
             self.audit(latest)
         self.assertEqual(self.snapshots(latest), [(2470, 1708)])
 
-        response = self.client.delete(f"/api/material-outbounds/{reversed_outbound}/audit")
+        with patch("routes.material_outbounds._now", return_value="2026-12-31 12:00:00"):
+            response = self.client.delete(f"/api/material-outbounds/{reversed_outbound}/audit")
         self.assertEqual(response.status_code, 200, response.get_json())
         self.assertEqual(self.balance(), 3525.5)
         # The document still records its original audit result, but the detail
         # ledger must reconcile to today's stock after the rollback.
         self.assertEqual(self.snapshots(latest), [(2470, 1708)])
         rows = self.movements(warehouseId=1, storeId=1)
-        self.assertEqual([row["balanceAfter"] for row in rows], [
-            3525.5, -344.5, -2162, -1400, -900, -500,
-        ])
-        self.assertEqual(rows[0]["documentNo"], "RK20261126065")
-        self.assertEqual(rows[0]["balanceAfter"] - rows[0]["quantity"], -344.5)
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(rows[0]["sourceType"], "material_outbound_reversal")
+        self.assertEqual(rows[0]["balanceAfter"], 3525.5)
+        self.assertEqual(rows[0]["quantity"], 1817.5)
+        originals = [row for row in rows if row["sourceDocumentId"] == reversed_outbound
+                     and row["sourceType"] == "material_outbound"]
+        self.assertEqual([(row["movementType"], row["quantity"]) for row in originals], [("out", 1817.5)])
+        for newer, older in zip(rows, rows[1:]):
+            change = newer["quantity"] if newer["movementType"] == "in" else -newer["quantity"]
+            self.assertEqual(newer["balanceAfter"] - change, older["balanceAfter"])
         self.assertEqual(self.movements(limit=1)[0]["balanceAfter"], 3525.5)
 
     def test_movement_detail_reconstructs_legacy_balances_by_location(self):
@@ -353,6 +364,60 @@ class MaterialOutboundStockHistoryTests(unittest.TestCase):
         self.assertEqual(self.balance(), 150)
         self.audit(document_id)
         self.assertEqual(self.snapshots(document_id), [(150, 130)])
+        self.assertEqual(self.client.delete(f"/api/material-outbounds/{document_id}/audit").status_code, 200)
+        self.assertEqual(self.balance(), 150)
+        movements = self.conn.execute("""
+            SELECT id, source_type, quantity, reversal_of_movement_id FROM stock_movements ORDER BY id
+        """).fetchall()
+        self.assertEqual([(row[1], row[2], row[3]) for row in movements], [
+            ("material_outbound", 20, None), ("material_outbound_reversal", 20, movements[0][0]),
+            ("material_outbound", 20, None), ("material_outbound_reversal", 20, movements[2][0]),
+        ])
+        self.assertEqual([event["action"] for event in self.document(document_id)["workflowEvents"]],
+                         ["audited", "reversed", "audited", "reversed"])
+
+    def test_delete_rejection_and_approval_leave_trace_and_preserve_stock_snapshots(self):
+        self.add_stock(30, batch="original batch")
+        document_id = self.draft([(1, 10)])
+        self.audit(document_id)
+        request_path = "/api/material-outbounds/deletion-requests"
+        approve_path = "/api/material-outbounds/deletion-approvals"
+        rejection_path = f"/api/material-outbounds/{document_id}/deletion-rejection"
+        body = {"ids": [document_id], "reviewedIds": [document_id]}
+        self.assertEqual(self.client.post(request_path, json=body).get_json()["requestedCount"], 1)
+        self.assertIsNotNone(self.document(document_id)["deleteRequestedAt"])
+        self.assertEqual(self.client.post(rejection_path, json={"reason": " "}).status_code, 400)
+        self.assertEqual(self.client.post(rejection_path, json={"reason": "仍需领料"}).status_code, 200)
+        record = self.document(document_id)
+        self.assertIsNone(record["deleteRequestedAt"])
+        self.assertEqual(record["deletionRejectionReason"], "仍需领料")
+        self.assertEqual(self.balance(), 20)
+
+        self.assertEqual(self.client.post(request_path, json=body).status_code, 200)
+        approval = self.client.post(approve_path, json={"ids": [document_id]})
+        self.assertEqual(approval.status_code, 200, approval.get_json())
+        self.assertEqual(approval.get_json()["voidedCount"], 1)
+        record = self.document(document_id)
+        self.assertEqual((record["status"], record["voidedBy"]), ("cancelled", "Reviewer"))
+        self.assertIsNotNone(record["voidedAt"])
+        self.assertFalse(record["canRequestDeletion"])
+        self.assertEqual(self.snapshots(document_id), [(30, 20)])
+        self.assertEqual(self.balance(), 30)
+        self.assertEqual([event["action"] for event in record["workflowEvents"]],
+                         ["audited", "deletion_requested", "deletion_rejected", "deletion_requested", "voided"])
+        self.assertEqual(self.client.post(f"/api/material-outbounds/{document_id}/restart").status_code, 409)
+        self.assertEqual(self.client.delete(f"/api/material-outbounds/{document_id}").status_code, 409)
+
+    def test_previously_reversed_draft_archives_without_another_stock_change(self):
+        self.add_stock(30, batch="retained")
+        document_id = self.draft([(1, 10)])
+        self.audit(document_id)
+        self.assertEqual(self.client.delete(f"/api/material-outbounds/{document_id}/audit").status_code, 200)
+        result = self.client.post("/api/material-outbounds/deletion-requests", json={"ids": [document_id], "reviewedIds": []})
+        self.assertEqual((result.get_json()["voidedCount"], result.get_json()["deletedCount"]), (1, 0))
+        self.assertEqual(self.balance(), 30)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM stock_movements").fetchone()[0], 2)
+        self.assertIsNotNone(self.document(document_id)["voidedAt"])
 
     def test_failed_later_line_rolls_back_deductions_and_snapshots(self):
         self.set_negative_stock(False)

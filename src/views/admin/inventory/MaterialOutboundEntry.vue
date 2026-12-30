@@ -46,6 +46,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import request from '@/api/request'
 import InventoryDocumentEditor from '@/components/admin/inventory/InventoryDocumentEditor.vue'
 import MaterialOutboundEntryForm from '@/components/admin/inventory/MaterialOutboundEntryForm.vue'
+import { isPostedOutbound } from '@/utils/materialOutboundStatus'
 
 const props = defineProps({
   mode: { type: String, default: 'create' },
@@ -137,7 +138,7 @@ async function loadRecord() {
       showState('missing', '未找到原材料出库单', '请返回列表，重新打开需要修改的出库草稿。')
     } else if (data.deleteRequestedAt) {
       showState('locked', '出库单正在等待删除审批', '删除审批期间不能修改，请返回列表查看单据状态。')
-    } else if (data.status === 'reviewed') {
+    } else if (isPostedOutbound(data)) {
       showState('locked', '出库单已审核', '已审核单据不能直接修改，请返回列表查看单据。')
     } else if (data.status !== 'draft') {
       const title = data.status === 'cancelled' ? '出库单已作废' : '这张出库单不能修改'

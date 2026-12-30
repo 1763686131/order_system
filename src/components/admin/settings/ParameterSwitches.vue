@@ -45,8 +45,8 @@ const canEdit = computed(() => user.hasPerm('admin.system.settings.parameters.ed
 
 const switches = [
   {
-    key: 'allowNegativeStock', title: '允许成品负库存', scope: '销售与发货', icon: Box,
-    hint: '开启后，库存不足也可提交销售单和确认发货，缺口按门店及仓库记为负库存。关闭后拦截库存不足的新预占和发货，已有负库存保留。'
+    key: 'allowNegativeStock', title: '允许成品负库存', scope: '销售、发货与生产冲销', icon: Box,
+    hint: '开启后，库存不足仍可提交销售单和发货；生产联动入库可核对原批次、填写原因后强制冲销，但不能占用已有销售预占。关闭后拦截这些新增负库存操作，已有负库存保留。'
   },
   {
     key: 'allowNegativeRawMaterial', title: '允许原材料负库存', scope: '生产与出库', icon: Layers,

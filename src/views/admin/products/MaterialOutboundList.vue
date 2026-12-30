@@ -116,7 +116,7 @@
               :disabled="loading || actionLoading"
               @click="requestBatchAction"
             >
-              {{ batchMode === 'approve' ? '批量同意删除' : '批量删除' }}
+              {{ batchMode === 'approve' ? '批量批准作废' : '批量删除' }}
             </button>
             <button type="button" class="button secondary" :disabled="actionLoading" @click="selectedIds = []">
               取消选择
@@ -227,12 +227,16 @@
                 <span :class="['status-badge', `status-${displayStatus(record)}`]">
                   {{ statusLabel(displayStatus(record)) }}
                 </span>
-                <div v-if="record.auditedAt" class="review-cell">
+                <div v-if="record.voidedAt" class="review-cell">
+                  <small :title="record.voidedBy">{{ record.voidedBy || '—' }}</small>
+                  <small :title="record.voidedAt">{{ record.voidedAt }}</small>
+                </div>
+                <div v-else-if="record.auditedAt" class="review-cell">
                   <small :title="record.auditedBy">{{ record.auditedBy || '—' }}</small>
                   <small :title="record.auditedAt">{{ record.auditedAt }}</small>
                 </div>
-                <div v-else-if="touchDraftNeedsQuantity(record)" class="review-cell">
-                  <small class="warning-text" title="缺少成品数量，补录后才能审核">缺少成品数量</small>
+                <div v-else-if="record.status === 'draft'" class="review-cell">
+                  <small>{{ outboundPurposeLabel(record) }}</small>
                 </div>
               </td>
               <td class="actions-column">
@@ -243,13 +247,18 @@
                       type="button"
                       class="approve-action"
                       @click="requestAction('approve-deletion', record)"
-                    >同意删除</button>
+                    >批准作废</button>
+                    <button
+                      v-if="canRejectDeletion(record)"
+                      type="button"
+                      @click="requestAction('reject-deletion', record)"
+                    >驳回删除</button>
                     <button
                       v-if="record.canWithdrawDeletion"
                       type="button"
                       @click="requestAction('withdraw-deletion', record)"
                     >撤销删除</button>
-                    <span v-if="!record.canApproveDeletion && !record.canWithdrawDeletion" class="muted">—</span>
+                    <span v-if="!record.canApproveDeletion && !canRejectDeletion(record) && !record.canWithdrawDeletion" class="muted">—</span>
                   </template>
                   <template v-else>
                     <button
@@ -257,24 +266,24 @@
                       type="button"
                       class="audit-action"
                       :aria-label="`审核出库单 ${record.documentNo}`"
-                      :disabled="actionLoading || auditLoading"
+                      :disabled="actionLoading || auditLoading || auditPreparing"
                       @click="requestAction('audit', record)"
                     >审核</button>
                     <button v-if="record.status === 'draft' && canEdit" type="button" @click="requestAction('edit', record)">
                       修改
                     </button>
                     <button
-                      v-else-if="record.status === 'reviewed' && canReverse"
+                      v-else-if="isPostedOutbound(record) && canReverse"
                       type="button"
                       @click="requestAction('reverse', record)"
                     >反审核</button>
                     <button
-                      v-else-if="record.status === 'cancelled' && canRestart"
+                      v-else-if="record.status === 'cancelled' && !record.voidedAt && canRestart"
                       type="button"
                       @click="requestAction('restart', record)"
                     >重新启用</button>
                     <button v-if="isSelectable(record)" type="button" class="delete-action" @click="requestAction('delete', record)">
-                      {{ record.status === 'reviewed' ? '申请删除' : '删除' }}
+                      {{ isPostedOutbound(record) ? '申请删除' : '删除' }}
                     </button>
                     <span v-if="!hasRowActions(record)" class="muted">—</span>
                   </template>
@@ -437,7 +446,7 @@
         </section>
       </div>
 
-      <div v-if="detailRecord" class="modal-layer" @click.self="detailRecord = null">
+      <div v-if="detailRecord" class="modal-layer" @click.self="closeDetail">
         <section class="detail-modal" role="dialog" aria-modal="true" aria-labelledby="outboundDetailTitle">
           <header class="modal-header">
             <div class="modal-title-wrap">
@@ -468,12 +477,12 @@
               <span :class="['status-badge', `status-${displayStatus(detailRecord)}`]">
                 {{ statusLabel(displayStatus(detailRecord)) }}
               </span>
-              <span v-if="detailRecord.deleteRequestedAt">等待管理员审批，库存尚未回退</span>
-              <span v-else-if="touchDraftNeedsQuantity(detailRecord)" class="warning-text">
-                {{ canEdit ? '请先在「修改」中补录大于 0 的成品数量（kg），再审核。' : '成品数量（kg）缺失或无效，请联系有权修改草稿的人员补录后再审核。' }}
+              <span v-if="detailRecord.deleteRequestedAt">原料尚未回补；成品可补齐、提交，暂不能审核入库。</span>
+              <span v-else-if="detailRecord.voidedAt">原单已作废留档，不可重新启用。</span>
+              <span v-else-if="detailRecord.status === 'draft'">审核人确认用途；审核通过才扣减原料库存。</span>
+              <span v-else-if="isPostedOutbound(detailRecord)">
+                {{ detailRecord.finishedLinked === false ? '原材料库存已扣减，本次不生成成品入库单。' : '原材料库存已扣减，关联成品单在「产成品入库」中处理。' }}
               </span>
-              <span v-else-if="detailRecord.status === 'draft'">审核时只扣减原料库存，并选择是否生成成品单。</span>
-              <span v-else-if="detailRecord.status === 'reviewed'">原材料库存已扣减，成品单在「产成品入库」中处理。</span>
             </div>
             <dl class="detail-grid">
               <div><dt>门店</dt><dd>{{ detailRecord.storeName || '-' }}</dd></div>
@@ -484,6 +493,7 @@
                 <dt>出库数量</dt>
                 <dd>{{ formatNumber(detailRecord.totalQuantity) }} {{ detailRecord.primaryItem?.unit }}</dd>
               </div>
+              <div><dt>出库用途</dt><dd>{{ outboundPurposeLabel(detailRecord) }}</dd></div>
               <div><dt>成品入库进度</dt><dd>{{ finishedInboundProgress(detailRecord) }}</dd></div>
               <div v-if="relatedFinishedInboundNo(detailRecord)">
                 <dt>关联成品入库单号</dt>
@@ -505,17 +515,29 @@
                     : '尚未审核' }}
                 </dd>
               </div>
+              <div v-if="detailRecord.deletionRejectionReason" class="wide">
+                <dt>删除申请驳回原因</dt><dd>{{ detailRecord.deletionRejectionReason }}</dd>
+              </div>
+              <div v-if="detailRecord.voidedAt" class="wide">
+                <dt>作废留档</dt><dd>{{ detailRecord.voidedBy || '—' }} · {{ detailRecord.voidedAt }}</dd>
+              </div>
             </dl>
+            <details v-if="detailRecord.workflowEvents?.length" class="workflow-history">
+              <summary>流转记录（{{ detailRecord.workflowEvents.length }}）</summary>
+              <ol>
+                <li v-for="event in detailRecord.workflowEvents" :key="event.id">
+                  <strong>{{ workflowEventLabel(event.action) }}</strong>
+                  <span>{{ event.actor || '—' }} · {{ event.createdAt }}</span>
+                  <p v-if="event.reason">{{ event.reason }}</p>
+                </li>
+              </ol>
+            </details>
             <fieldset v-if="auditSlideVisible" ref="auditChoicePanel" class="audit-choice" :disabled="auditLoading"
               @keydown.esc.prevent="closeAuditSlider">
-              <legend>本次出库是否关联成品入库？</legend>
-              <label>
-                <input v-model="auditFinishedLinked" type="radio" name="finished-inbound-link" :value="true" />
-                <span>生成成品待补齐单<small>审核只扣原料，成品资料在「产成品入库」中补齐。</small></span>
-              </label>
-              <label>
-                <input v-model="auditFinishedLinked" type="radio" name="finished-inbound-link" :value="false" />
-                <span>仅原料出库<small>只扣原料库存，不生成成品入库单。</small></span>
+              <legend>确认本次出库用途</legend>
+              <label v-for="purpose in outboundPurposes" :key="purpose.value">
+                <input v-model="auditPurpose" type="radio" name="outbound-audit-purpose" :value="purpose.value" />
+                <span>{{ purpose.label }}<small>{{ purpose.description }}</small></span>
               </label>
             </fieldset>
           </div>
@@ -541,12 +563,13 @@
               <template v-if="detailRecord.status === 'draft' && canAuditOutbound">
                 <button
                   v-if="!auditSlideVisible"
+                  ref="auditStartButton"
                   type="button"
                   class="button primary"
-                  :disabled="auditLoading || touchDraftNeedsQuantity(detailRecord)"
+                  :disabled="auditLoading || auditPreparing"
                   @click="handleAuditOrder"
                 >
-                  审核并扣减库存
+                  {{ auditPreparing ? '正在核对最新单据…' : '审核并扣减库存' }}
                 </button>
                 <div v-else class="audit-slide-row">
                   <div
@@ -556,7 +579,7 @@
                   >
                     <div class="audit-slide-progress" aria-hidden="true"></div>
                     <span class="audit-slide-label">
-                      {{ auditLoading ? '审核中...' : '滑动以审核出库' }}
+                      {{ auditLoading ? '审核中...' : auditPurpose ? '滑动以审核出库' : '请先选择出库用途' }}
                     </span>
                     <input
                       v-model.number="auditSlideValue"
@@ -567,7 +590,7 @@
                       step="1"
                       aria-label="向右滑动或按回车确认审核"
                       :aria-valuetext="`${auditSlideValue}%`"
-                      :disabled="auditLoading"
+                      :disabled="auditLoading || !auditPurpose"
                       @change="handleAuditSlideRelease"
                       @keydown.enter.prevent="confirmAuditByKeyboard"
                       @keydown.esc.prevent="closeAuditSlider"
@@ -599,10 +622,16 @@
                   type="button"
                   class="button danger"
                   @click="requestAction('approve-deletion', detailRecord)"
-                >同意删除</button>
+                >批准作废</button>
+                <button
+                  v-if="canRejectDeletion(detailRecord)"
+                  type="button"
+                  class="button secondary"
+                  @click="requestAction('reject-deletion', detailRecord)"
+                >驳回删除</button>
               </template>
               <button
-                v-else-if="detailRecord.status === 'reviewed' && canReverse"
+                v-else-if="isPostedOutbound(detailRecord) && canReverse"
                 type="button"
                 class="button secondary"
                 @click="requestAction('reverse', detailRecord)"
@@ -618,10 +647,15 @@
       </div>
 
       <div v-if="pendingAction" class="modal-layer confirm-layer">
-        <section class="confirm-modal" role="alertdialog" aria-modal="true">
+        <section class="confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="outboundConfirmTitle" aria-describedby="outboundConfirmMessage">
           <div :class="['confirm-icon', { danger: destructiveAction }]">!</div>
-          <h3>{{ actionCopy.title }}</h3>
-          <p>{{ actionCopy.message }}</p>
+          <h3 id="outboundConfirmTitle">{{ actionCopy.title }}</h3>
+          <p id="outboundConfirmMessage">{{ actionCopy.message }}</p>
+          <label v-if="pendingAction.type === 'reject-deletion'" class="action-reason">
+            <span>驳回原因 <em aria-hidden="true">*</em></span>
+            <textarea ref="actionReasonInput" v-model="actionReason" rows="3" maxlength="500" aria-required="true"
+              :disabled="actionLoading" @input="actionError = ''" />
+          </label>
           <p v-if="actionError" class="confirm-error" role="alert">{{ actionError }}</p>
           <div class="confirm-actions">
             <button type="button" class="button secondary" :disabled="actionLoading" @click="pendingAction = null">
@@ -653,7 +687,7 @@ import request from '@/api/request'
 import InventoryWorkbenchHeader from '@/components/admin/inventory/InventoryWorkbenchHeader.vue'
 import { useUserStore } from '@/stores/user'
 import { touchProducedQuantityRemark } from '@/utils/materialOutboundRemark'
-import { finishedInboundProgress, relatedFinishedInboundNo } from '@/utils/materialOutboundStatus'
+import { finishedInboundProgress, isOutboundPurpose, isPostedOutbound, outboundPurposeLabel, outboundPurposes, relatedFinishedInboundNo } from '@/utils/materialOutboundStatus'
 
 const route = useRoute()
 const router = useRouter()
@@ -699,6 +733,8 @@ const detailRecord = ref(null)
 const pendingAction = ref(null)
 const actionLoading = ref(false)
 const actionError = ref('')
+const actionReason = ref('')
+const actionReasonInput = ref(null)
 const actionNotice = ref('')
 const saveNotice = ref(null)
 let saveNoticeTimer
@@ -706,9 +742,14 @@ const selectedIds = ref([])
 const auditSlideVisible = ref(false)
 const auditSlideValue = ref(0)
 const auditChoicePanel = ref(null)
-const auditFinishedLinked = ref(true)
+const auditStartButton = ref(null)
+const auditPurpose = ref('')
+const auditVersion = ref(null)
 const auditLoading = ref(false)
+const auditPreparing = ref(false)
 const detailActionError = ref('')
+let detailLoad = 0
+let auditPreparation = 0
 const saveNoticeForDetail = computed(() => (
   saveNotice.value && detailRecord.value
   && String(detailRecord.value.id) === saveNotice.value.id
@@ -724,11 +765,14 @@ const canRestart = computed(() => userStore.hasPerm('admin.inventory.material_ou
 const canReverse = computed(() => userStore.hasPerm('admin.inventory.material_outbound.reverse_audit'))
 const canSettings = computed(() => userStore.hasPerm('admin.inventory.material_outbound.settings'))
 const canReadInbound = computed(() => userStore.hasPerm('admin.route.inventory.stock_in'))
-const actionAllowed = type => userStore.hasPerm(`admin.inventory.material_outbound.${({ reverse: 'reverse_audit', 'withdraw-deletion': 'delete', 'approve-deletion': 'delete_approve' })[type] || type}`)
-const displayStatus = record => record.deleteRequestedAt ? 'delete-pending' : record.status
-const isSelectable = record => record.deleteRequestedAt
+const actionAllowed = type => userStore.hasPerm(`admin.inventory.material_outbound.${({
+  reverse: 'reverse_audit', 'withdraw-deletion': 'delete', 'approve-deletion': 'delete_approve', 'reject-deletion': 'delete_approve'
+})[type] || type}`)
+const displayStatus = record => record.deleteRequestedAt ? 'delete-pending' : isPostedOutbound(record) ? 'reviewed' : record.status
+const canRejectDeletion = record => Boolean(record?.canRejectDeletion ?? record?.canApproveDeletion)
+const isSelectable = record => !record.voidedAt && (record.deleteRequestedAt
   ? record.canApproveDeletion
-  : record.canRequestDeletion && ['draft', 'reviewed', 'cancelled'].includes(record.status)
+  : record.canRequestDeletion && (isPostedOutbound(record) || ['draft', 'cancelled'].includes(record.status)))
 
 const recordsForSelectedStore = computed(() => records.value.filter(record => (
   filters.storeId === null
@@ -746,7 +790,7 @@ const countStatuses = list => {
 
 const statusCount = computed(() => countStatuses(recordsForSelectedStore.value))
 const awaitingCompletionCount = computed(() => recordsForSelectedStore.value.filter(record => (
-  record.status === 'reviewed' && record.finishedLinked !== false
+  isPostedOutbound(record) && record.finishedLinked !== false
   && record.finishedInboundStatus === 'draft' && record.finishedInboundNeedsCompletion
 )).length)
 
@@ -776,6 +820,7 @@ const recordsMatchingFilters = computed(() => {
       record.primaryItem?.productName,
       record.primaryItem?.productCode,
       record.remark,
+      outboundPurposeLabel(record),
       record.source === 'touch' ? touchProducedQuantityRemark(record.touchProducedQuantity) : '',
       record.createdBy,
       record.storeName,
@@ -839,7 +884,7 @@ const actionCopy = computed(() => {
   const action = pendingAction.value
   const record = action?.record
   const targets = action?.records || []
-  const reviewedCount = targets.filter(item => item.status === 'reviewed').length
+  const reviewedCount = targets.filter(isPostedOutbound).length
   const directCount = targets.length - reviewedCount
   const copies = {
     audit: {
@@ -860,19 +905,24 @@ const actionCopy = computed(() => {
     delete: {
       title: reviewedCount === targets.length ? '提交删除申请？' : '确认删除所选单据？',
       message: [
-        directCount ? `${directCount} 张未审核单据将直接删除，此操作不可撤回。` : '',
-        reviewedCount ? `${reviewedCount} 张已审核单据将通知管理员审批，审批前库存保持不变。` : ''
+        directCount ? `${directCount} 张当前未审核的单据将处理：从未过账的直接删除，曾过账的作废留档。` : '',
+        reviewedCount ? `${reviewedCount} 张已审核单据将提交审批；审批期间成品可提交、不可审核入库。` : ''
       ].join(''),
       confirm: directCount ? '确认删除' : '提交申请'
     },
     'approve-deletion': {
-      title: '同意删除所选单据？',
-      message: `将回补 ${targets.length} 张单据的原材料库存。关联成品单撤回并保留历史；已审核的成品单须先反审核。任一单据无法回退时，整批都不会删除。`,
-      confirm: '同意删除'
+      title: '批准作废所选出库单？',
+      message: `将回补 ${targets.length} 张单据的原材料库存，两边原单留档。关联成品单将撤回；已审核的成品单须先反审核。任一单据无法回退时，整批都不会作废。`,
+      confirm: '批准作废'
+    },
+    'reject-deletion': {
+      title: '驳回这张出库单的删除申请？',
+      message: '库存不变。关联成品单解除审核暂停，已提交的单据不用重提。',
+      confirm: '确认驳回'
     },
     'withdraw-deletion': {
       title: '撤销删除申请？',
-      message: '单据会恢复显示为已审核，库存不会变化。',
+      message: '单据恢复为已审核，库存不变。关联成品单可继续审核，不用重提。',
       confirm: '撤销删除'
     },
     restart: {
@@ -910,20 +960,24 @@ const detailSummary = (values, fallback = '-') => {
   return uniqueValues.length ? uniqueValues.join('、') : fallback
 }
 
-const touchDraftNeedsQuantity = record => (
-  record?.status === 'draft' && record?.source === 'touch'
-  && !touchProducedQuantityRemark(record.touchProducedQuantity)
-)
 const canStartAudit = record => (
   canAuditOutbound.value && record?.status === 'draft' && !record.deleteRequestedAt
-  && !touchDraftNeedsQuantity(record)
 )
 const hasRowActions = record => (
   canStartAudit(record) || isSelectable(record)
   || (record.status === 'draft' && canEdit.value)
-  || (record.status === 'reviewed' && canReverse.value)
-  || (record.status === 'cancelled' && canRestart.value)
+  || (isPostedOutbound(record) && canReverse.value)
+  || (record.status === 'cancelled' && !record.voidedAt && canRestart.value)
 )
+
+const workflowEventLabel = action => ({
+  audited: '审核出库',
+  reversed: '反审核',
+  deletion_requested: '申请删除',
+  deletion_withdrawn: '撤销删除申请',
+  deletion_rejected: '驳回删除申请',
+  voided: '作废留档'
+}[action] || '单据更新')
 
 const outboundRemarks = (record, fallback = '-') => {
   const remark = detailSummary([record?.remark, ...detailItems(record).map(item => item.remark)], '')
@@ -1028,10 +1082,27 @@ const saveSettings = async () => {
   }
 }
 
-const openDetail = record => {
+const refreshDetail = async record => {
+  const currentLoad = ++detailLoad
+  const id = String(record.id)
+  const latest = await request.get(`/material-outbounds/${id}`, { params: { view: 'admin' } })
+  if (currentLoad !== detailLoad || String(detailRecord.value?.id) !== id) return null
+  if (!latest || String(latest.id) !== id) throw new Error('未能读取最新出库单。')
+  detailRecord.value = latest
+  records.value = records.value.map(item => String(item.id) === id ? latest : item)
+  return latest
+}
+
+const openDetail = (record, fetchLatest = true) => {
+  if (auditLoading.value) return
+  detailLoad += 1
   closeAuditSlider()
   detailActionError.value = ''
   detailRecord.value = record
+  if (fetchLatest && record.id) {
+    // The row snapshot remains readable if the extra history cannot be loaded.
+    void refreshDetail(record).catch(() => {})
+  }
 }
 
 const openCreateOutbound = () => {
@@ -1041,10 +1112,10 @@ const openCreateOutbound = () => {
 const requestAction = (type, record) => {
   if (!actionAllowed(type) || actionLoading.value) return
   if (type === 'audit') {
-    if (!canStartAudit(record) || auditLoading.value) return
+    if (!canStartAudit(record) || auditLoading.value || auditPreparing.value) return
     pendingAction.value = null
-    openDetail(record)
-    handleAuditOrder()
+    openDetail(record, false)
+    void handleAuditOrder()
     return
   }
   if (type === 'edit') {
@@ -1053,8 +1124,12 @@ const requestAction = (type, record) => {
     }
     return
   }
+  if (type === 'reject-deletion' && (!record.deleteRequestedAt || !canRejectDeletion(record))) return
+  if (type === 'restart' && record.voidedAt) return
   actionError.value = ''
+  actionReason.value = ''
   pendingAction.value = { type, record, records: [record] }
+  if (type === 'reject-deletion') nextTick(() => actionReasonInput.value?.focus())
 }
 
 const requestBatchAction = () => {
@@ -1068,6 +1143,7 @@ const requestBatchAction = () => {
 
 const closeDetail = () => {
   if (auditLoading.value) return
+  detailLoad += 1
   closeAuditSlider()
   detailActionError.value = ''
   detailRecord.value = null
@@ -1077,23 +1153,55 @@ const closeDetail = () => {
   }
 }
 
-const handleAuditOrder = () => {
-  if (!canStartAudit(detailRecord.value) || auditLoading.value) return
+const hasAuditVersion = record => Number.isSafeInteger(record?.version) && record.version >= 0
+
+const handleAuditOrder = async () => {
+  const record = detailRecord.value
+  if (!canStartAudit(record) || auditLoading.value || auditPreparing.value) return
   detailActionError.value = ''
-  auditFinishedLinked.value = detailRecord.value.finishedLinked !== false
+  const currentPreparation = ++auditPreparation
+  auditPreparing.value = true
+  try {
+    const latest = await refreshDetail(record)
+    if (currentPreparation !== auditPreparation || !latest) return
+    if (!canStartAudit(latest)) {
+      detailActionError.value = '单据已更新，当前状态不能审核。'
+      return
+    }
+    if (!hasAuditVersion(latest)) {
+      detailActionError.value = '未能取得出库单版本，请刷新后重新审核。'
+      return
+    }
+    auditVersion.value = latest.version
+    auditPurpose.value = isOutboundPurpose(latest.purpose) ? latest.purpose : ''
+    auditSlideValue.value = 0
+    auditSlideVisible.value = true
+    void nextTick(() => auditChoicePanel.value?.querySelector(auditPurpose.value ? 'input:checked' : 'input')?.focus())
+  } catch (error) {
+    if (currentPreparation === auditPreparation) {
+      detailActionError.value = error?.response?.data?.message || '未能核对最新单据，请重试。'
+    }
+  } finally {
+    if (currentPreparation === auditPreparation) auditPreparing.value = false
+  }
+}
+
+const resetAuditSelection = () => {
   auditSlideValue.value = 0
-  auditSlideVisible.value = true
-  nextTick(() => auditChoicePanel.value?.querySelector('input:checked')?.focus())
+  auditSlideVisible.value = false
+  auditPurpose.value = ''
+  auditVersion.value = null
 }
 
 const closeAuditSlider = () => {
   if (auditLoading.value) return
-  auditSlideValue.value = 0
-  auditSlideVisible.value = false
+  auditPreparation += 1
+  auditPreparing.value = false
+  resetAuditSelection()
 }
 
 const handleAuditSlideRelease = async () => {
-  if (auditLoading.value || !canAuditOutbound.value) return
+  if (auditLoading.value || !auditSlideVisible.value || !isOutboundPurpose(auditPurpose.value)) return
   if (auditSlideValue.value < 95) {
     auditSlideValue.value = 0
     return
@@ -1101,37 +1209,51 @@ const handleAuditSlideRelease = async () => {
 
   auditSlideValue.value = 100
   const record = detailRecord.value
-  if (!canStartAudit(record)) {
+  if (!canStartAudit(record) || !hasAuditVersion(record) || record.version !== auditVersion.value) {
     closeAuditSlider()
+    detailActionError.value = '单据已更新，请重新核对审核内容。'
     return
   }
 
   auditLoading.value = true
+  detailLoad += 1
   detailActionError.value = ''
   try {
     const response = await request({
       url: `/material-outbounds/${record.id}/audit`,
       method: 'POST',
-      data: { finishedLinked: auditFinishedLinked.value }
+      data: { purpose: auditPurpose.value, version: auditVersion.value }
     })
     await loadData()
     const updatedRecord = response?.materialOutbound || response
-    detailRecord.value = records.value.find(
+    detailRecord.value = updatedRecord?.id ? updatedRecord : records.value.find(
       item => String(item.id) === String(record.id)
-    ) || updatedRecord
-    auditSlideVisible.value = false
-    auditSlideValue.value = 0
+    ) || record
+    resetAuditSelection()
     actionNotice.value = response?.message || '原材料出库审核完成。'
     window.dispatchEvent(new CustomEvent('refresh-material-outbounds'))
   } catch (error) {
-    auditSlideValue.value = 0
-    detailActionError.value = error?.response?.data?.message || '审核失败，请检查原材料库存后重试。'
+    if (error?.response?.data?.code === 'OUTBOUND_VERSION_CONFLICT') {
+      resetAuditSelection()
+      try {
+        const latest = await refreshDetail(record)
+        detailActionError.value = canStartAudit(latest)
+          ? '单据已更新，请核对最新内容后重新审核。' : '单据已更新，当前状态不能审核。'
+      } catch {
+        detailActionError.value = '单据已更新，暂未能刷新详情，请重新打开核对。'
+      }
+      void nextTick(() => auditStartButton.value?.focus())
+    } else {
+      auditSlideValue.value = 0
+      detailActionError.value = error?.response?.data?.message || '审核失败，请检查原材料库存后重试。'
+    }
   } finally {
     auditLoading.value = false
   }
 }
 
 const confirmAuditByKeyboard = () => {
+  if (!isOutboundPurpose(auditPurpose.value)) return
   auditSlideValue.value = 100
   return handleAuditSlideRelease()
 }
@@ -1139,6 +1261,11 @@ const confirmAuditByKeyboard = () => {
 const executeAction = async () => {
   const action = pendingAction.value
   if (!action || !actionAllowed(action.type) || actionLoading.value) return
+  if (action.type === 'reject-deletion' && !actionReason.value.trim()) {
+    actionError.value = '请填写驳回原因。'
+    actionReasonInput.value?.focus()
+    return
+  }
   actionLoading.value = true
   actionError.value = ''
   actionNotice.value = ''
@@ -1152,9 +1279,10 @@ const executeAction = async () => {
       delete: {
         url: '/material-outbounds/deletion-requests',
         method: 'POST',
-        data: { ids, reviewedIds: action.records.filter(record => record.status === 'reviewed').map(record => record.id) }
+        data: { ids, reviewedIds: action.records.filter(isPostedOutbound).map(record => record.id) }
       },
       'withdraw-deletion': { url: `/material-outbounds/${id}/deletion-request`, method: 'DELETE' },
+      'reject-deletion': { url: `/material-outbounds/${id}/deletion-rejection`, method: 'POST', data: { reason: actionReason.value.trim() } },
       'approve-deletion': { url: '/material-outbounds/deletion-approvals', method: 'POST', data: { ids } }
     }
     const response = await request(requests[action.type])
@@ -1164,6 +1292,7 @@ const executeAction = async () => {
     closeDetail()
     actionNotice.value = [
       response?.deletedCount ? `已删除 ${response.deletedCount} 张单据` : '',
+      response?.voidedCount ? `已作废留档 ${response.voidedCount} 张单据` : '',
       response?.requestedCount ? `已提交 ${response.requestedCount} 张删除申请` : ''
     ].filter(Boolean).join('，') || response?.message || ''
     await loadData()
@@ -1243,7 +1372,7 @@ const openNotifiedDocument = async id => {
     const record = await request({ url: `/material-outbounds/${id}`, method: 'GET', params: { view: 'admin' } })
     if (requestNumber !== notificationLoad) return
     records.value = records.value.map(item => item.id === record.id ? record : item)
-    openDetail(record)
+    openDetail(record, false)
   } catch (error) {
     if (requestNumber === notificationLoad) {
       actionNotice.value = error?.response?.data?.message || '无法打开通知对应的单据。'
@@ -2405,6 +2534,22 @@ select:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.workflow-history {
+  margin-top: 13px;
+  padding: 10px 13px;
+  border: 1px solid #dfe5ec;
+  border-radius: 7px;
+  background: #fff;
+  color: #283548;
+  font-size: 12px;
+}
+
+.workflow-history summary { cursor: pointer; font-weight: 650; }
+.workflow-history ol { margin: 8px 0 0; padding-inline-start: 20px; }
+.workflow-history li + li { margin-top: 5px; }
+.workflow-history span { margin-inline-start: 6px; color: #526372; }
+.workflow-history p { margin: 2px 0 0; overflow-wrap: anywhere; }
+
 .audit-choice {
   display: flex;
   flex-wrap: wrap;
@@ -2644,6 +2789,21 @@ select:focus-visible {
   line-height: 1.7;
   font-size: 13px;
 }
+
+.action-reason { display: grid; gap: 6px; margin-top: 14px; text-align: left; font-size: 13px; font-weight: 650; }
+.action-reason em { color: #b4232c; font-style: normal; }
+.action-reason textarea {
+  width: 100%;
+  min-height: 66px;
+  padding: 7px 9px;
+  border: 1px solid #b8c8cf;
+  border-radius: 5px;
+  color: #253544;
+  font: inherit;
+  font-weight: 400;
+  resize: vertical;
+}
+.action-reason textarea:focus-visible { outline: 2px solid #0d6954; outline-offset: 1px; }
 
 .confirm-actions {
   display: grid;

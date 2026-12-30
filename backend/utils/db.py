@@ -1653,6 +1653,11 @@ def _ensure_stock_inbound_schema(conn):
                 source_material_outbound_id INTEGER,
                 source_material_outbound_no TEXT NOT NULL DEFAULT '',
                 needs_completion INTEGER NOT NULL DEFAULT 0,
+                zero_reason TEXT NOT NULL DEFAULT '',
+                draft_saved_by TEXT,
+                draft_saved_at TEXT,
+                submitted_by INTEGER,
+                submitted_at TEXT,
                 workshop TEXT,
                 inspector TEXT,
                 quality_no TEXT,
@@ -1751,6 +1756,13 @@ def _ensure_stock_inbound_schema(conn):
                 raise
             finally:
                 conn.execute('PRAGMA foreign_keys = ON')
+        inbound_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(stock_inbounds)')}
+        for name, definition in {
+            'zero_reason': "TEXT NOT NULL DEFAULT ''", 'draft_saved_by': 'TEXT', 'draft_saved_at': 'TEXT',
+            'submitted_by': 'INTEGER', 'submitted_at': 'TEXT',
+        }.items():
+            if name not in inbound_columns:
+                cursor.execute(f'ALTER TABLE stock_inbounds ADD COLUMN {name} {definition}')
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_stock_inbounds_number ON stock_inbounds(document_no)"
         )
@@ -1881,6 +1893,7 @@ def _ensure_stock_inbound_schema(conn):
                 unit_price REAL,
                 tax_rate REAL,
                 total_amount REAL,
+                reversal_of_movement_id INTEGER,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
             """
@@ -1894,6 +1907,12 @@ def _ensure_stock_inbound_schema(conn):
             )
         if 'variant_id' not in movement_columns:
             cursor.execute('ALTER TABLE stock_movements ADD COLUMN variant_id INTEGER NOT NULL DEFAULT 0')
+        if 'reversal_of_movement_id' not in movement_columns:
+            cursor.execute('ALTER TABLE stock_movements ADD COLUMN reversal_of_movement_id INTEGER')
+        cursor.execute(
+            'CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_reversal_of '
+            'ON stock_movements(reversal_of_movement_id) WHERE reversal_of_movement_id IS NOT NULL'
+        )
         cursor.execute('DROP INDEX IF EXISTS idx_stock_movements_product')
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_stock_movements_product "
@@ -1902,6 +1921,24 @@ def _ensure_stock_inbound_schema(conn):
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_stock_movements_source "
             "ON stock_movements(source_type, movement_type, source_document_id)"
+        )
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS inventory_document_workflow (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                document_type TEXT NOT NULL,
+                document_id INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                actor_id INTEGER,
+                actor TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                version INTEGER,
+                snapshot_json TEXT,
+                created_at TEXT NOT NULL
+            )
+        ''')
+        cursor.execute(
+            'CREATE INDEX IF NOT EXISTS idx_inventory_document_workflow_document '
+            'ON inventory_document_workflow(document_type, document_id, id)'
         )
         from utils.sales_stock import ensure_schema
         ensure_schema(conn)
@@ -2249,9 +2286,13 @@ def _ensure_material_outbound_schema(conn):
                 finished_warehouse_name TEXT NOT NULL DEFAULT '',
                 finished_remark TEXT NOT NULL DEFAULT '',
                 finished_linked INTEGER NOT NULL DEFAULT 1,
+                purpose TEXT,
                 legacy_finished_lines TEXT NOT NULL DEFAULT '[]',
                 delete_requested_by INTEGER,
                 delete_requested_at TEXT,
+                voided_at TEXT,
+                voided_by TEXT,
+                version INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT
             )
             """
@@ -2272,9 +2313,13 @@ def _ensure_material_outbound_schema(conn):
             "finished_warehouse_name": "TEXT NOT NULL DEFAULT ''",
             "finished_remark": "TEXT NOT NULL DEFAULT ''",
             "finished_linked": "INTEGER NOT NULL DEFAULT 1",
+            "purpose": "TEXT",
             "legacy_finished_lines": "TEXT NOT NULL DEFAULT '[]'",
             "delete_requested_by": "INTEGER",
             "delete_requested_at": "TEXT",
+            "voided_at": "TEXT",
+            "voided_by": "TEXT",
+            "version": "INTEGER NOT NULL DEFAULT 0",
         }
         for column, definition in outbound_columns_to_add.items():
             if column not in outbound_columns:

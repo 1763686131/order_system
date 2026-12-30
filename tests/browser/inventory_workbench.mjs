@@ -73,7 +73,7 @@ const outbound = Array.from({ length: 38 }, (_, i) => {
     productCode: material.code, specification: '工业级 / 25kg', unit: material.unit, quantity: totalQuantity,
     outboundQuantity: totalQuantity, remark: i % 7 === 0 ? '包装批次与作业记录已核对' : '' }
   return {
-    id: 701 + i, documentNo: number('CK', i), documentDate, createdAt: documentDate + ' 09:28:00',
+    id: 701 + i, documentNo: number('CK', i), version: 1, documentDate, createdAt: documentDate + ' 09:28:00',
     createdBy: actors[i % actors.length], storeId: store.id, storeName: store.name, warehouseId: store.id,
     warehouseName: warehouses.find(row => row.id === store.id).name, source, touchProducedQuantity: i === 2 ? null : 36.2,
     status, totalQuantity, primaryItem: item, items: [item],
@@ -364,16 +364,19 @@ const testOutbound = async () => {
   assert(visible(audit) && !audit.disabled, 'A ready draft must offer the audit action')
   audit.click()
   const panel = await waitFor(() => dialog('outbound')?.querySelector('.audit-choice'), 'Audit should open the existing choice and slide confirmation')
-  assert(text(panel).includes('生成成品待补齐单') && text(panel).includes('仅原料出库'), 'Both existing audit choices must be present')
+  assert(text(panel).includes('生产领料') && text(panel).includes('仅原材料出库'), 'Both audit purpose choices must be present')
   assert(visible(dialog('outbound').querySelector('input[type="range"]')), 'Audit cannot bypass the slide step')
   click('取消审核', dialog('outbound'))
   await waitFor(() => !dialog('outbound')?.querySelector('.audit-choice'), 'Cancel audit should return to the document without writing')
   await hideDetail('outbound')
   const missingNo = number('CK', 2)
-  assert(!documentLink(missingNo).closest('tr').querySelector('.audit-action'), 'Drafts with missing production weight cannot offer audit')
+  assert(documentLink(missingNo).closest('tr').querySelector('.audit-action'), 'A blank touch estimate does not block audit')
   const missing = await showDetail('outbound', missingNo)
-  assert(text(missing).includes('成品数量') && button('审核并扣减库存', missing)?.disabled,
-    'Missing production weight must show an explanation and block audit')
+  click('审核并扣减库存', missing)
+  const touchPurpose = await waitFor(() => missing.querySelector('.audit-choice'), 'Touch audit must offer an explicit purpose choice')
+  assert(!touchPurpose.querySelector('input:checked') && missing.querySelector('input[type="range"]').disabled,
+    'A touch draft has no preselected purpose and must choose before review')
+  click('取消审核', missing)
   await hideDetail('outbound')
 
   const checkbox = first.querySelector('input[type="checkbox"]')

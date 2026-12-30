@@ -66,6 +66,16 @@
         当前门店没有可选择的入库仓库，请检查仓库状态或权限。
       </p>
       <p v-else-if="completionPending" class="stock-in-notice" role="status">请核对目标仓库和成品明细，补齐后提交审核。</p>
+      <p v-if="sourceDeletionPending" class="stock-in-notice stock-in-workflow-warning" role="status">
+        原料单正在审批作废。可以暂存和提交，作废审批结束前不能审核入库。
+      </p>
+      <p v-if="isLinkedInbound && activeInitialData?.returnReason" class="stock-in-notice stock-in-workflow-warning">
+        退回原因：{{ activeInitialData.returnReason }}
+      </p>
+      <p v-if="isLinkedInbound && activeInitialData?.draftSavedAt" class="stock-in-notice stock-in-workflow-meta">
+        最近暂存：{{ activeInitialData.draftSavedBy || '—' }} · {{ formatWorkflowTime(activeInitialData.draftSavedAt) }}
+      </p>
+      <p v-if="completionPending" class="stock-in-notice stock-in-workflow-meta">实收数量须明确填写。实收为 0 的明细无需批次，正数要填写实际批次。</p>
       <p v-if="showLineWarehouseColumn" class="stock-in-notice">单独指定的明细仓库保持不变；其余明细使用单据的目标仓库。</p>
       <p v-if="notice.visible" :class="['stock-in-notice', `notice-${notice.type}`]" :role="notice.type === 'error' ? 'alert' : 'status'">{{ notice.message }}</p>
     </template>
@@ -75,7 +85,7 @@
         <button v-if="!form.items.length" type="button" class="btn" :disabled="saving" @click="addRow()"><Plus :size="15" aria-hidden="true" />添加明细行</button>
         <button v-if="selectedRows.length" type="button" class="btn danger-outline" :disabled="saving" @click="removeSelectedRows">批量删除（{{ selectedRows.length }}）</button>
       </div>
-      <p v-if="errors.items" class="table-error" role="alert">{{ errors.items }}</p>
+      <p v-if="errors.items" class="table-error" role="alert" tabindex="-1">{{ errors.items }}</p>
     </template>
     <template #detail>
       <colgroup>
@@ -90,7 +100,7 @@
           <th scope="col">{{ isRawMaterial ? '物料信息' : '商品信息' }} <em>*</em></th><th scope="col">型号编码</th>
           <th v-if="showAttributeColumn" scope="col">属性规格</th><th scope="col">单位</th>
           <th scope="col" class="numeric">应收数量</th><th scope="col" class="numeric">实收数量 <em>*</em></th>
-          <th v-if="showLineWarehouseColumn" scope="col">明细仓库</th><th scope="col">货位编码</th><th scope="col">批次号 <em>*</em></th><th scope="col" class="numeric">单价</th>
+          <th v-if="showLineWarehouseColumn" scope="col">明细仓库</th><th scope="col">货位编码</th><th scope="col">批次号 <em v-if="!isLinkedInbound">*</em></th><th scope="col" class="numeric">单价</th>
           <th scope="col">税率</th><th scope="col" class="numeric">价税合计</th><th scope="col">行备注</th>
         </tr>
       </thead>
@@ -126,12 +136,12 @@
             <small v-if="rowErrors[index]?.includes('属性')" :id="`${row._key}-error`" class="row-error" role="alert">{{ rowErrors[index] }}</small>
           </td>
           <td><span class="cell-text" :title="row.unit">{{ row.unit }}</span></td>
-          <td class="numeric">{{ row.productId && row.expectedQty != null && row.expectedQty !== '' ? formatQuantity(row.expectedQty) : '' }}</td>
+          <td class="numeric" :class="{ 'linked-quantity': isLinkedInbound }">{{ row.productId && row.expectedQty != null && row.expectedQty !== '' ? formatQuantity(row.expectedQty) : '' }}</td>
           <td class="numeric quantity-cell">
-            <input v-model.number="row.receivedQty" type="number" min="0" step="0.01" inputmode="decimal" :placeholder="row.productId ? '填数量' : ''"
+            <input v-model.number="row.receivedQty" type="number" min="0" :step="isLinkedInbound ? 'any' : '0.01'" inputmode="decimal" :placeholder="row.productId ? '填数量' : ''"
               :data-inbound-quantity-key="row._key" :aria-label="`第 ${index + 1} 行实收数量`" :disabled="saving"
               :aria-invalid="Boolean(rowErrors[index]?.includes('实收'))" :aria-describedby="rowErrors[index]?.includes('实收') ? `${row._key}-error` : undefined"
-              :class="{ invalid: rowErrors[index]?.includes('实收') }" @input="normalizeQuantity(row)" />
+              :class="{ invalid: rowErrors[index]?.includes('实收') }" @input="normalizeQuantity(row, index)" />
             <small v-if="rowErrors[index]?.includes('实收')" :id="`${row._key}-error`" class="row-error" role="alert">{{ rowErrors[index] }}</small>
           </td>
           <td v-if="showLineWarehouseColumn">
@@ -147,7 +157,7 @@
           </td>
           <td><input v-model.trim="row.binCode" type="text" :placeholder="row.productId ? '货位' : ''" :aria-label="`第 ${index + 1} 行货位编码`" :disabled="saving" /></td>
           <td>
-            <input v-model.trim="row.batchNo" type="text" :placeholder="row.productId ? '必填' : ''" :aria-label="`第 ${index + 1} 行批次号`"
+            <input v-model.trim="row.batchNo" type="text" :placeholder="row.productId && (!isLinkedInbound || row.receivedQty > 0) ? '必填' : ''" :aria-label="`第 ${index + 1} 行批次号`"
               :disabled="saving" :class="{ invalid: rowErrors[index]?.includes('批次') }" :aria-invalid="Boolean(rowErrors[index]?.includes('批次'))"
               :aria-describedby="rowErrors[index]?.includes('批次') ? `${row._key}-error` : undefined" />
             <small v-if="rowErrors[index]?.includes('批次')" :id="`${row._key}-error`" class="row-error" role="alert">{{ rowErrors[index] }}</small>
@@ -165,7 +175,7 @@
       <tfoot>
         <tr>
           <th scope="row" :colspan="7 + Number(showAttributeColumn)">合计 <small>已录入 {{ enteredRowCount }} 行</small></th>
-          <td class="numeric">{{ formatQuantity(summary.totalQuantity) }}</td><td :colspan="3 + Number(showLineWarehouseColumn)"></td>
+          <td class="numeric" :class="{ 'linked-quantity': isLinkedInbound }">{{ formatQuantity(summary.totalQuantity) }}</td><td :colspan="3 + Number(showLineWarehouseColumn)"></td>
           <td class="numeric" :aria-label="`总税额 ¥${formatMoney(summary.totalTax)}`"><small class="tax-total-label">总税额</small>¥{{ formatMoney(summary.totalTax) }}</td>
           <td class="numeric">¥{{ formatMoney(summary.totalAmount) }}</td><td></td>
         </tr>
@@ -173,6 +183,17 @@
     </template>
 
     <template #extra>
+      <div v-if="zeroReceipt" class="zero-receipt-reason field-stack">
+        <label class="form-field" :class="{ invalid: errors.zeroReason }">
+          <span>零产出原因 <em>*</em></span>
+          <input v-model.trim="form.zeroReason" type="text" maxlength="500" :disabled="saving"
+            aria-required="true" :aria-invalid="Boolean(errors.zeroReason)"
+            :aria-describedby="`${modalTitleId}-zero-hint${errors.zeroReason ? ` ${modalTitleId}-zero-error` : ''}`"
+            @input="errors.zeroReason = ''" />
+        </label>
+        <small v-if="errors.zeroReason" :id="`${modalTitleId}-zero-error`" class="field-error" role="alert">{{ errors.zeroReason }}</small>
+        <small :id="`${modalTitleId}-zero-hint`">所有明细实收为 0。审核后保留正式入库单，库存不变。</small>
+      </div>
       <div class="stock-in-quality">
         <button type="button" class="btn quality-toggle" :aria-expanded="qualityOpen" :aria-controls="`${modalTitleId}-quality`" @click="qualityOpen = !qualityOpen">
           <ChevronDown :size="15" aria-hidden="true" />质检与附件
@@ -203,9 +224,11 @@
     </template>
     <template #actions>
       <button type="button" class="btn" :disabled="saving || loadingOptions" @click="requestClose">取消 / 关闭</button>
-      <button v-if="canSave" type="button" class="btn secondary" :disabled="saving || loadingOptions" @click="saveDraftLocal">暂存草稿</button>
+      <button v-if="canSave" type="button" class="btn secondary" :disabled="saving || loadingOptions" @click="saveDraft">
+        {{ saving && savingDraft ? '暂存中…' : '暂存草稿' }}
+      </button>
       <button v-if="canSave" type="button" class="btn primary" :disabled="saving || loadingOptions" @click="submitReview">
-        {{ saving ? '处理中…' : '提交审核' }}
+        {{ saving && !savingDraft ? '处理中…' : '提交审核' }}
       </button>
     </template>
 
@@ -248,12 +271,14 @@ import { canAccessScope } from '@/utils/accessControl'
 import { filterActiveStores } from '@/utils/storeHelper'
 import { useStockDraftStore } from '@/stores/stockDraft'
 import { useUserStore } from '@/stores/user'
+import { formatProductionInboundQuantity, formatWorkflowTime } from '@/utils/productionInboundWorkflow'
 
 const stockDraftStore = useStockDraftStore()
 const userStore = useUserStore()
-const canSave = computed(() => userStore.hasPerm(`admin.inventory.stock_inbound.${isEdit.value ? 'edit' : 'create'}`))
+const canEditForm = computed(() => userStore.hasPerm(`admin.inventory.stock_inbound.${isEdit.value ? 'edit' : 'create'}`))
+const canSave = computed(() => canEditForm.value && (!isLinkedInbound.value || completionPending.value))
 
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'draft-saved'])
 
 const modalTitleId = `stock-in-title-${Math.random().toString(36).slice(2)}`
 const visibleState = ref(false)
@@ -261,6 +286,7 @@ const activeType = ref('raw-material')
 const activeMode = ref('create')
 const activeInitialData = ref(null)
 const saving = ref(false)
+const savingDraft = ref(false)
 const loadingOptions = ref(false)
 const productsLoading = loadingOptions
 const confirmCloseVisible = ref(false)
@@ -277,7 +303,7 @@ const units = ref([])
 const notice = reactive({ visible: false, type: 'success', message: '' })
 const completionPending = ref(false)
 const reviewSubmitted = ref(false)
-const errors = reactive({ storeId: '', documentDate: '', warehouseId: '', supplierId: '', items: '' })
+const errors = reactive({ storeId: '', documentDate: '', warehouseId: '', supplierId: '', items: '', zeroReason: '' })
 const rowErrors = ref([])
 const taxRates = [0, 6, 9, 13]
 const minimumRows = 6
@@ -327,6 +353,7 @@ const defaultForm = () => ({
   workshop: '',
   inspector: '',
   qualityNo: '',
+  zeroReason: '',
   remark: '',
   attachments: [],
   status: 'draft',
@@ -361,6 +388,7 @@ const sourceMaterialOutboundId = computed(() => activeInitialData.value?.sourceM
   ?? activeInitialData.value?.material_outbound_id
   ?? null)
 const isLinkedInbound = computed(() => Boolean(sourceMaterialOutboundId.value))
+const sourceDeletionPending = computed(() => isLinkedInbound.value && activeInitialData.value?.sourceDeletionPending === true)
 const sourceStoreId = computed(() => activeInitialData.value?.storeId ?? activeInitialData.value?.store_id ?? '')
 const sourceMaterialOutboundNo = computed(() => String(
   activeInitialData.value?.sourceMaterialOutboundNo
@@ -420,10 +448,18 @@ const statusLabel = computed(() => completionPending.value ? '待补齐' : revie
   cancelled: '已作废'
 }[form.status] || '草稿'))
 const hasValue = value => value !== undefined && value !== null && String(value).trim() !== ''
+const hasQuantity = value => (typeof value === 'number' || (typeof value === 'string' && Boolean(value.trim())))
+  && Number.isFinite(Number(value))
 const rowHasContent = row => [row.productId, row.code, row.name, row.variantId, row.variantName, row.expectedQty,
-  row.receivedQty, row.binCode, row.batchNo, row.unitPrice, row.remark].some(hasValue)
+  row.receivedQty, row.warehouseOverrideId, row.binCode, row.batchNo, row.unitPrice, row.remark].some(hasValue)
   || Number(row.taxRate) !== defaultTaxRate
-const enteredRowCount = computed(() => form.items.filter(row => row.productId).length)
+const receiptRows = computed(() => form.items.filter(row => row.productId))
+const zeroReceipt = computed(() => {
+  if (!isLinkedInbound.value) return false
+  const rows = receiptRows.value
+  return rows.length > 0 && rows.every(row => hasQuantity(row.receivedQty) && Number(row.receivedQty) === 0)
+})
+const enteredRowCount = computed(() => receiptRows.value.length)
 const bulkRows = computed(() => form.items.filter(rowHasContent))
 const hasBulkRows = computed(() => bulkRows.value.length > 0)
 const allRowsSelected = computed(() => {
@@ -437,13 +473,19 @@ const round = (value, digits = 2) => {
 const toNumber = value => Number.isFinite(Number(value)) ? Number(value) : 0
 const rowTax = row => round(toNumber(row.receivedQty) * toNumber(row.unitPrice) * (toNumber(row.taxRate) / 100), 2)
 const rowTotal = row => round(toNumber(row.receivedQty) * toNumber(row.unitPrice) + rowTax(row), 2)
-const summary = computed(() => form.items.filter(row => row.productId).reduce((total, row) => ({
-  totalQuantity: round(total.totalQuantity + toNumber(row.receivedQty), 2),
-  totalTax: round(total.totalTax + rowTax(row), 2),
-  totalAmount: round(total.totalAmount + rowTotal(row), 2)
-}), { totalQuantity: 0, totalTax: 0, totalAmount: 0 }))
+const summary = computed(() => receiptRows.value.reduce((total, row) => {
+  const quantity = (total.totalQuantity ?? 0) + toNumber(row.receivedQty)
+  return {
+    totalQuantity: isLinkedInbound.value
+      ? (hasQuantity(row.receivedQty) ? quantity : total.totalQuantity)
+      : round(quantity, 2),
+    totalTax: round(total.totalTax + rowTax(row), 2),
+    totalAmount: round(total.totalAmount + rowTotal(row), 2)
+  }
+}, { totalQuantity: isLinkedInbound.value ? null : 0, totalTax: 0, totalAmount: 0 }))
 const formatMoney = value => toNumber(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const formatQuantity = value => toNumber(value).toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+const formatQuantity = value => isLinkedInbound.value ? formatProductionInboundQuantity(value, '')
+  : toNumber(value).toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
 
 const clearErrors = () => {
   errors.storeId = ''
@@ -451,6 +493,7 @@ const clearErrors = () => {
   errors.warehouseId = ''
   errors.supplierId = ''
   errors.items = ''
+  errors.zeroReason = ''
   rowErrors.value = []
 }
 
@@ -467,12 +510,14 @@ const setForm = (data = null) => {
   Object.assign(form, base, {
     storeId: isLinkedInbound.value ? sourceStoreId.value : (source.storeId ?? source.store_id ?? ''),
     documentNo: source.documentNo || source.document_no || base.documentNo,
-    documentDate: String(source.documentDate || source.document_date || base.documentDate).slice(0, 10),
+    documentDate: String(isLinkedInbound.value ? (source.documentDate ?? source.document_date ?? base.documentDate)
+      : (source.documentDate || source.document_date || base.documentDate)).slice(0, 10),
     warehouseId: source.warehouseId ?? source.warehouse_id ?? '',
     supplierId: source.supplierId ?? source.supplier_id ?? '',
     workshop: source.workshop || source.productionWorkshop || '',
     inspector: source.inspector || '',
     qualityNo: source.qualityNo || source.quality_no || '',
+    zeroReason: source.zeroReason || '',
     remark: source.remark || '',
     attachments: Array.isArray(source.attachments) ? source.attachments.filter(Boolean).map(copyAttachment) : [],
     status: source.status || 'draft',
@@ -495,14 +540,14 @@ const normalizeRow = (value = {}) => ({
   code: value.code || value.productCode || value.product_code || '',
   name: value.name || value.productName || value.product_name || '',
   specification: value.specification || value.spec || '',
-  variantId: value.variantId ?? value.variant_id ?? '',
+  variantId: (value.variantId ?? value.variant_id) || '',
   variantName: value.variantName || value.variant_name || '',
   unit: value.unit || value.unitName || '',
   expectedQty: value.expectedQty ?? value.expected_qty ?? value.receivableQty ?? null,
   receivedQty: value.receivedQty ?? value.received_qty ?? value.quantity ?? null,
   warehouseOverrideId: lineWarehouseOverride(value),
   binCode: value.binCode || value.bin_code || '',
-  batchNo: value.batchNo ?? value.batch_no ?? (value.productId || value.product_id ? today() : ''),
+  batchNo: value.batchNo ?? value.batch_no ?? (!isLinkedInbound.value && (value.productId || value.product_id) ? today() : ''),
   unitPrice: value.unitPrice ?? value.unit_price ?? value.price ?? null,
   taxRate: value.taxRate ?? value.tax_rate ?? defaultTaxRate,
   currentStock: value.currentStock ?? value.current_stock ?? 0,
@@ -520,6 +565,7 @@ const serializableForm = () => ({
   workshop: form.workshop,
   inspector: form.inspector,
   qualityNo: form.qualityNo,
+  zeroReason: form.zeroReason,
   remark: form.remark,
   status: form.status,
   attachments: form.attachments.map(copyAttachment),
@@ -655,7 +701,7 @@ const selectPickerProduct = (product, key) => {
   const row = form.items.find(item => item._key === key)
   if (!row || !product) return
   if (String(row.productId) !== String(product.id)) {
-    if (!row.productId && !row.batchNo) {
+    if (!isLinkedInbound.value && !row.productId && !row.batchNo) {
       row.batchNo = today()
       row._defaultBatchNo = row.batchNo
     }
@@ -706,7 +752,13 @@ const removeSelectedRows = () => {
   selectedRows.value = []
   fillBlankRows()
 }
-const normalizeQuantity = row => { if (row.receivedQty !== null && row.receivedQty !== '') row.receivedQty = round(Math.max(0, toNumber(row.receivedQty)), 2) }
+const normalizeQuantity = (row, index) => {
+  if (isLinkedInbound.value) {
+    if (rowErrors.value[index]?.includes('实收')) rowErrors.value[index] = ''
+  } else if (hasValue(row.receivedQty)) {
+    row.receivedQty = round(Math.max(0, toNumber(row.receivedQty)), 2)
+  }
+}
 const normalizePrice = row => { if (row.unitPrice !== null && row.unitPrice !== '') row.unitPrice = round(Math.max(0, toNumber(row.unitPrice)), 4) }
 
 const handleFiles = event => {
@@ -733,16 +785,27 @@ const validate = (submit = false) => {
     valid = false
   }
   if (submit && isRawMaterial.value && !form.supplierId) { errors.supplierId = '请选择供应商'; valid = false }
-  const validRows = form.items.filter(row => row.productId && toNumber(row.receivedQty) > 0)
-  if (submit && validRows.length === 0) { errors.items = '提交审核至少需要 1 条有效物料明细'; valid = false }
+  const validRows = form.items.filter(row => row.productId && hasQuantity(row.receivedQty)
+    && (isLinkedInbound.value ? Number(row.receivedQty) >= 0 : Number(row.receivedQty) > 0))
+  if (submit && validRows.length === 0) {
+    errors.items = isLinkedInbound.value ? '至少选择一个成品并填写实收数量，为零请明确输入 0。' : '提交审核至少需要 1 条有效物料明细'
+    valid = false
+  }
+  if (submit && zeroReceipt.value && !form.zeroReason.trim()) {
+    errors.zeroReason = '请填写零产出原因'
+    valid = false
+  }
   if (submit) {
     rowErrors.value = form.items.map(row => {
       if (!rowHasContent(row)) return ''
-      if (!row.productId) return '请选择物料'
-      if (toNumber(row.receivedQty) <= 0) return '实收数量必须大于 0'
+      if (!row.productId) return isLinkedInbound.value ? '请选择成品' : '请选择物料'
+      if (isLinkedInbound.value) {
+        if (!hasQuantity(row.receivedQty)) return '请填写实收数量，为零请明确输入 0'
+        if (Number(row.receivedQty) < 0) return '实收数量不能小于 0'
+      } else if (toNumber(row.receivedQty) <= 0) return '实收数量必须大于 0'
       if (variantRequired(row) && !row.variantId) return '请选择商品属性'
       if (row.warehouseOverrideId && !warehouseAvailable(row.warehouseOverrideId)) return '明细仓库不可用，请重新选择'
-      if (!String(row.batchNo || '').trim()) return '批次号不能为空'
+      if ((!isLinkedInbound.value || Number(row.receivedQty) > 0) && !String(row.batchNo || '').trim()) return '批次号不能为空'
       return ''
     })
     if (rowErrors.value.some(Boolean)) valid = false
@@ -750,7 +813,7 @@ const validate = (submit = false) => {
   return valid
 }
 
-const payload = status => ({
+const payload = (status, saveDraft = false) => ({
   id: activeInitialData.value?.id,
   ...(activeInitialData.value?.version != null ? { version: activeInitialData.value.version } : {}),
   storeId: (isLinkedInbound.value ? sourceStoreId.value : form.storeId) || null,
@@ -765,6 +828,7 @@ const payload = status => ({
   remark: form.remark,
   attachments: form.attachments,
   status,
+  ...(isLinkedInbound.value ? { zeroReason: saveDraft || zeroReceipt.value ? form.zeroReason : '', saveDraft } : {}),
   ...(sourceMaterialOutboundId.value ? { sourceMaterialOutboundId: sourceMaterialOutboundId.value } : {}),
   ...(sourceMaterialOutboundNo.value ? { sourceMaterialOutboundNo: sourceMaterialOutboundNo.value } : {}),
   items: form.items.filter(rowHasContent).map(row => ({
@@ -796,10 +860,30 @@ const showNotice = (message, type = 'success') => {
   noticeTimer = window.setTimeout(() => { notice.visible = false }, 3000)
 }
 
-const saveDraftLocal = () => {
+const saveDraft = async () => {
   if (!canSave.value || saving.value || loadingOptions.value) return
   clearErrors()
   form.status = 'draft'
+  if (isLinkedInbound.value) {
+    saving.value = true
+    savingDraft.value = true
+    closePicker()
+    try {
+      const response = await request.put(`/stock-inbounds/${activeInitialData.value.id}`, payload('draft', true))
+      const saved = response.stockIn
+      activeInitialData.value = saved
+      setForm(saved)
+      stockDraftStore.clearInboundDraft(draftEntry.value)
+      emit('draft-saved', saved)
+      showNotice('共享草稿已暂存，有权限的同事可以接着补齐。')
+    } catch (error) {
+      showNotice(error?.response?.data?.message || '暂存失败，当前内容没有丢失。', 'error')
+    } finally {
+      saving.value = false
+      savingDraft.value = false
+    }
+    return
+  }
   const draft = serializableForm()
   stockDraftStore.saveInboundDraft(draftEntry.value, { form: draft, documentVersion: documentVersion.value })
   snapshot.value = JSON.stringify(draft)
@@ -808,7 +892,18 @@ const saveDraftLocal = () => {
 
 const submitReview = async () => {
   if (!canSave.value || saving.value || loadingOptions.value) return
-  if (!validate(true)) { showNotice('请先完善必填信息', 'error'); return }
+  if (!validate(true)) {
+    showNotice('请先完善必填信息', 'error')
+    if (isLinkedInbound.value) {
+      void nextTick(() => {
+        const editor = document.getElementById(modalTitleId)?.closest('form')
+        const invalid = editor?.querySelector('.form-field.invalid :is(select, input), [aria-invalid="true"], [aria-describedby$="-error"]')
+        const target = invalid || editor?.querySelector('.table-error')
+        target?.focus()
+      })
+    }
+    return
+  }
   saving.value = true
   try {
     const response = await request({
@@ -901,8 +996,8 @@ const open = async ({ type, mode, data = null }) => {
   activeType.value = normalizedType(type)
   activeMode.value = mode
   activeInitialData.value = data
-  if (!canSave.value) return
-  const draft = stockDraftStore.getInboundDraft(draftEntry.value)
+  if (!canEditForm.value || (isLinkedInbound.value && data?.needsCompletion !== true)) return
+  const draft = isLinkedInbound.value ? null : stockDraftStore.getInboundDraft(draftEntry.value)
   const outdated = isEdit.value && draft && draft.documentVersion !== documentVersion.value
   setForm((!outdated && draft?.form) || activeInitialData.value)
   loadingOptions.value = true
@@ -942,7 +1037,12 @@ defineExpose({ open, confirmLeave })
 .batch-col { width: 95px; }
 .tax-col { width: 66px; }
 .money-col { width: 86px; }
+.linked-quantity { overflow-wrap: anywhere; }
 .stock-in-quality { padding: 8px 14px 0; }
+.zero-receipt-reason { padding: 9px 14px 0; max-width: 730px; }
+.zero-receipt-reason small:not(.field-error) { color: var(--inbound-muted); }
+.stock-in-sheet .stock-in-workflow-warning { color: #7a4810; background: #fff5e2; overflow-wrap: anywhere; }
+.stock-in-sheet .stock-in-workflow-meta { color: var(--inbound-muted); background: #f3f7f8; }
 .stock-in-quality-body { display: grid; align-items: start; gap: 7px; grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.5fr); margin-top: 7px; }
 .stock-in-quality .quality-toggle { border-color: transparent; padding-inline: 0 5px; font-weight: 650; }
 .quality-toggle svg { color: var(--inbound-accent); rotate: -90deg; }
@@ -963,6 +1063,7 @@ defineExpose({ open, confirmLeave })
   .stock-in-quality-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 480px) {
+  .zero-receipt-reason { padding-inline: 9px; }
   .stock-in-quality { padding-inline: 9px; }
   .stock-in-quality-body { grid-template-columns: minmax(0, 1fr); }
 }

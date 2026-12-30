@@ -2671,8 +2671,8 @@ receipt_image: File (图片文件)
 
 | 入口 | 接口 | 用途 | 原材料范围 | 明细能力 |
 | --- | --- | --- | --- | --- |
-| 触屏端辅助输入 | `POST /api/material-outbounds` | 员工快速提交现场输入 | 受 `allowedProductIds` 触屏白名单约束 | 单行原材料出库，必填成品申报数量（kg），可在备注写成品名称等说明 |
-| 后台录入 | `POST /api/material-outbounds/admin` | 后台填写原材料出库单 | 不受触屏白名单约束，但商品、门店和仓库仍需有效且启用 | 多行原材料出库，不填写成品明细或申报数量 |
+| 触屏端辅助输入 | `POST /api/material-outbounds` | 员工快速提交现场输入 | 受 `allowedProductIds` 触屏白名单约束 | 单行原材料出库；预计成品数量（kg）留空按 0，不选择出库用途 |
+| 后台录入 | `POST /api/material-outbounds/admin` | 后台填写原材料出库单 | 不受触屏白名单约束，但商品、门店和仓库仍需有效且启用 | 多行原材料出库，必选出库用途，不填写成品明细或预计量 |
 
 后台修改草稿使用 `PUT /api/material-outbounds/{id}`，支持多行原材料明细，不受触屏白名单约束。原材料出库审核只扣减原材料；选择关联成品入库时，同时自动生成待补齐的成品入库单，完工入库由「库存 → 产成品入库」另行补齐及审核。已审核单据不能直接修改。
 
@@ -2722,7 +2722,7 @@ receipt_image: File (图片文件)
 
 每张单据包含门店、原材料出库仓库、原材料快照、出库数量、原始自由备注 `remark`、录入人、审核人与审核时间。`touchProducedQuantity` 为触屏申报数量（kg），非触屏单或没有可靠录入值的旧单返回 `null`。客户端可将备注和申报量组合显示，不需要修改原始备注。
 
-关联成品入库时返回 `finishedInboundId` 和 `finishedInboundStatus`。`declaredProducedQuantity` 保留出库申报量的兼容字段；`actualProducedQuantity` 仅在关联成品入库已审核时返回实收合计，其他情况为 `0`；兼容字段 `producedQuantity` 在出库草稿阶段返回申报量，出库审核后按已审核成品入库的实收量返回。
+关联成品入库时返回 `finishedInboundId` 和 `finishedInboundStatus`。`declaredProducedQuantity` 保留出库预计量的兼容字段；`actualProducedQuantity` 仅在关联成品入库已审核时返回实收合计，其他情况为 `0`；兼容字段 `producedQuantity` 在出库草稿阶段返回预计量，出库审核后按已审核成品入库的实收量返回。`finishedInboundZeroProduction` 区分正式审核的零实收和未入库。后台详情 `GET /api/material-outbounds/{id}?view=admin` 返回 `workflowEvents` 及最近一次删除申请的驳回原因 `deletionRejectionReason`（如有）。
 
 `items[]` 和 `primaryItem` 中的 `stockBefore`、`stockAfter` 为该明细审核扣减前、扣减后的原材料库存快照，按原材料、出库仓库和门店汇总全部批次与库位。快照在审核事务内逐行保存；同单据多行使用相同原材料时，后一行以前一行扣减后的库存为起点。后续入库、出库、反审核其他单据都不会改写已审核明细的快照。
 
@@ -2752,14 +2752,14 @@ receipt_image: File (图片文件)
 }
 ```
 
-门店和仓库以提交时的触屏设置为准，并保存名称快照。`producedQuantity` 必须大于 `0` 且为有限数值，缺失或无效返回 HTTP `400`。`remark` 选填，可填写成品名称和其他说明；非空自由备注会自动进入出库备注标签表，申报数量不作为标签保存。
+门店和仓库以提交时的触屏设置为准，并保存名称快照。`producedQuantity` 可省略或留空，按 `0` 处理；负数、非有限数值和无效格式返回 HTTP `400`。该数量仅作预计参考，不自动填入成品实收。`remark` 选填，可填写成品名称和其他说明；非空自由备注会自动进入出库备注标签表，预计数量不作为标签保存。
 该接口的原材料必须属于当前触屏设置的 `allowedProductIds`，后台完整录入和后台修改不使用这项白名单校验。
 
 ### 8.4.1 后台录入原材料出库草稿
 - **URL**: `/api/material-outbounds/admin`
 - **Method**: `POST`
 - **权限**: 管理员
-- **说明**: 后台录入原材料出库草稿。每一行必须填写原材料和出库数量，不录入成品信息。`finishedLinked` 默认为 `true`，审核出库时会为整张出库单自动生成一张待补齐的生产成品入库单；传 `false` 表示纯原材料出库，不生成成品单。接口只保存草稿，不改变库存。
+- **说明**: 后台录入原材料出库草稿，必选用途 `purpose`：`production`（生产领料）或 `material-only`（仅原材料出库）。兼容旧客户端显式发送的布尔值 `finishedLinked`，不提供默认值。每一行填写原材料和出库数量。接口只保存草稿，不改变库存。
 
 ```json
 {
@@ -2767,7 +2767,7 @@ receipt_image: File (图片文件)
   "storeId": 1,
   "warehouseId": 2,
   "remark": "",
-  "finishedLinked": true,
+  "purpose": "production",
   "items": [
     {
       "productId": 8,
@@ -2811,7 +2811,7 @@ receipt_image: File (图片文件)
 ```
 
 - `items` 为原材料明细数组。`productId`、`quantity` 仍可放在请求顶层以兼容旧版单行请求。
-- 仅触屏来源草稿可用表头 `producedQuantity` 补录或修正成品申报量。传入时须为大于 `0` 的有限数值；省略时保留原值。后台新建出库单不读此字段。
+- 仅触屏来源草稿可用表头 `producedQuantity` 修正预计量。传空值按 `0` 处理，省略时保留原值。后台来源草稿可修改 `purpose`。
 - 后台修改会重新读取所选原材料的编码、规格、单位和当前仓库库存；关闭「允许原材料负库存」且配置不允许保存库存不足草稿时，库存校验按同一原材料、门店和仓库汇总本次所有明细数量，审核时还会再次按当前负库存开关实时校验。
 - **返回**: 返回更新后的 `materialOutbound`，字段结构与 `8.3` 查询接口中的单据结构一致。
 
@@ -2822,26 +2822,29 @@ receipt_image: File (图片文件)
 
 ```json
 {
-  "finishedLinked": true
+  "purpose": "production",
+  "version": 0
 }
 ```
 
 - **权限**: `touch.material.audit` 或 `admin.inventory.material_outbound.audit`
-- **说明**: `finishedLinked` 可省略（沿用草稿设置），传 `false` 只出库。不在本接口录入成品数量或明细。触屏出库缺少有效的申报量时，两种审核方式都返回 HTTP `409`，应先通过修改草稿补录；旧触屏未审草稿有可靠的正数申报量可直接审核。
-- 后端在同一事务内按 FIFO 扣减原材料、写入出库流水，并为每条原材料明细保存 `stockBefore`、`stockAfter`。选择关联成品时会创建一张 `finished-product` 入库草稿（`needsCompletion: true`），沿用出库日期及配置的入库单号规则。首次生成时，触屏申报量与自由备注填入入库单 `remark`，例如 `白管｜成品数量：25.5 kg`，不预填仓库或明细。重新审核沿用原关联入库单及其备注（包括已清空的值）。后续须在「库存 → 产成品入库」独立补齐及审核，只有入库审核增加成品库存。
+- **说明**: 审核请求须明确提交 `purpose` 或旧字段 `finishedLinked` 布尔值。后台草稿的用途由审核人确认，触屏草稿的用途由审核人决定。后台同时传本次查看的 `version`，版本变更后返回 `409 OUTBOUND_VERSION_CONFLICT`，须重新核对。不在本接口录入成品数量或明细。
+- 后端在同一事务内按 FIFO 扣减原材料、写入出库流水，并为每条原材料明细保存 `stockBefore`、`stockAfter`。选 `production` 时会创建一张 `finished-product` 入库草稿（`needsCompletion: true`），沿用出库日期及配置的入库单号规则。首次生成时，触屏预计量与自由备注填入入库单 `remark`，例如 `白管｜预计成品数量：25.5 kg`，不预填仓库或明细。重新审核沿用原关联入库单及其备注（包括已清空的值）。选 `material-only` 不生成成品入库单。
 
-原材料仓库和数量仍须有效；成品仓库、商品、正数实收数量和批次号会在成品入库审核时按普通入库规则校验。「允许原材料负库存」默认开启，先按 FIFO 扣除实际批次，缺口在同一门店、仓库的无货位、无批次余额记负，并生成对应出库流水。关闭时按净库存校验，已有的负余额也计入可用量；原材料库存不足返回 `409`。反审核原材料出库会作废仍为草稿的关联成品单；若关联成品单已审核，必须先单独反审核成品单，再撤回原材料出库。单独反审核成品单只撤回成品库存，不回补原材料。
+原材料仓库和数量仍须有效。「允许原材料负库存」默认开启，先按 FIFO 扣除实际批次，缺口在同一门店、仓库的无货位、无批次余额记负，并生成对应出库流水。关闭时按净库存校验，已有的负余额也计入可用量；原材料库存不足返回 `409`。关联成品单已审核（包括零入库）时，必须先反审核成品单，再反审核或作废原料单。单独反审核成品单不回补原材料。
 
 ### 8.6 反审核原材料出库单
 - **URL**: `/api/material-outbounds/<int:outbound_id>/audit`
 - **Method**: `DELETE`
-- **说明**: 关联成品入库单仍为 `draft` 时，本接口会先将其作废，再按原出库流水回补原材料对应批次和库位，清除本单明细库存快照，最后将原材料出库单恢复为 `draft`。关联成品入库单已审核时返回 `409`，须先在「库存 → 产成品入库」反审核成品单。旧关联单据也按此顺序处理。
+- **说明**: 先撤回尚未入库的关联成品单，再按原出库流水回补原料的原批次和库位。原流水保留，并追加 `material_outbound_reversal` 反向流水。审核时的库存快照留在历史中，原料单恢复为 `draft`。关联成品单已审核或原料单正在删除审批中时返回 `409`。
 
 ### 8.7 作废、删除与重新启用
 
-- `DELETE /api/material-outbounds/<int:outbound_id>`：首次调用将草稿置为 `cancelled`；对已作废单据再次调用会物理删除
-- `POST /api/material-outbounds/<int:outbound_id>/restart`：将已作废单据恢复为 `draft`
-- 已审核单据必须先反审核，不能直接作废或删除
+- `DELETE /api/material-outbounds/{id}`：将草稿置为 `cancelled`；从未过账的已撤回单可物理删除。有历史过账的单据保留归档。
+- `POST /api/material-outbounds/deletion-requests`：发送 `{ "ids": [1], "reviewedIds": [1] }`；已审核单进入删除审批。在此期间关联成品单可保存和提交，不可审核入库。
+- `DELETE /api/material-outbounds/{id}/deletion-request`：申请人撤销申请；`POST /api/material-outbounds/{id}/deletion-rejection`：审批人提交 `{ "reason": "…" }` 驳回。两者均解除入库暂停，无需重提成品单。
+- `POST /api/material-outbounds/deletion-approvals`：有删除审批权限的人员发送 `{ "ids": [1] }`；回补原料库存，原单以 `cancelled` 和 `voidedAt`、`voidedBy` 作废留档，关联的未入库成品单撤回留档。已过账的成品单须先反审核。
+- `POST /api/material-outbounds/{id}/restart`：仅未归档的已撤回单可重新启用；已作废留档的单不能删除或重新启用。
 
 ---
 
@@ -4081,7 +4084,14 @@ GET /api/stock-movements?type=raw-material&productId=3&storeId=2&warehouseId=1&p
 
 反审核调用 `DELETE /api/stock-inbounds/{id}/audit`，按本单入库流水回退库存，删除本单流水，将状态恢复为 `draft` 并清空 `postedAt`。当前库存不足以回退时返回 HTTP `409`，不会提交部分变更。
 
-审核和反审核均需后台入库审核权限 `admin.inventory.stock_inbound.audit`。原材料库存使用独立 `stock_balances` 余额，不写入旧的成品 `inventory` 表。待审核单据不会执行第 3 至第 5 步；进货表单的保存和打印不会自动调用审核接口。
+审核权限为 `admin.inventory.stock_inbound.audit`，反审核权限为 `admin.inventory.stock_inbound.reverse_audit`。原材料库存使用独立 `stock_balances` 余额，不写入旧的成品 `inventory` 表。待审核单据不会执行第 3 至第 5 步；进货表单的保存和打印不会自动调用审核接口。
+
+#### 11.12.1 原料联动的成品入库
+
+- 待补齐和待审核共用 `status: "draft"`，由 `needsCompletion` 区分。`PUT /api/stock-inbounds/{id}` 携带 `version`，指定 `saveDraft: true` 暂存未填完的内容，否则提交审核。响应返回最新版本、`draftSavedBy`、`draftSavedAt`、`submittedAt`，旧版本写入返回 `409`。有权查看本入库单即可在详情中查看只读 `sourceMaterialOutbound` 来源明细；查看原出库单仍需要原料出库权限及仓库范围。
+- 提交后锁定编辑。`POST /api/stock-inbounds/{id}/withdraw-submission` 由提交人携带 `version` 撤回；`POST /api/stock-inbounds/{id}/return-for-completion` 由审核人携带 `version` 和必填 `reason` 退回。两者均保留原单号、明细和附件。
+- 提交时要求目标仓库、商品和明确的 `receivedQty`；空白不等于 0。正数行须填批次；整单为 0 时须填 `zeroReason`，不要求批次。审核后返回 `zeroProduction: true`，不写库存流水，不改变余额。`sourceDeletionPending` 为真时不允许新增审核入库。
+- 审核和反审核也须携带 `version`。反审核返回待补齐，保留原流水并追加 `stock_inbound_reversal`；零入库只撤销审核结论。若原批次余额不足且系统允许负库存，接口返回 `409`、`code: "NEGATIVE_STOCK_CONFIRMATION_REQUIRED"`、`shortages` 及 `confirmation`；复核后再传 `forceNegativeStock: true`、`reason` 和该 `confirmation`。若预览余额变动须重新确认；不能绕过销售预占或缺失流水校验。流水、审核、撤回、退回等事件留档，表单可从 `workflowHistory` 显示流转记录。
 
 ---
 
@@ -4719,7 +4729,7 @@ services:
 
 读取或保存两个独立参数，均保存在 `system_settings`，未配置时默认为 `true`：
 
-- `allowNegativeStock`：允许成品负库存，键为 `inventory.allow_negative_stock`，控制成品销售预占和发货。
+- `allowNegativeStock`：允许成品负库存，键为 `inventory.allow_negative_stock`，控制成品销售预占、发货及原料联动成品入库的强制冲销。强制冲销仍保护已有销售预占。
 - `allowNegativeRawMaterial`：允许原材料负库存，键为 `inventory.allow_negative_raw_material`，控制原材料出库的提交和审核。
 
 `PUT` 支持只提交其中一个开关，未提交的开关保留原值。例如 `{"allowNegativeRawMaterial": false}` 只关闭原材料负库存。参数必须为 JSON 布尔值，空请求或无效参数返回 `400`；提交多个开关时统一校验，在同一事务内保存。两个方法都返回完整参数，例如 `{"success": true, "data": {"allowNegativeStock": true, "allowNegativeRawMaterial": false}}`。

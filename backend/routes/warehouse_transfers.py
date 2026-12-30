@@ -377,9 +377,10 @@ def _source_unit_price(conn, balance_id):
             SUM(CASE WHEN movement_type = 'out' THEN -quantity ELSE quantity END * COALESCE(unit_price, 0))
             / NULLIF(SUM(CASE WHEN movement_type = 'out' THEN -quantity ELSE quantity END), 0), 0
         )
-        FROM stock_movements
-        WHERE ((movement_type = 'in' AND source_type NOT IN ('sales_shipment_reversal', 'stocktake_reversal', ?))
+        FROM stock_movements AS movement
+        WHERE ((movement_type = 'in' AND source_type NOT IN ('sales_shipment_reversal', 'stocktake_reversal', 'material_outbound_reversal', ?))
                OR (movement_type = 'out' AND source_type IN ('stocktake_reversal', ?)))
+          AND NOT EXISTS (SELECT 1 FROM stock_movements AS reversal WHERE reversal.reversal_of_movement_id = movement.id)
           AND product_type = (SELECT product_type FROM stock_balances WHERE id = ?)
           AND product_id = (SELECT product_id FROM stock_balances WHERE id = ?)
           AND COALESCE(variant_id, 0) = (SELECT COALESCE(variant_id, 0) FROM stock_balances WHERE id = ?)

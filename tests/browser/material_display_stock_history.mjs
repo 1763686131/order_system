@@ -58,7 +58,7 @@ const item = (quantity, stockBefore, stockAfter, lineNo = 1) => ({
   quantity, stockBefore, stockAfter, lineNo
 })
 const record = (id, documentNo, status, items) => ({
-  id, documentNo, status, documentDate: '2026-11-13',
+  id, documentNo, status, version: 1, documentDate: '2026-11-13',
   createdAt: '2026-11-13 08:00:00', warehouseId: 1, storeId: 1,
   totalQuantity: items.reduce((sum, row) => sum + row.quantity, 0), items
 })
@@ -77,6 +77,7 @@ let failStock = false
 let adminPayload, editPayload, touchEditPayload
 const touchPayloads = []
 const auditPayloads = []
+let rejectedDeletionPayload, approveDeletionPayload
 const adminDetailReads = []
 const settings = {
   configured: true, defaultStoreId: 1, defaultWarehouseId: 1, defaultProductId: 1,
@@ -104,32 +105,58 @@ request.defaults.adapter = async config => {
   else if (config.url === '/material-outbounds/admin') {
     adminPayload = payload()
     const rawLine = { ...item(adminPayload.quantity), id: 410, productId: 2, productCode: 'M2', productName: catalog[1].name }
-    const created = { ...record(41, 'ADMIN-NEW', 'draft', [rawLine]), source: 'admin', primaryItem: rawLine, remark: adminPayload.remark }
+    const created = { ...record(41, 'ADMIN-NEW', 'draft', [rawLine]), source: 'admin', primaryItem: rawLine, remark: adminPayload.remark,
+      purpose: adminPayload.purpose }
     recordData = [...recordData, created]
     data = { materialOutbound: created }
   } else if (config.url === '/material-outbounds/42' && config.method === 'put') {
     editPayload = payload()
-    recordData = recordData.map(row => row.id === 42 ? { ...row, documentDate: editPayload.documentDate } : row)
+    recordData = recordData.map(row => row.id === 42 ? { ...row, documentDate: editPayload.documentDate, purpose: editPayload.purpose, version: row.version + 1 } : row)
     data = { materialOutbound: recordData.find(row => row.id === 42) }
   } else if (config.url === '/material-outbounds/44' && config.method === 'put') {
     touchEditPayload = payload()
-    recordData = recordData.map(row => row.id === 44 ? { ...row, touchProducedQuantity: touchEditPayload.producedQuantity } : row)
+    recordData = recordData.map(row => row.id === 44 ? { ...row, touchProducedQuantity: touchEditPayload.producedQuantity, version: row.version + 1 } : row)
     data = { materialOutbound: recordData.find(row => row.id === 44) }
   } else if (config.url.startsWith('/material-outbounds/') && config.method === 'get') {
     const id = Number(config.url.split('/').at(-1))
     adminDetailReads.push({ id, view: config.params?.view })
+    if (id === 48) await pause()
     data = recordData.find(row => row.id === id)
   } else if (config.url.endsWith('/audit')) {
     const id = Number(config.url.split('/').at(-2))
     const body = payload()
     auditPayloads.push(body)
+    if (recordData.find(row => row.id === id)?.version !== body.version) {
+      throw Object.assign(new Error('Simulated audit version conflict'), {
+        response: { status: 409, data: { code: 'OUTBOUND_VERSION_CONFLICT' } }
+      })
+    }
     recordData = recordData.map(row => row.id === id ? {
-      ...row, status: 'reviewed', finishedLinked: body.finishedLinked,
-      ...(body.finishedLinked ? {
+      ...row, status: 'reviewed', version: row.version + 1, purpose: body.purpose, finishedLinked: body.purpose === 'production',
+      ...(body.purpose === 'production' ? {
         finishedInboundId: 51, finishedInboundNo: 'RK00051', finishedInboundStatus: 'draft', finishedInboundNeedsCompletion: true
       } : {})
     } : row)
     data = { materialOutbound: recordData.find(row => row.id === id) }
+  } else if (config.url.endsWith('/deletion-rejection')) {
+    const id = Number(config.url.split('/').at(-2))
+    rejectedDeletionPayload = payload()
+    recordData = recordData.map(row => row.id === id ? {
+      ...row, deleteRequestedAt: null, canApproveDeletion: false, canRejectDeletion: false,
+      deletionRejectionReason: rejectedDeletionPayload.reason, workflowEvents: [
+        { id: 41, createdAt: '2026-11-17 13:31:00', actor: 'operator', action: 'deletion_rejected', reason: rejectedDeletionPayload.reason }
+      ]
+    } : row)
+    data = { message: '已驳回删除申请' }
+  } else if (config.url.endsWith('/deletion-approvals')) {
+    approveDeletionPayload = payload()
+    recordData = recordData.map(row => approveDeletionPayload.ids.includes(row.id) ? {
+      ...row, deleteRequestedAt: null, canApproveDeletion: false, status: 'cancelled',
+      voidedAt: '2026-11-17 13:33:00', voidedBy: 'operator', finishedInboundStatus: 'cancelled', workflowEvents: [
+        { id: 42, createdAt: '2026-11-17 13:33:00', actor: 'operator', action: 'voided' }
+      ]
+    } : row)
+    data = { voidedCount: approveDeletionPayload.ids.length }
   } else if (config.url === '/stores') data = settings.stores
   else if (config.url === '/warehouses') data = [...settings.warehouses, { id: 2, storeId: 1, name: '备用原料仓' }]
   else if (config.url === '/products/units/measurements') data = []
@@ -175,8 +202,8 @@ try {
   assert(card('HISTORY-01').textContent.includes('成品单待补齐') && card('HISTORY-01').textContent.includes('RK10'), 'Touch list shows only the linked receipt progress and number')
   assert(!card('HISTORY-01').textContent.includes('Legacy produced product') && !card('HISTORY-01').textContent.includes('800'), 'Touch list does not mistake legacy declarations for received inventory')
   assert(card('ZERO').textContent.includes('仅原料出库'), 'An unlinked reviewed document shows raw-only progress')
-  assert(card('DRAFT-OLDER').querySelector('.raw-remark').textContent.trim() === '白管、蓝色批次｜成品数量：25.5 kg', 'Touch records preserve header and line remarks with the declared output quantity')
-  assert(card('DRAFT-NEWER').querySelector('.raw-remark').textContent.trim() === '成品数量：5.25 kg', 'A blank ordinary remark still shows the declared output quantity')
+  assert(card('DRAFT-OLDER').querySelector('.raw-remark').textContent.trim() === '白管、蓝色批次｜预计成品数量：25.5 kg', 'Touch records preserve header and line remarks with the estimated output quantity')
+  assert(card('DRAFT-NEWER').querySelector('.raw-remark').textContent.trim() === '预计成品数量：5.25 kg', 'A blank ordinary remark still shows the estimated output quantity')
   recordData = recordData.map(row => row.id === 1 ? { ...row, finishedInboundNeedsCompletion: false } : row)
   materialEvents.dispatchEvent(new Event('material-outbound-change'))
   await waitFor(() => card('HISTORY-01').textContent.includes('成品单待审核'), 'Realtime events show when the finished receipt is ready for audit')
@@ -216,21 +243,36 @@ try {
   app.config.errorHandler = error => result.errors.push(String(error.stack || error))
   app.mount('#app')
   window.dispatchEvent(new CustomEvent('open-upload-material-modal'))
-  const touch = await waitFor(() => document.querySelector('#materialInputUse'), 'Touch raw form opens')
-  const touchModal = touch.closest('.material-modal')
-  const produced = touchModal.querySelector('#materialInputProduct')
+  let touch = await waitFor(() => document.querySelector('#materialInputUse'), 'Touch raw form opens')
+  let touchModal = touch.closest('.material-modal')
+  let produced = touchModal.querySelector('#materialInputProduct')
   const press = key => button(key, touchModal).click()
-  assert(produced.readOnly && produced.getAttribute('aria-required') === 'true', 'The finished quantity is required and uses the touch keypad')
+  const submitTouch = () => button('提交待审核草稿', touchModal).click()
+  const reopenTouch = async () => {
+    await waitFor(() => button('我知道了'), 'Touch success appears')
+    button('我知道了').click()
+    window.dispatchEvent(new CustomEvent('open-upload-material-modal'))
+    touch = await waitFor(() => document.querySelector('#materialInputUse'), 'Touch form reopens')
+    touchModal = touch.closest('.material-modal')
+    produced = touchModal.querySelector('#materialInputProduct')
+    assert(touch.value === '' && produced.value === '' && touch.classList.contains('active'), 'Reopening resets both inputs and the keypad')
+  }
+  assert(produced.readOnly && produced.getAttribute('aria-required') !== 'true'
+    && produced.placeholder.includes('留空按 0') && !touchModal.querySelector('[aria-label="出库用途"]'), 'The optional estimated quantity uses the touch keypad, without a purpose choice')
   press('2')
-  const submitTouch = button('提交待审核草稿', touchModal)
-  submitTouch.click()
-  await waitFor(() => touchModal.querySelector('.submit-error')?.textContent.includes('成品数量'), 'The touch form rejects a missing finished quantity')
-  assert(touchPayloads.length === 0 && produced.classList.contains('active'), 'Missing quantity switches the touch keypad without submitting')
+  submitTouch()
+  await waitFor(() => touchPayloads.length === 1, 'Touch issue accepts a blank estimate')
+  assert(touchPayloads[0].producedQuantity === 0 && !('purpose' in touchPayloads[0]) && !('finishedLinked' in touchPayloads[0]), 'Blank estimate is sent as zero and touch never chooses the purpose')
+  await reopenTouch()
+  press('2')
+  produced.click()
   press('0')
-  submitTouch.click()
-  await nextTick()
-  assert(touchPayloads.length === 0 && produced.value === '0', 'The touch form rejects a zero finished quantity')
-  press('清空重输')
+  submitTouch()
+  await waitFor(() => touchPayloads.length === 2, 'Touch issue accepts an explicit zero estimate')
+  assert(touchPayloads[1].producedQuantity === 0, 'An explicitly entered estimate of zero is sent unchanged')
+  await reopenTouch()
+  press('2')
+  produced.click()
   press('2')
   press('5')
   press('.')
@@ -239,33 +281,35 @@ try {
   press('3')
   await nextTick()
   assert(touch.value === '23' && produced.value === '25.5', 'The shared keypad keeps raw quantity and declared output separate')
-  submitTouch.click()
-  await waitFor(() => touchPayloads.length === 1, 'Touch issue posts a positive decimal quantity')
-  assert(touchPayloads[0].quantity === 23 && touchPayloads[0].producedQuantity === 25.5
-    && touchPayloads[0].remark === '' && !('finishedLinked' in touchPayloads[0]), 'The touch payload has the required quantity and keeps the ordinary remark optional')
+  submitTouch()
+  await waitFor(() => touchPayloads.length === 3, 'Touch issue posts a positive decimal estimate')
+  assert(touchPayloads[2].quantity === 23 && touchPayloads[2].producedQuantity === 25.5
+    && touchPayloads[2].remark === '' && !('purpose' in touchPayloads[2]), 'The touch payload keeps the ordinary remark optional')
   await waitFor(() => button('我知道了'), 'Touch success shows the submitted quantities')
   assert(document.querySelector('.success-modal').textContent.includes('成品数量：25.5 kg'), 'Confirmation includes the declared output quantity')
-  button('我知道了').click()
-  window.dispatchEvent(new CustomEvent('open-upload-material-modal'))
-  const reopenedTouch = await waitFor(() => document.querySelector('#materialInputUse'), 'Touch form reopens')
-  const reopenedModal = reopenedTouch.closest('.material-modal')
-  const reopenedProduced = reopenedModal.querySelector('#materialInputProduct')
-  assert(reopenedTouch.value === '' && reopenedProduced.value === '' && reopenedTouch.classList.contains('active'), 'Reopening resets both inputs and returns the keypad to the raw quantity')
-  button('2', reopenedModal).click()
-  reopenedProduced.click()
-  button('1', reopenedModal).click()
-  button('白管', reopenedModal).click()
-  button('提交待审核草稿', reopenedModal).click()
-  await waitFor(() => touchPayloads.length === 2, 'Touch issue posts a tagged remark')
-  assert(touchPayloads[1].remark === '白管' && touchPayloads[1].producedQuantity === 1, 'Common tags are sent without appending the numeric quantity to the free-text remark')
+  await reopenTouch()
+  press('2')
+  produced.click()
+  press('1')
+  press('白管')
+  submitTouch()
+  await waitFor(() => touchPayloads.length === 4, 'Touch issue posts a tagged remark')
+  assert(touchPayloads[3].remark === '白管' && touchPayloads[3].producedQuantity === 1, 'Common tags are sent without appending the numeric quantity to the free-text remark')
   app.unmount()
   const raw = { ...item(20, null, null), id: 420 }
   recordData = [
-    { ...record(42, 'ADMIN-REVERSE', 'draft', [raw]), primaryItem: raw, hasFinishedInbound: true, finishedLinked: true,
+    { ...record(42, 'ADMIN-REVERSE', 'draft', [raw]), primaryItem: raw, hasFinishedInbound: true, finishedLinked: true, purpose: 'production',
       finishedInboundId: 51, finishedInboundNo: 'RK00051', finishedInboundStatus: 'cancelled', finishedProductName: 'Legacy', producedQuantity: 3 },
-    { ...record(43, 'ADMIN-RAW-ONLY', 'draft', [item(5)]), primaryItem: item(5), finishedLinked: false },
+    { ...record(43, 'ADMIN-RAW-ONLY', 'draft', [item(5)]), primaryItem: item(5), finishedLinked: false, purpose: 'material-only' },
     { ...record(44, 'TOUCH-LEGACY', 'draft', [{ ...raw, id: 440 }]),
-      source: 'touch', primaryItem: { ...raw, id: 440 }, touchProducedQuantity: null, remark: '白管' }
+      source: 'touch', primaryItem: { ...raw, id: 440 }, finishedLinked: true, touchProducedQuantity: null, remark: '白管' },
+    { ...record(45, 'PENDING-DELETE', 'reviewed', [raw]), purpose: 'production', deleteRequestedAt: '2026-11-17 13:30:00',
+      canApproveDeletion: true, canRejectDeletion: true, finishedInboundId: 52, finishedInboundNo: 'RK00052', finishedInboundStatus: 'pending' },
+    { ...record(46, 'PENDING-VOID', 'reviewed', [raw]), purpose: 'production', deleteRequestedAt: '2026-11-17 13:32:00',
+      canApproveDeletion: true, finishedInboundId: 53, finishedInboundNo: 'RK00053', finishedInboundStatus: 'draft', finishedInboundNeedsCompletion: true },
+    { ...record(47, 'CONFIRMED-ZERO', 'reviewed', [raw]), purpose: 'production', finishedInboundId: 54, finishedInboundNo: 'RK00054',
+      finishedInboundStatus: 'reviewed', finishedInboundZeroProduction: true, actualProducedQuantity: 0 },
+    { ...record(48, 'CONCURRENT-EDIT', 'draft', [raw]), purpose: 'production', source: 'admin', primaryItem: raw }
   ]
   const listPath = '/admin/inventory/material-outbounds'
   const inboundPath = '/admin/inventory/finished-product-inbounds'
@@ -283,7 +327,8 @@ try {
   const userStore = useUserStore(pinia)
   userStore.setUser({ id: 7, username: 'operator', canAccessAdmin: true, allStores: true, allWarehouses: true, permissions: [
     'admin.route.inventory.material_outbounds',
-    'admin.inventory.material_outbound.create', 'admin.inventory.material_outbound.edit', 'admin.inventory.material_outbound.audit', 'admin.route.inventory.stock_in'
+    'admin.inventory.material_outbound.create', 'admin.inventory.material_outbound.edit', 'admin.inventory.material_outbound.audit',
+    'admin.inventory.material_outbound.delete_approve', 'admin.inventory.material_outbound.restart', 'admin.route.inventory.stock_in'
   ] })
   app.mount('#app')
   const findEditor = saveText => {
@@ -323,7 +368,9 @@ try {
   assert(selectAll?.disabled && rows().every((_, index) => selectedRow(index + 1)?.disabled)
     && totalText('th') === '合计已录入0行' && totalText('.quantity-total') === '0',
     'Empty detail rows cannot be selected and are not counted in the table total')
-  const producedEditor = 'input[aria-label="成品数量（kg）"]'
+  const producedEditor = 'input[aria-label="预计成品数量（kg）"]'
+  const purposeSelect = form.querySelector('[aria-label="出库用途"]')
+  assert(purposeSelect?.value === '', 'A new admin draft does not guess a purpose')
   assert(!form.querySelector('[aria-label="成品商品"]') && !form.querySelector('[aria-label="入库仓库"]')
     && !form.querySelector(producedEditor), 'Admin create contains no finished product, quantity or warehouse fields')
   await setValue(form.querySelector('[aria-label="门店"]'), 1, 'change')
@@ -331,8 +378,8 @@ try {
   button('保存出库草稿', form).click()
   const emptySummary = await waitFor(() => form.querySelector('#outbound-validation-title')?.closest('[role="alert"]'),
     'Saving the empty grid opens the validation summary')
-  assert(emptySummary.textContent.includes('请添加至少一条原材料') && document.activeElement === emptySummary && !adminPayload,
-    'Six empty detail rows still need a product, and validation blocks the draft request')
+  assert(emptySummary.textContent.includes('请添加至少一条原材料') && emptySummary.textContent.includes('请选择出库用途')
+    && document.activeElement === emptySummary && !adminPayload, 'Saving checks both raw detail and explicit purpose')
   const pendingNavigation = router.push(inboundPath)
   const navigationWarning = await waitFor(() => form.querySelector('dialog[open]'), 'Navigation warns about unsaved changes')
   button('继续编辑', navigationWarning).click()
@@ -397,12 +444,13 @@ try {
     'Bulk deletion keeps the other item and replenishes the six-row grid')
   await setValue(form.querySelector('[aria-label="单据日期"]'), '2026-11-16')
   await setValue(form.querySelector('input[placeholder="可选填"]'), '原料出库备注')
+  await setValue(purposeSelect, 'production', 'change')
   button('保存出库草稿', form).click()
   await waitFor(() => adminPayload, 'Admin issue posts a raw payload')
   assert(adminPayload.items.length === 1 && adminPayload.items[0].quantity === 25 && adminPayload.items[0].variantId === 22
     && adminPayload.items[0].remark === '蓝色批次' && adminPayload.warehouseId === 2 && adminPayload.remark === '原料出库备注'
-    && adminPayload.documentDate === '2026-11-16' && adminPayload.source === 'admin'
-    && !Object.keys(adminPayload).some(key => /finished|produced/i.test(key)), 'Admin create keeps the raw lines, location, notes and date without completion information')
+    && adminPayload.documentDate === '2026-11-16' && adminPayload.source === 'admin' && adminPayload.purpose === 'production'
+    && !Object.keys(adminPayload).some(key => /finished|produced/i.test(key)), 'Admin create keeps raw lines, location, purpose, notes and date without completion information')
   await waitFor(() => document.querySelector('.detail-modal')?.textContent.includes('ADMIN-NEW'), 'Admin create returns to the saved draft detail')
   assert(router.currentRoute.value.path === listPath && !document.querySelector('dialog[open]') && auditPayloads.length === 0, 'Successful save returns without a confirmation or audit')
   button('关闭', document.querySelector('.detail-modal')).click()
@@ -417,7 +465,7 @@ try {
   assert(locked.disabled && locked.value === '1', 'The original store is locked when a finished receipt has been linked')
   assert(editForm.querySelector('[aria-label="单据日期"]').value === '2026-11-13'
     && editForm.querySelector('[aria-label$="出库数量"]').value === '20', 'The editor preloads the draft date and raw quantity')
-  assert(!editForm.querySelector(producedEditor), 'Only a touch-source draft can change its declared finished quantity')
+  assert(!editForm.querySelector(producedEditor) && editForm.querySelector('[aria-label="出库用途"]').value === 'production', 'Admin drafts retain their saved purpose; only touch drafts can edit the estimate')
   await setValue(editForm.querySelector('[aria-label="单据日期"]'), '2026-11-17')
   button('保存修改', editForm).click()
   await waitFor(() => editPayload, 'Admin edits only raw data')
@@ -433,7 +481,7 @@ try {
     }
     button('审核并扣减库存', document.querySelector('.detail-modal')).click()
     const selection = await waitFor(() => document.querySelector('.audit-choice input:checked'), 'Audit asks for the linked/raw-only choice')
-    assert(selection.closest('label').textContent.includes(linked ? '生成成品待补齐单' : '仅原料出库'), 'Audit preserves the preselected branch')
+    assert(selection.closest('label').textContent.includes(linked ? '生产领料' : '仅原材料出库'), 'Audit confirms the saved purpose')
     const range = document.querySelector('.audit-slide-input')
     await setValue(range, '100', 'input')
     range.dispatchEvent(new Event('change', { bubbles: true }))
@@ -441,7 +489,8 @@ try {
       && !document.querySelector('.audit-choice'), 'Audit completes without any finished lines')
   }
   assert(auditPayloads.length === 2 && auditPayloads.every((payload, index) =>
-    Object.keys(payload).length === 1 && payload.finishedLinked === (index === 0)), 'Audit sends only the approved branch choices')
+    Object.keys(payload).length === 2 && payload.purpose === (index === 0 ? 'production' : 'material-only')
+    && payload.version === (index === 0 ? 2 : 1)), 'Audit sends the approved purpose and the freshly displayed draft version')
   button('关闭', document.querySelector('.detail-modal')).click()
   await nextTick()
   button('ADMIN-REVERSE').click()
@@ -455,12 +504,18 @@ try {
   await nextTick()
   button('TOUCH-LEGACY').click()
   const legacyDetail = await waitFor(() => document.querySelector('.detail-modal'), 'Legacy touch draft opens in the outbound list')
-  const legacyAudit = [...legacyDetail.querySelectorAll('button')].find(candidate => candidate.textContent.trim() === '审核并扣减库存')
-  assert(legacyAudit?.disabled && legacyDetail.textContent.includes('补录'), 'Legacy touch drafts missing a declared quantity cannot be audited')
+  const legacyAudit = button('审核并扣减库存', legacyDetail)
+  assert(legacyAudit && legacyDetail.textContent.includes('待审核人确认'), 'A missing touch estimate does not block audit')
+  legacyAudit.click()
+  const legacyChoice = await waitFor(() => legacyDetail.querySelector('.audit-choice'), 'Touch audit opens purpose picker')
+  assert(!legacyChoice.querySelector('input:checked') && legacyDetail.querySelector('.audit-slide-input').disabled,
+    'Touch approval never assumes a purpose from legacy finishedLinked defaults')
+  legacyDetail.querySelector('.audit-slide-cancel').click()
+  await nextTick()
   const permissionsWithEdit = userStore.permissions.slice()
   userStore.permissions = permissionsWithEdit.filter(perm => perm !== 'admin.inventory.material_outbound.edit')
   await nextTick()
-  assert(!button('修改', legacyDetail) && legacyDetail.textContent.includes('请联系有权修改草稿的人员'), 'Audit-only users cannot fill in the quantity')
+  assert(!button('修改', legacyDetail) && button('审核并扣减库存', legacyDetail), 'Audit-only users can choose a purpose without editing the estimate')
   userStore.permissions = permissionsWithEdit
   await nextTick()
   button('修改', legacyDetail).click()
@@ -468,21 +523,82 @@ try {
   assert(legacyQuantity.value === '' && !legacyQuantity.disabled, 'Missing quantity can be entered by an editor')
   const legacyForm = legacyQuantity.closest('form')
   const submitLegacy = () => legacyForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
-  await setValue(legacyQuantity, '0')
+  await setValue(legacyQuantity, '-1')
   submitLegacy()
-  await waitFor(() => legacyForm.textContent.includes('请填写大于 0 的成品数量'), 'Legacy draft form rejects an invalid quantity')
+  await waitFor(() => legacyForm.textContent.includes('请填写不小于 0 的预计成品数量'), 'Legacy draft form rejects a negative estimate')
   assert(!touchEditPayload, 'Invalid legacy draft is not submitted')
   await setValue(legacyQuantity, '6.25')
   submitLegacy()
   await waitFor(() => touchEditPayload, 'Authorized draft editor sends the declared quantity')
   assert(touchEditPayload.producedQuantity === 6.25 && touchEditPayload.remark === '白管', 'Draft supplementation sends a separate numeric quantity')
-  await waitFor(() => document.querySelector('.detail-modal')?.textContent.includes('白管｜成品数量：6.25 kg')
+  await waitFor(() => document.querySelector('.detail-modal')?.textContent.includes('白管｜预计成品数量：6.25 kg')
     && button('审核并扣减库存', document.querySelector('.detail-modal')), 'Supplemented draft shows the remark and allows ordinary review')
   button('修改', document.querySelector('.detail-modal')).click()
   const reloadedQuantity = await waitFor(() => findEditor('保存修改')?.querySelector(producedEditor), 'Saved touch quantity reloads in the editor')
   assert(reloadedQuantity.value === '6.25', 'A stored touch quantity is populated from the fetched draft')
+  await setValue(reloadedQuantity, '')
+  button('保存修改', reloadedQuantity.closest('form')).click()
+  await waitFor(() => touchEditPayload.producedQuantity === 0 && document.querySelector('.detail-modal')?.textContent.includes('成品数量：0 kg'), 'Clearing an estimate saves explicit zero without blocking review')
+  button('关闭', document.querySelector('.detail-modal')).click()
+  await nextTick()
+
+  recordData = recordData.map(row => row.id === 48 ? { ...row, version: 2, purpose: 'material-only', remark: '第一次同事改动' } : row)
+  const staleRow = button('CONCURRENT-EDIT').closest('tr')
+  staleRow.querySelector('.audit-action').click()
+  await nextTick()
+  const concurrentDetail = document.querySelector('.detail-modal')
+  assert(concurrentDetail.textContent.includes('正在核对最新单据') && !concurrentDetail.querySelector('.audit-choice'), 'Audit waits for the latest detail before offering a purpose')
+  const latestPurpose = await waitFor(() => concurrentDetail.querySelector('.audit-choice input:checked'), 'Latest saved purpose is loaded before confirmation')
+  assert(latestPurpose.value === 'material-only' && concurrentDetail.textContent.includes('第一次同事改动'), 'Audit shows the new remark and choice, not the stale list snapshot')
+  recordData = recordData.map(row => row.id === 48 ? { ...row, version: 3, purpose: 'production', remark: '第二次同事改动' } : row)
+  const slideAudit = async () => {
+    const range = concurrentDetail.querySelector('.audit-slide-input')
+    await setValue(range, '100', 'input')
+    range.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  await slideAudit()
+  await waitFor(() => concurrentDetail.textContent.includes('请核对最新内容后重新审核') && concurrentDetail.textContent.includes('第二次同事改动'), 'Version rejection refreshes the current detail')
+  assert(auditPayloads.at(-1).version === 2 && auditPayloads.at(-1).purpose === 'material-only'
+    && !concurrentDetail.querySelector('.audit-choice') && recordData.find(row => row.id === 48).status === 'draft', 'The stale snapshot did not post and its confirmation was cleared')
+  button('审核并扣减库存', concurrentDetail).click()
+  const retryPurpose = await waitFor(() => concurrentDetail.querySelector('.audit-choice input:checked'), 'Reviewer explicitly reopens confirmation')
+  assert(retryPurpose.value === 'production', 'Reopened audit starts with the new purpose')
+  await slideAudit()
+  await waitFor(() => !concurrentDetail.querySelector('.audit-choice') && concurrentDetail.textContent.includes('已审核'), 'Freshly reconfirmed audit succeeds')
+  assert(auditPayloads.at(-1).version === 3 && auditPayloads.at(-1).purpose === 'production', 'Retry submits the reconfirmed version and purpose')
+  button('关闭', concurrentDetail).click()
+  await nextTick()
+
+  button('PENDING-DELETE').click()
+  const pendingDetail = await waitFor(() => document.querySelector('.detail-modal'), 'Pending deletion displays its receipt stage')
+  assert(pendingDetail.textContent.includes('暂停入库') && pendingDetail.textContent.includes('成品可补齐、提交'), 'Deleting a source only pauses finished stock posting')
+  button('驳回删除', pendingDetail).click()
+  const rejection = await waitFor(() => document.querySelector('.confirm-modal textarea'), 'Rejection requires a reason')
+  button('确认驳回', rejection.closest('.confirm-modal')).click()
+  await waitFor(() => rejection.closest('.confirm-modal').textContent.includes('请填写驳回原因'), 'Blank rejection reason is blocked')
+  assert(!rejectedDeletionPayload, 'Blank rejection does not call the API')
+  await setValue(rejection, '  原料单有效  ')
+  button('确认驳回', rejection.closest('.confirm-modal')).click()
+  await waitFor(() => rejectedDeletionPayload && button('PENDING-DELETE'), 'Deletion rejection returns to the list')
+  assert(rejectedDeletionPayload.reason === '原料单有效', 'Deletion rejection sends the reason without surrounding spaces')
+  button('PENDING-DELETE').click()
+  const rejectedDetail = await waitFor(() => document.querySelector('.detail-modal details.workflow-history')?.closest('.detail-modal'), 'Deletion rejection is traceable')
+  assert(rejectedDetail.textContent.includes('删除申请驳回原因') && rejectedDetail.textContent.includes('原料单有效')
+    && rejectedDetail.textContent.includes('成品单待审核'), 'Rejection preserves the reason and releases the submitted receipt')
+  button('关闭', rejectedDetail).click()
+  await nextTick()
+  button('PENDING-VOID').click()
+  const voidDetail = await waitFor(() => document.querySelector('.detail-modal'), 'Deletion approver can open a source')
+  button('批准作废', voidDetail).click()
+  const voidDialog = await waitFor(() => document.querySelector('.confirm-modal'), 'Void confirms that both documents are archived')
+  button('批准作废', voidDialog).click()
+  await waitFor(() => approveDeletionPayload?.ids[0] === 46 && button('PENDING-VOID'), 'Voided document is not removed from the list')
+  button('PENDING-VOID').click()
+  const archived = await waitFor(() => document.querySelector('.detail-modal .workflow-history')?.closest('.detail-modal'), 'The approved deletion is recorded in workflow history')
+  assert(archived.textContent.includes('不可重新启用') && archived.textContent.includes('RK00053') && !button('重新启用', archived), 'The archived document remains linked but cannot be restarted')
+  assert([...document.querySelectorAll('tr.record-row')].find(row => row.textContent.includes('CONFIRMED-ZERO'))?.textContent.includes('已审核 · 零入库'), 'An approved zero receipt is distinguishable from pending forms')
   assert(result.errors.length === 0, 'Rendering and refresh must not report runtime errors')
-  result.checks = ['per-line snapshots', 'zero balance', 'missing legacy history', 'live draft estimates', 'stock changes', 'remount', 'live stock unavailable', 'reverse and re-audit', 'filtered history', 'read-only finished receipt progress', 'live receipt progress', 'touch output quantity keypad, validation and remarks', 'inline admin raw-only create and edit', 'shared outbound layout, six-row grid and empty validation', 'filled-row selection, bulk removal and unit totals', 'unsaved navigation', 'scoped admin catalog, attribute stock and one warehouse', 'locked source store', 'both outbound audit branches', 'permission-gated receipt link', 'legacy touch draft quantity supplementation and permissions']
+  result.checks = ['per-line snapshots', 'zero balance', 'missing legacy history', 'live draft estimates', 'stock changes', 'remount', 'live stock unavailable', 'reverse and re-audit', 'filtered history', 'read-only finished receipt progress', 'live receipt progress', 'touch optional estimate keypad and remarks', 'inline admin purpose-based create and edit', 'shared outbound layout, six-row grid and empty validation', 'filled-row selection, bulk removal and unit totals', 'unsaved navigation', 'scoped admin catalog, attribute stock and one warehouse', 'locked source store', 'explicit purpose for both audit branches', 'latest audit snapshot and conflict reconfirmation', 'permission-gated receipt link', 'touch draft estimate editing and permissions', 'deletion rejection and archive trail', 'approved zero receipt']
   result.pass = true
 } catch (error) {
   result.errors.push(String(error.stack || error))

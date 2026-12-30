@@ -69,7 +69,7 @@ AUDIT_NOTIFICATION_CONFIG = {
         "route": "admin-inventory-material-outbounds",
     },
     "material_outbound_delete": {
-        "permission": ADMIN_AUDIT_NOTIFICATION_PERMISSIONS["material_outbound"],
+        "permission": "admin.inventory.material_outbound.delete_approve",
         "title": "原材料出库单待审批删除",
         "route": "admin-inventory-material-outbounds",
         "entry_permission": ADMIN_ROUTE_BRANCH_PERMISSIONS["inventory"]["material_outbounds"],

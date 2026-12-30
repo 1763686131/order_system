@@ -291,7 +291,9 @@ const sourceLabels = {
   stocktake: '库存盘点',
   stocktake_reversal: '盘点反审核',
   warehouse_transfer: '仓库调拨',
-  warehouse_transfer_reversal: '调拨反审核'
+  warehouse_transfer_reversal: '调拨反审核',
+  material_outbound_reversal: '原料出库冲销',
+  stock_inbound_reversal: '成品入库冲销'
 }
 
 function sourceDocumentRoute(record) {
@@ -302,6 +304,11 @@ function sourceDocumentRoute(record) {
     userStore.hasPerm(inventoryRoutePermissions.STOCKTAKES)) return { name: 'admin-inventory-stocktake-detail', params }
   if (['warehouse_transfer', 'warehouse_transfer_reversal'].includes(record.sourceType) &&
     userStore.hasPerm(inventoryRoutePermissions.TRANSFERS)) return { name: 'admin-inventory-transfer-detail', params }
+  const query = { documentId: String(id), documentNo: record.documentNo || '' }
+  if (record.sourceType === 'material_outbound_reversal' &&
+    userStore.hasPerm(inventoryRoutePermissions.MATERIAL_OUTBOUNDS)) return { name: 'admin-inventory-material-outbounds', query }
+  if (record.sourceType === 'stock_inbound_reversal' &&
+    userStore.hasPerm(inventoryRoutePermissions.STOCK_IN)) return { name: 'admin-inventory-finished-product-inbounds', query }
   return null
 }
 

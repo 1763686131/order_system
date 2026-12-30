@@ -3,7 +3,7 @@
     class="inbound-entry-page"
     label="库存管理 / 产成品入库"
     :title="pageTitle"
-    help="提交后请在产成品入库列表审核，审核通过后才增加库存。"
+    :help="needsCompletion ? '可以先暂存，由有权限的同事继续补齐。提交后请在产成品入库列表审核。' : '提交后请在产成品入库列表审核，审核通过后才增加库存。'"
     back-label="返回产成品入库"
     :loading="loading"
     loading-text="正在加载入库单…"
@@ -14,7 +14,7 @@
     <template v-if="entry?.data.sourceMaterialOutboundId || entry?.data.sourceMaterialOutboundNo" #context>
       <InboundMaterialSource :receipt="entry.data" :default-open="needsCompletion" />
     </template>
-    <StockInOrderModal v-if="entry" :key="id" ref="form" @close="goBack" />
+    <StockInOrderModal v-if="entry" :key="id" ref="form" @close="goBack" @draft-saved="updateDraft" />
   </InventoryDocumentEntryPage>
 </template>
 
@@ -46,6 +46,15 @@ function goBack() {
   return router.replace({ name: 'admin-inventory-finished-product-inbounds' })
 }
 
+function updateDraft(data) {
+  const previous = entry.value?.data
+  if (previous && Number(previous.id) === Number(data.id)) {
+    const keepSourceDetails = previous.sourceMaterialOutbound && previous.sourceMaterialOutboundId === data.sourceMaterialOutboundId
+      && !Object.hasOwn(data, 'sourceMaterialOutbound')
+    entry.value = { ...entry.value, data: keepSourceDetails ? { ...data, sourceMaterialOutbound: previous.sourceMaterialOutbound } : data }
+  }
+}
+
 async function loadEntry() {
   try {
     const id = Number(props.id)
@@ -60,6 +69,10 @@ async function loadEntry() {
         || data.type !== 'finished-product' || data.documentSource !== 'production'
         || data.purchaseOrderId || data.procurementAuditedAt || Number(data.payableCount) > 0) {
       throw new Error('只有尚未审核且不关联采购订单的成品生产入库单可以在这里修改。')
+    }
+    if (data.sourceMaterialOutboundId && data.needsCompletion !== true) {
+      // A saved link may have been opened before someone else submitted the shared draft.
+      return router.replace({ name: 'admin-inventory-finished-product-inbounds', query: { documentId: String(id) } })
     }
 
     const itemWarehouses = (Array.isArray(data.items) ? data.items : [])

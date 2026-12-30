@@ -1,23 +1,26 @@
 """Stock-in documents, suppliers and inventory posting APIs."""
 
 from collections import defaultdict
+from hashlib import sha256
 import json
 import threading
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from math import isfinite
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from utils.access_scope import accessible_scope_ids, can_access_scope
 from utils.db import get_db
 from utils.document_numbers import configured_document_number
 from utils.db_helper import read_products
+from utils.inventory_document_workflow import record_event, workflow_events
 from utils.store_visibility import active_store_sql, active_stores_only, store_is_visible, store_visibility_sql
 from utils.purchase_pricing import purchase_line_amounts
 from utils.notifications import create_audit_notifications, complete_audit_notifications
 from utils.auth import admin_permission_granted, get_current_user, require_admin_permission, require_login, current_identity, require_any_admin_permission, require_any_permission
 from utils.sales_stock import REVERSAL_SOURCE, ensure_stock_removable
-from utils.system_settings import attribute_stock_merged, stock_variant_id
+from utils.system_settings import allow_negative_stock, attribute_stock_merged, stock_variant_id
 from utils.supplier_ledger import (
     FinanceError, balance, business_date, check_scope, check_version, idempotent_result,
     post_inbound_payables, reverse_inbound_payables, save_operation, source_summary,
@@ -35,7 +38,15 @@ stock_inbounds_bp = Blueprint(
 
 _write_lock = threading.Lock()
 _MONEY_QUANT = Decimal('0.01')
+_STOCK_TOLERANCE = Decimal('0.0000001')
 _INBOUND_ENTRY_PERMISSION = ADMIN_ROUTE_BRANCH_PERMISSIONS['inventory']['stock_in']
+
+
+class NegativeStockConfirmation(FinanceError):
+    def __init__(self, shortages, confirmation):
+        super().__init__('冲销后原批次会出现负库存，请核对并填写冲销原因', 409)
+        self.shortages = shortages
+        self.confirmation = confirmation
 
 _SUPPLIER_READ_PERMISSIONS = (
     'admin.route.purchase.suppliers', 'admin.route.purchase.orders',
@@ -166,16 +177,40 @@ def _check_inbound_scope(conn, row, items=None):
     check_scope(row['store_id'], _inbound_warehouse_ids(conn, row, items))
 
 
-def _require_reviewed_outbound(conn, row):
+def _require_reviewed_outbound(conn, row, *, for_post=False):
     if not _has_outbound_source(row):
         return
     outbound = conn.execute(
-        'SELECT status, store_id, finished_linked, finished_inbound_id FROM material_outbounds WHERE id = ?',
+        '''SELECT status, store_id, finished_linked, finished_inbound_id, delete_requested_at
+           FROM material_outbounds WHERE id = ?''',
         (row['source_material_outbound_id'],),
     ).fetchone()
-    if (not outbound or outbound['status'] != 'reviewed' or not outbound['finished_linked']
+    if (not outbound or not _is_audited(outbound['status']) or not outbound['finished_linked']
             or outbound['store_id'] != row['store_id'] or outbound['finished_inbound_id'] != row['id']):
         raise FinanceError('来源原材料出库单未审核或未选择关联成品入库，不能处理此单据', 409)
+    if for_post and outbound['delete_requested_at']:
+        raise FinanceError('来源原材料出库单正在删除审批中，暂不能审核入库', 409)
+
+
+def _check_production_version(data, row):
+    if data.get('version') is None:
+        raise FinanceError('缺少单据版本，请刷新后重试', 409)
+    check_version(data, row)
+
+
+def _production_reason(value):
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        raise ValueError('原因必须是文本')
+    return _clean_text(value, 500)
+
+
+def _is_confirmed_zero_inbound(row, items):
+    return bool(
+        _has_outbound_source(row) and _is_audited(row['status']) and row['zero_reason']
+        and items and all(item['product_id'] and item['received_qty'] == 0 for item in items)
+    )
 
 
 def _finish_inbound_change(conn, row, response):
@@ -428,7 +463,7 @@ def _variant_details(
 
 def _normalize_items(
     conn, receipt_type, raw_items, require_valid=False, default_warehouse_id=None,
-    allow_mixed_types=False, purchase_order_id=None,
+    allow_mixed_types=False, purchase_order_id=None, linked_production=False,
 ):
     if raw_items is None:
         raw_items = []
@@ -462,7 +497,11 @@ def _normalize_items(
         if not allow_mixed_types and product_type != receipt_type:
             raise ValueError('入库明细类型与单据类型不一致')
         name = _clean_text(raw.get('name', raw.get('productName', raw.get('product_name', ''))), 160)
-        received = _number(raw.get('receivedQty', raw.get('received_qty', raw.get('quantity'))), Decimal('0'))
+        received_value = raw.get('receivedQty', raw.get('received_qty', raw.get('quantity')))
+        received_blank = received_value is None or (isinstance(received_value, str) and not received_value.strip())
+        received = _number(None if linked_production and received_blank else received_value, Decimal('0'))
+        if linked_production and (received < 0 or not isfinite(float(received)) or (received and not float(received))):
+            raise ValueError('实收数量必须是有效的非负数')
         expected = _number(raw.get('expectedQty', raw.get('expected_qty')), Decimal('0'))
         price_value = raw.get('unitPrice', raw.get('unit_price', raw.get('price')))
         price = None if price_value in (None, '') else _number(price_value)
@@ -479,9 +518,16 @@ def _normalize_items(
         price = pricing['unit_price']
 
         has_any = product_id is not None or name or received != 0 or raw.get('batchNo', raw.get('batch_no'))
+        if linked_production:
+            has_any = has_any or not received_blank or any(
+                raw.get(key) not in (None, '') for key in (
+                    'expectedQty', 'expected_qty', 'binCode', 'bin_code', 'remark',
+                    'unitPrice', 'unit_price', 'taxIncludedPrice', 'tax_included_price',
+                )
+            ) or bool(tax_rate)
         if not has_any:
             continue
-        if product_id is None and not name:
+        if product_id is None and not name and not linked_production:
             raise ValueError('每条明细必须选择物料')
         if require_valid and product_id is None:
             raise ValueError('审核明细必须关联有效物料')
@@ -498,18 +544,20 @@ def _normalize_items(
             variant_value, specification, require_valid,
             allow_disabled_variant_id=(linked_order_item['variant_id'] if linked_order_item else None),
         )
-        if require_valid and received <= 0:
+        if require_valid and linked_production and received_blank:
+            raise ValueError('请填写实收数量；零入库需明确填写 0')
+        if require_valid and not linked_production and received <= 0:
             raise ValueError('实收数量必须大于 0')
         batch_no = _clean_text(raw.get('batchNo', raw.get('batch_no', '')), 80)
-        if require_valid and not batch_no:
+        if require_valid and not batch_no and (not linked_production or received > 0):
             raise ValueError('批次号不能为空')
 
         warehouse_value = raw.get('warehouseId', raw.get('warehouse_id'))
-        warehouse_id = _required_int(
-            default_warehouse_id if warehouse_value in (None, '') else warehouse_value,
-            '明细仓库',
+        warehouse_value = default_warehouse_id if warehouse_value in (None, '') else warehouse_value
+        warehouse_id = (_optional_int if linked_production and not require_valid else _required_int)(
+            warehouse_value, '明细仓库',
         )
-        if not conn.execute('SELECT 1 FROM warehouses WHERE id = ?', (warehouse_id,)).fetchone():
+        if warehouse_id is not None and not conn.execute('SELECT 1 FROM warehouses WHERE id = ?', (warehouse_id,)).fetchone():
             raise ValueError('明细仓库不存在')
 
         normalized.append({
@@ -525,7 +573,7 @@ def _normalize_items(
             'specification': specification,
             'unit': _clean_text(raw.get('unit', raw.get('unitName', '')), 40),
             'expected_qty': float(expected) if raw.get('expectedQty', raw.get('expected_qty')) not in (None, '') else None,
-            'received_qty': float(received),
+            'received_qty': None if linked_production and received_blank else float(received),
             'bin_code': _clean_text(raw.get('binCode', raw.get('bin_code', '')), 80),
             'batch_no': batch_no,
             'unit_price': float(price) if price is not None else None,
@@ -546,6 +594,8 @@ def inbound_needs_completion(conn, row, items=None):
         return False
     if 'needs_completion' in row.keys() and row['needs_completion']:
         return True
+    if row['submitted_at']:
+        return False
     # Older generated drafts did not have a separate stage. Keep their contents,
     # but distinguish unfinished drafts from receipts that were already submitted.
     if not row['document_date'] or not _active_warehouse_in_store(conn, row['warehouse_id'], row['store_id']):
@@ -555,9 +605,11 @@ def inbound_needs_completion(conn, row, items=None):
     try:
         normalized = _normalize_items(
             conn, 'finished-product', [dict(item) for item in items], require_valid=True,
-            default_warehouse_id=row['warehouse_id'],
+            default_warehouse_id=row['warehouse_id'], linked_production=True,
         )
     except ValueError:
+        return True
+    if not row['zero_reason'] and not any(item['received_qty'] > 0 for item in normalized):
         return True
     return any(not _active_warehouse_in_store(conn, warehouse_id, row['store_id'])
                for warehouse_id in {item['warehouse_id'] for item in normalized} - {row['warehouse_id']})
@@ -571,10 +623,13 @@ def _document_values(conn, data, existing=None, for_post=False, require_complete
     if for_post:
         status = 'reviewed'
     require_valid = require_complete or for_post or _is_audited(status)
+    drafting_linked = _has_outbound_source(existing) and not require_valid
     document_date = _clean_text(data.get('documentDate', data.get('document_date', existing.get('document_date', ''))), 20)
-    if not document_date:
+    if not document_date and not drafting_linked:
         raise ValueError('请选择单据日期')
-    warehouse_id = _required_int(data.get('warehouseId', data.get('warehouse_id', existing.get('warehouse_id'))), '目标仓库')
+    warehouse_id = (_optional_int if drafting_linked else _required_int)(
+        data.get('warehouseId', data.get('warehouse_id', existing.get('warehouse_id'))), '目标仓库',
+    )
     store_id = _optional_int(data.get('storeId', data.get('store_id', existing.get('store_id'))), '门店ID')
     supplier_id = _optional_int(data.get('supplierId', data.get('supplier_id', existing.get('supplier_id'))), '供应商ID')
     purchase_order_id = _optional_int(
@@ -644,14 +699,15 @@ def _document_values(conn, data, existing=None, for_post=False, require_complete
     if receipt_type == 'raw-material' and require_valid:
         if supplier_id is not None and not conn.execute("SELECT 1 FROM suppliers WHERE id = ? AND status = 'active'", (supplier_id,)).fetchone():
             raise ValueError('供应商不存在或已停用')
-    warehouse = conn.execute('SELECT store_id FROM warehouses WHERE id = ?', (warehouse_id,)).fetchone()
-    if not warehouse:
-        raise ValueError('目标仓库不存在')
-    if warehouse['store_id'] != store_id:
-        raise ValueError('目标仓库必须属于单据门店')
-    if source_material_outbound_id is not None and not _active_warehouse_in_store(conn, warehouse_id, store_id):
-        raise ValueError('目标仓库已停用，请重新选择入库仓库')
-    check_scope(store_id, [warehouse_id])
+    if warehouse_id is not None:
+        warehouse = conn.execute('SELECT store_id FROM warehouses WHERE id = ?', (warehouse_id,)).fetchone()
+        if not warehouse:
+            raise ValueError('目标仓库不存在')
+        if warehouse['store_id'] != store_id:
+            raise ValueError('目标仓库必须属于单据门店')
+        if source_material_outbound_id is not None and not _active_warehouse_in_store(conn, warehouse_id, store_id):
+            raise ValueError('目标仓库已停用，请重新选择入库仓库')
+    check_scope(store_id, [warehouse_id] if warehouse_id is not None else [])
     items = _normalize_items(
         conn,
         receipt_type,
@@ -660,6 +716,7 @@ def _document_values(conn, data, existing=None, for_post=False, require_complete
         default_warehouse_id=warehouse_id,
         allow_mixed_types=purchase_order_id is not None,
         purchase_order_id=purchase_order_id,
+        linked_production=source_material_outbound_id is not None,
     )
     if purchase_order_id is not None:
         order_store = conn.execute('SELECT store_id FROM purchase_orders WHERE id = ?', (purchase_order_id,)).fetchone()
@@ -674,16 +731,34 @@ def _document_values(conn, data, existing=None, for_post=False, require_complete
             if independent_purchase:
                 item['expected_qty'] = None
     for item in items:
+        if drafting_linked and item['warehouse_id'] is None:
+            continue
         warehouse = conn.execute('SELECT store_id FROM warehouses WHERE id = ?', (item['warehouse_id'],)).fetchone()
         if not warehouse or warehouse['store_id'] != store_id:
             raise ValueError('明细仓库必须属于单据门店')
         if (source_material_outbound_id is not None and item['warehouse_id'] != warehouse_id
                 and not _active_warehouse_in_store(conn, item['warehouse_id'], store_id)):
             raise ValueError('明细仓库已停用，请重新选择入库仓库')
-    check_scope(store_id, [item['warehouse_id'] for item in items])
-    if require_valid and not any(item['received_qty'] > 0 for item in items):
+    check_scope(store_id, [item['warehouse_id'] for item in items if item['warehouse_id'] is not None])
+    zero_reason = ''
+    has_stock = any((item['received_qty'] or 0) > 0 for item in items)
+    attachments = data.get('attachments', existing.get('attachments', [])) or []
+    if source_material_outbound_id is not None:
+        zero_reason = _production_reason(data.get('zeroReason', data.get('zero_reason', existing.get('zero_reason'))))
+        if require_valid and not has_stock and not zero_reason:
+            raise ValueError('整单实收为 0 时，请填写零入库原因')
+        if require_valid and has_stock:
+            zero_reason = ''
+        if isinstance(attachments, str):
+            try:
+                attachments = json.loads(attachments)
+            except ValueError:
+                attachments = []
+        if not isinstance(attachments, list):
+            raise ValueError('附件格式不正确')
+    elif require_valid and not has_stock:
         raise ValueError('审核至少需要 1 条有效物料明细')
-    total_quantity = sum(Decimal(str(item['received_qty'])) for item in items)
+    total_quantity = sum(Decimal(str(item['received_qty'] or 0)) for item in items)
     total_tax = sum(
         (Decimal(str(item['tax_amount'])) for item in items),
         Decimal('0'),
@@ -711,7 +786,8 @@ def _document_values(conn, data, existing=None, for_post=False, require_complete
             data.get('remark', existing.get('remark', '')),
             500 if source_material_outbound_id is not None else 200,
         ),
-        'attachments': data.get('attachments', existing.get('attachments', [])) or [],
+        'attachments': attachments,
+        'zero_reason': zero_reason,
         'status': status,
         'items': items,
         'total_quantity': float(total_quantity),
@@ -842,7 +918,24 @@ def _serialize_item(row, default_warehouse_id=None, default_product_type=None):
     return item
 
 
-def _serialize_document(conn, row, include_items=True):
+def _source_material_sheet(conn, receipt, source):
+    """Read-only source lines for this already-authorized receipt, not raw inventory access."""
+    if not source or source['store_id'] != receipt['store_id'] or source['finished_inbound_id'] != receipt['id']:
+        return None
+    return {
+        'id': source['id'], 'documentNo': source['document_no'], 'documentDate': source['document_date'],
+        'storeId': source['store_id'], 'warehouseId': source['warehouse_id'], 'warehouseName': source['warehouse_name'],
+        'finishedInboundId': source['finished_inbound_id'], 'voidedAt': source['voided_at'],
+        'deleteRequestedAt': source['delete_requested_at'],
+        'items': [dict(item) for item in conn.execute('''
+            SELECT id, product_id AS productId, product_code AS productCode, product_name AS productName,
+                   specification, variant_name AS variantName, unit, quantity, remark
+            FROM material_outbound_items WHERE outbound_id = ? ORDER BY line_no, id
+        ''', (source['id'],))],
+    }
+
+
+def _serialize_document(conn, row, include_items=True, *, include_source_sheet=False):
     document = dict(row)
     document['reviewHistory'] = json.loads(document.pop('purchase_review', None) or '[]')
     document['overReceiptReason'] = document.pop('over_receipt_reason', None) or ''
@@ -869,11 +962,17 @@ def _serialize_document(conn, row, include_items=True):
     document['sourceMaterialOutboundId'] = source_outbound_id
     source_outbound_no = document.pop('source_material_outbound_no', '')
     source_outbound = conn.execute(
-        'SELECT document_no FROM material_outbounds WHERE id = ?',
+        '''SELECT id, document_no, document_date, store_id, warehouse_id, warehouse_name,
+                  finished_inbound_id, delete_requested_at, voided_at FROM material_outbounds WHERE id = ?''',
         (source_outbound_id,),
-    ).fetchone() if source_outbound_id is not None and not source_outbound_no else None
+    ).fetchone() if source_outbound_id is not None else None
     document['sourceMaterialOutboundNo'] = source_outbound_no or (source_outbound['document_no'] if source_outbound else '')
     document.pop('needs_completion', None)
+    zero_reason = document.pop('zero_reason', '') or ''
+    draft_saved_by = document.pop('draft_saved_by', None)
+    draft_saved_at = document.pop('draft_saved_at', None)
+    submitted_by = document.pop('submitted_by', None)
+    submitted_at = document.pop('submitted_at', None)
     document['documentSource'] = document.pop('document_source', 'other')
     document['settlementType'] = document.pop('settlement_type', 'none')
     document['settlementRemark'] = document.pop('settlement_remark', '')
@@ -933,6 +1032,31 @@ def _serialize_document(conn, row, include_items=True):
                 item['supplierName'] for item in document['items'] if item['supplierName']
             ))
     document['needsCompletion'] = inbound_needs_completion(conn, row, items)
+    if source_outbound_id is not None:
+        if include_source_sheet:
+            document['sourceMaterialOutbound'] = _source_material_sheet(conn, row, source_outbound)
+        history = workflow_events(conn, 'stock_inbound', row['id'])
+        user = get_current_user() or {}
+        zero_items = items if items is not None else (
+            conn.execute('SELECT product_id, received_qty FROM stock_inbound_items WHERE inbound_id = ?',
+                         (row['id'],)).fetchall() if zero_reason and _is_audited(row['status']) else []
+        )
+        document.update({
+            'sourceDeletionPending': bool(source_outbound and source_outbound['delete_requested_at']),
+            'sourceVoided': bool(source_outbound and source_outbound['voided_at']),
+            'draftSavedBy': draft_saved_by,
+            'draftSavedAt': draft_saved_at,
+            'submittedAt': submitted_at,
+            'canWithdrawSubmission': bool(
+                submitted_by is not None and submitted_by == user.get('id') and row['status'] == 'draft'
+                and not document['needsCompletion'] and admin_permission_granted('admin.inventory.stock_inbound.edit')
+            ),
+            'returnReason': history[-1]['reason'] if document['needsCompletion'] and history
+                and history[-1]['action'] == 'returned' else '',
+            'zeroReason': zero_reason,
+            'zeroProduction': _is_confirmed_zero_inbound(row, zero_items),
+            'workflowHistory': history,
+        })
     document['financialStatus'] = (
         'payable_confirmed' if document['payableCount'] else
         'not_required' if document['procurementAuditedAt'] and document['settlementType'] == 'none' else
@@ -951,7 +1075,7 @@ def _post_saved_inbound(conn, row, values):
         raise FinanceError('只有待审核单据可以审核', 409)
     if is_independent_purchase(row):
         raise FinanceError('请在采购订单中审核独立入库单', 409)
-    _require_reviewed_outbound(conn, row)
+    _require_reviewed_outbound(conn, row, for_post=True)
     if inbound_needs_completion(conn, row, values['_items']):
         raise FinanceError('请先在「库存 → 产成品入库」补齐成品入库单并提交审核', 409)
     if _inbound_has_stock_movements(conn, row):
@@ -975,6 +1099,11 @@ def _post_saved_inbound(conn, row, values):
     )
     audited = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
     _post_items(conn, audited, items)
+    if _has_outbound_source(audited):
+        record_event(
+            conn, 'stock_inbound', inbound_id, 'reviewed', version=audited['version'], reason=audited['zero_reason'],
+            snapshot={'document': dict(audited), 'items': items},
+        )
     if audited['purchase_order_id']:
         post_inbound_payables(conn, audited, items)
     _update_purchase_receipts(conn, audited['purchase_order_id'], items, direction=1)
@@ -986,8 +1115,11 @@ def _post_saved_inbound(conn, row, values):
 
 def _inbound_has_stock_movements(conn, document_row):
     """Ignore same-ID movements written by returns or other document types."""
+    active_only = '''
+        AND NOT EXISTS (SELECT 1 FROM stock_movements AS reversal WHERE reversal.reversal_of_movement_id = stock_movements.id)
+    ''' if _has_outbound_source(document_row) else ''
     return conn.execute(
-        """
+        f"""
         SELECT 1 FROM stock_movements
         WHERE movement_type = 'in'
           AND source_document_id = ?
@@ -995,6 +1127,7 @@ def _inbound_has_stock_movements(conn, document_row):
               source_type = 'stock_inbound'
               OR (source_type = 'legacy' AND source_document_no = ?)
           )
+          {active_only}
         LIMIT 1
         """,
         (document_row['id'], document_row['document_no']),
@@ -1014,6 +1147,17 @@ def _notify_inbound_audit(conn, row, warehouse_ids, event_version='submitted'):
         row['id'], row['document_no'],
         event_version=event_version,
         recipient_scope=recipient_scope if procurement or production else None,
+    )
+
+
+def _notify_production_completion(conn, row):
+    create_audit_notifications(
+        conn, 'production_inbound_completion', row['id'], row['document_no'],
+        f"生产完工入库单 {row['document_no']} 待补齐，来源原材料出库单 {row['source_material_outbound_no']}",
+        event_version=f"completion:{row['version']}",
+        recipient_scope=[('store', row['store_id']), *(
+            ('warehouse', warehouse_id) for warehouse_id in sorted(_inbound_warehouse_ids(conn, row))
+        )],
     )
 
 
@@ -1151,6 +1295,119 @@ def _reverse_posted_items(conn, document_row):
         (document_row['id'], document_row['document_no']),
     )
     conn.execute('DELETE FROM stock_balances WHERE ABS(quantity) < 0.0000001')
+
+
+def _reverse_production_items(conn, row, items, data):
+    """Compensate one active production receipt; never reuse other batches or reservations."""
+    movements = conn.execute('''
+        SELECT movement.*, products.name AS product_name, warehouses.name AS warehouse_name,
+               warehouses.store_id AS warehouse_store_id, stores.name AS store_name
+        FROM stock_movements AS movement
+        LEFT JOIN products ON products.id = movement.product_id
+        LEFT JOIN warehouses ON warehouses.id = movement.warehouse_id
+        LEFT JOIN stores ON stores.id = movement.store_id
+        WHERE movement.movement_type = 'in' AND movement.source_type IN ('stock_inbound', 'legacy')
+          AND movement.source_document_id = ? AND movement.source_document_no = ?
+          AND movement.product_type = 'finished-product' AND movement.receipt_type = 'finished-product'
+          AND NOT EXISTS (SELECT 1 FROM stock_movements AS reversal WHERE reversal.reversal_of_movement_id = movement.id)
+        ORDER BY movement.id
+    ''', (row['id'], row['document_no'])).fetchall()
+    if not movements:
+        if _is_confirmed_zero_inbound(row, items):
+            return True, ''
+        raise ValueError('该入库单没有对应的库存流水，无法反审核')
+
+    # Aggregate repeated lines before checking lot stock and warehouse-level sales commitments.
+    lot_totals = defaultdict(lambda: Decimal('0'))
+    reserved_totals = defaultdict(lambda: Decimal('0'))
+    lot_labels = {}
+    reserved_locations = {}
+    merged = attribute_stock_merged(conn)
+    for movement in movements:
+        quantity = _number(movement['quantity'])
+        if quantity <= 0 or not movement['product_id'] or movement['warehouse_store_id'] != row['store_id'] \
+                or movement['store_id'] != row['store_id']:
+            raise ValueError('原入库流水的数量或仓库归属异常，请先核对库存记录')
+        lot = (movement['product_id'], movement['variant_id'] or 0, movement['warehouse_id'], movement['store_id'],
+               movement['bin_code'] or '', movement['batch_no'] or '')
+        reservation_location = (lot[0], 0 if merged else lot[1], lot[2], lot[3])
+        lot_totals[lot] += quantity
+        reserved_totals[reservation_location] += quantity
+        lot_labels[lot] = movement
+        reserved_locations[reservation_location] = movement
+
+    expected = sum((_number(item['received_qty']) for item in items), Decimal('0'))
+    if not items or any(item['received_qty'] is None or not item['product_id'] or item['received_qty'] < 0 for item in items) \
+            or abs(expected - sum(lot_totals.values())) >= _STOCK_TOLERANCE:
+        raise ValueError('原入库流水和已审核明细不一致，无法冲销')
+    check_scope(row['store_id'], {lot[2] for lot in lot_totals})
+    for location, quantity in reserved_totals.items():
+        ensure_stock_removable(conn, reserved_locations[location], quantity)
+
+    shortages = []
+    for lot, quantity in sorted(lot_totals.items()):
+        stock = conn.execute('''
+            SELECT quantity FROM stock_balances WHERE product_type = 'finished-product' AND product_id = ?
+              AND variant_id = ? AND warehouse_id = ? AND store_id = ? AND bin_code = ? AND batch_no = ?
+        ''', lot).fetchone()
+        on_hand = _number(stock['quantity']) if stock else Decimal('0')
+        if on_hand + _STOCK_TOLERANCE < quantity:
+            label = lot_labels[lot]
+            shortages.append({
+                'productId': lot[0], 'productName': label['product_name'] or '', 'variantId': lot[1],
+                'warehouseId': lot[2], 'warehouseName': label['warehouse_name'] or '',
+                'storeId': lot[3], 'storeName': label['store_name'] or '', 'binCode': lot[4], 'batchNo': lot[5],
+                'availableQuantity': float(on_hand), 'quantity': float(quantity),
+                'resultingQuantity': float(on_hand - quantity),
+            })
+
+    force = data.get('forceNegativeStock', False)
+    if not isinstance(force, bool):
+        raise ValueError('forceNegativeStock 必须为布尔值')
+    reason = _production_reason(data.get('reason'))
+    if shortages:
+        if not allow_negative_stock(conn):
+            raise ValueError('原批次库存不足，且未开启「允许成品负库存」，无法冲销')
+        fingerprint = (row['id'], row['version'], [movement['id'] for movement in movements], shortages)
+        confirmation = sha256(json.dumps(fingerprint, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        if not force or data.get('confirmation') != confirmation:
+            raise NegativeStockConfirmation(shortages, confirmation)
+        if not reason:
+            raise ValueError('请填写强制冲销原因')
+    elif force:
+        raise ValueError('原批次库存已变化，请重新发起反审核并核对库存')
+
+    now = _now()
+    for lot, quantity in lot_totals.items():
+        conn.execute('''
+            INSERT INTO stock_balances (
+                product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no, quantity, updated_at
+            ) VALUES ('finished-product', ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no)
+            DO UPDATE SET quantity = stock_balances.quantity + excluded.quantity, updated_at = excluded.updated_at
+        ''', (*lot, -float(quantity), now))
+        conn.execute('''
+            DELETE FROM stock_balances WHERE product_type = 'finished-product' AND product_id = ?
+              AND variant_id = ? AND warehouse_id = ? AND store_id = ? AND bin_code = ? AND batch_no = ?
+              AND ABS(quantity) < 0.0000001
+        ''', lot)
+        conn.execute('''
+            INSERT INTO inventory (product_id, stock, min_stock, max_stock, updated_at) VALUES (?, ?, 0, 0, ?)
+            ON CONFLICT(product_id) DO UPDATE SET stock = COALESCE(inventory.stock, 0) + excluded.stock,
+                updated_at = excluded.updated_at
+        ''', (lot[0], -float(quantity), now))
+    conn.executemany('''
+        INSERT INTO stock_movements (
+            movement_type, receipt_type, source_type, source_document_id, source_document_no, source_item_id,
+            product_type, product_id, variant_id, warehouse_id, store_id, bin_code, batch_no,
+            quantity, unit_price, tax_rate, total_amount, created_at, reversal_of_movement_id
+        ) VALUES ('out', 'finished-product', 'stock_inbound_reversal', ?, ?, ?, 'finished-product',
+                   ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', [(row['id'], row['document_no'], movement['source_item_id'], movement['product_id'],
+           movement['variant_id'] or 0, movement['warehouse_id'], movement['store_id'], movement['bin_code'] or '',
+           movement['batch_no'] or '', movement['quantity'], movement['unit_price'], movement['tax_rate'],
+           movement['total_amount'], now, movement['id']) for movement in movements])
+    return False, reason
 
 
 def _update_purchase_receipts(conn, purchase_order_id, item_rows, direction=1):
@@ -1358,7 +1615,7 @@ def get_stock_inbound(inbound_id):
             _check_inbound_scope(conn, row)
         except FinanceError as exc:
             return jsonify({'success': False, 'message': str(exc)}), exc.status
-        return jsonify(_serialize_document(conn, row))
+        return jsonify(_serialize_document(conn, row, include_source_sheet=True))
 
 
 @stock_inbounds_bp.route('/stock-inbounds', methods=['POST'])
@@ -1421,24 +1678,36 @@ def update_stock_inbound(inbound_id):
                 if not old_row:
                     return jsonify({'success': False, 'message': '入库单不存在'}), 404
                 linked_production = _has_outbound_source(old_row)
+                save_draft = False
                 if linked_production:
                     _check_inbound_scope(conn, old_row, old_values['_items'])
-                    _require_reviewed_outbound(conn, old_row)
-                    if old_row['status'] != 'draft' or (requested_status and requested_status != 'draft'):
-                        raise FinanceError('只能提交待补齐或待审核的关联成品入库单', 409)
+                    save_draft = data.get('saveDraft', False)
+                    if not isinstance(save_draft, bool):
+                        raise ValueError('saveDraft 必须为布尔值')
                 else:
                     check_scope(old_row['store_id'], [item['warehouse_id'] for item in old_values['_items']])
                 _check_purchase_execution_permission(old_row)
-                replay, token = idempotent_result(conn, f'inbound:{inbound_id}:update', data)
+                user_id = (get_current_user() or {}).get('id')
+                operation = f'inbound:{inbound_id}:update' + (f':{user_id}' if linked_production else '')
+                replay, token = idempotent_result(conn, operation, data)
                 if replay:
                     return jsonify(replay)
+                if linked_production:
+                    _require_reviewed_outbound(conn, old_row)
+                    _check_production_version(data, old_row)
+                    if requested_status and requested_status != 'draft':
+                        raise FinanceError('关联成品入库状态须通过流转操作变更', 409)
+                    if not inbound_needs_completion(conn, old_row, old_values['_items']):
+                        raise FinanceError('只有待补齐的成品入库单可以修改；待审核单据请先撤回或退回补齐', 409)
                 payable_count = source_summary(conn, 'source_id', inbound_id)['payableCount']
                 if old_row['procurement_audited_at'] or payable_count:
                     raise FinanceError('采购已审核或已确认应付的单据不可修改', 409)
                 if _is_audited(old_row['status']):
                     return jsonify({'success': False, 'message': '已审核单据不可修改'}), 409
-                check_version(data, old_row)
-                values = _document_values(conn, data, existing=old_values, require_complete=linked_production)
+                if not linked_production:
+                    check_version(data, old_row)
+                values = _document_values(conn, data, existing=old_values,
+                                          require_complete=linked_production and not save_draft)
                 _check_purchase_execution_permission(values)
                 if values.get('purchase_order_id') != old_row['purchase_order_id']:
                     raise ValueError('不能修改入库批次关联的采购订单')
@@ -1475,21 +1744,38 @@ def update_stock_inbound(inbound_id):
                     (values['settlement_type'], values['settlement_remark'], reason, inbound_id),
                 )
                 if linked_production:
-                    conn.execute('UPDATE stock_inbounds SET needs_completion = 0 WHERE id = ?', (inbound_id,))
+                    conn.execute('''
+                        UPDATE stock_inbounds SET needs_completion = ?, zero_reason = ?,
+                            draft_saved_by = ?, draft_saved_at = ?, submitted_by = ?, submitted_at = ?
+                        WHERE id = ?
+                    ''', (int(save_draft), values['zero_reason'], current_identity(), now,
+                          None if save_draft else user_id, None if save_draft else now, inbound_id))
                 _insert_items(conn, inbound_id, values['receipt_type'], values['items'])
                 row = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
                 if should_post:
                     row, saved_values = _existing_values(conn, inbound_id)
                     row = _post_saved_inbound(conn, row, saved_values)
-                elif linked_production or is_independent_purchase(row):
+                elif linked_production:
+                    if save_draft:
+                        if _inbound_warehouse_ids(conn, old_row, old_values['_items']) != _inbound_warehouse_ids(conn, row):
+                            _complete_inbound_audit_notifications(conn, inbound_id)
+                            _notify_production_completion(conn, row)
+                    else:
+                        record_event(conn, 'stock_inbound', inbound_id, 'submitted', version=row['version'])
+                        _complete_inbound_audit_notifications(conn, inbound_id)
+                        _notify_inbound_audit(conn, row, {item['warehouse_id'] for item in values['items']},
+                                              event_version=f"submitted:{row['version']}")
+                elif is_independent_purchase(row):
                     _complete_inbound_audit_notifications(conn, inbound_id)
                     if row['status'] == 'draft':
                         _notify_inbound_audit(conn, row, {item['warehouse_id'] for item in values['items']},
                                               event_version=f"edit:{row['version']}")
                 return _finish_inbound_change(conn, row, save_operation(conn, token, {
                     'success': True,
-                    'message': '进货单保存成功，实收数量已入库' if should_post else '入库单更新成功',
-                    'stockIn': _serialize_document(conn, row),
+                    'message': ('进货单保存成功，实收数量已入库' if should_post else
+                                '共享草稿已暂存' if save_draft else '成品入库单已提交审核' if linked_production
+                                else '入库单更新成功'),
+                    'stockIn': _serialize_document(conn, row, include_source_sheet=linked_production),
                 }))
     except FinanceError as exc:
         return jsonify({'success': False, 'message': str(exc)}), exc.status
@@ -1497,6 +1783,65 @@ def update_stock_inbound(inbound_id):
         return jsonify({'success': False, 'message': str(exc)}), 400
     except Exception as exc:
         return jsonify({'success': False, 'message': '入库单更新失败', 'detail': str(exc)}), 500
+
+
+def _reopen_production_submission(inbound_id, *, returned):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': '请提交单据版本和操作参数'}), 400
+    action = 'returned' if returned else 'submission-withdrawn'
+    try:
+        with _write_lock:
+            with get_db() as conn:
+                conn.execute('BEGIN IMMEDIATE')
+                row, values = _existing_values(conn, inbound_id)
+                if not row:
+                    raise FinanceError('入库单不存在', 404)
+                _check_inbound_scope(conn, row, values['_items'])
+                user_id = (get_current_user() or {}).get('id')
+                replay, token = idempotent_result(conn, f'inbound:{inbound_id}:{action}:{user_id}', data)
+                if replay:
+                    return jsonify(replay)
+                if not _has_outbound_source(row) or row['status'] != 'draft' or inbound_needs_completion(conn, row, values['_items']):
+                    raise FinanceError('只有待审核的关联成品入库单可以撤回或退回', 409)
+                _require_reviewed_outbound(conn, row)
+                if not returned and (row['submitted_by'] is None or row['submitted_by'] != user_id):
+                    raise FinanceError('只有提交人可以撤回，其他人员请联系审核人退回', 403)
+                _check_production_version(data, row)
+                reason = _production_reason(data.get('reason')) if returned else ''
+                if returned and not reason:
+                    raise ValueError('请填写退回原因')
+                conn.execute('''
+                    UPDATE stock_inbounds SET needs_completion = 1, submitted_by = NULL, submitted_at = NULL,
+                           updated_at = ?, version = version + 1 WHERE id = ?
+                ''', (_now(), inbound_id))
+                updated, _ = _existing_values(conn, inbound_id)
+                record_event(conn, 'stock_inbound', inbound_id, action, reason=reason, version=updated['version'])
+                _complete_inbound_audit_notifications(conn, inbound_id)
+                _notify_production_completion(conn, updated)
+                return _finish_inbound_change(conn, updated, save_operation(conn, token, {
+                    'success': True, 'message': '已退回补齐' if returned else '已撤回提交',
+                    'stockIn': _serialize_document(conn, updated, include_source_sheet=True),
+                }))
+    except FinanceError as exc:
+        return jsonify({'success': False, 'message': str(exc)}), exc.status
+    except ValueError as exc:
+        return jsonify({'success': False, 'message': str(exc)}), 400
+    except Exception:
+        current_app.logger.exception('Failed to reopen production receipt %s', inbound_id)
+        return jsonify({'success': False, 'message': '恢复待补齐失败，请稍后重试'}), 500
+
+
+@stock_inbounds_bp.route('/stock-inbounds/<int:inbound_id>/withdraw-submission', methods=['POST'])
+@require_admin_permission('admin.inventory.stock_inbound.edit')
+def withdraw_stock_inbound_submission(inbound_id):
+    return _reopen_production_submission(inbound_id, returned=False)
+
+
+@stock_inbounds_bp.route('/stock-inbounds/<int:inbound_id>/return-for-completion', methods=['POST'])
+@require_admin_permission(ADMIN_AUDIT_NOTIFICATION_PERMISSIONS['stock_inbound'])
+def return_stock_inbound_for_completion(inbound_id):
+    return _reopen_production_submission(inbound_id, returned=True)
 
 
 @stock_inbounds_bp.route('/stock-inbounds/<int:inbound_id>', methods=['DELETE'])
@@ -1724,7 +2069,7 @@ def audit_stock_inbound(inbound_id):
                 if is_independent_purchase(row):
                     raise FinanceError('请在采购订单中审核独立入库单', 409)
                 if _has_outbound_source(row) and not _is_audited(row['status']):
-                    _require_reviewed_outbound(conn, row)
+                    _require_reviewed_outbound(conn, row, for_post=True)
                     if inbound_needs_completion(conn, row, values['_items']):
                         raise FinanceError('请先在「库存 → 产成品入库」补齐成品入库单并提交审核', 409)
                 replay, token = idempotent_result(conn, f'inbound:{inbound_id}:audit', data)
@@ -1732,12 +2077,14 @@ def audit_stock_inbound(inbound_id):
                     return jsonify(replay)
                 if _is_audited(row['status']):
                     return jsonify(save_operation(conn, token, {'success': True, 'stockIn': _serialize_document(conn, row)}))
-                check_version(data, row)
+                (_check_production_version if _has_outbound_source(row) else check_version)(data, row)
                 audited_row = _post_saved_inbound(conn, row, values)
                 return _finish_inbound_change(conn, audited_row, save_operation(conn, token, {
                     'success': True,
-                    'message': '入库单审核成功，库存已更新',
-                    'stockIn': _serialize_document(conn, audited_row),
+                    'message': ('零入库单审核成功，库存未变动'
+                                if _is_confirmed_zero_inbound(audited_row, values['_items'])
+                                else '入库单审核成功，库存已更新'),
+                    'stockIn': _serialize_document(conn, audited_row, include_source_sheet=_has_outbound_source(audited_row)),
                 }))
     except FinanceError as exc:
         return jsonify({'success': False, 'message': str(exc)}), exc.status
@@ -1771,13 +2118,20 @@ def reverse_audit_stock_inbound(inbound_id):
                     if row['status'] == 'draft' and row['reversed_at']:
                         return jsonify(save_operation(conn, token, {'success': True, 'stockIn': _serialize_document(conn, row)}))
                     return jsonify({'success': False, 'message': '当前单据未审核'}), 409
-                check_version(data, row)
+                linked_production = _has_outbound_source(row)
+                (_check_production_version if linked_production else check_version)(data, row)
                 item_rows = conn.execute(
                     'SELECT * FROM stock_inbound_items WHERE inbound_id = ? ORDER BY line_no, id',
                     (inbound_id,),
                 ).fetchall()
+                zero_production = False
+                reason = ''
+                if linked_production:
+                    _require_reviewed_outbound(conn, row)
+                    zero_production, reason = _reverse_production_items(conn, row, item_rows, data)
+                else:
+                    _reverse_posted_items(conn, row)
                 reverse_inbound_payables(conn, row)
-                _reverse_posted_items(conn, row)
                 if not row['purchase_order_id']:
                     conn.execute(
                         """UPDATE stock_inbound_items SET supplier_id = NULL,
@@ -1791,17 +2145,34 @@ def reverse_audit_stock_inbound(inbound_id):
                     "UPDATE stock_inbounds SET status = 'draft', posted_at = NULL, updated_at = ?, reversed_at = ?, version = version + 1 WHERE id = ?",
                     (now, now, inbound_id),
                 )
+                if linked_production:
+                    conn.execute('''
+                        UPDATE stock_inbounds SET needs_completion = 1, submitted_by = NULL, submitted_at = NULL,
+                            audited_by = '' WHERE id = ?
+                    ''', (inbound_id,))
+                    record_event(
+                        conn, 'stock_inbound', inbound_id, 'reversed', version=row['version'] + 1,
+                        reason=reason or (row['zero_reason'] if zero_production else ''),
+                        snapshot={'document': dict(row), 'items': [dict(item) for item in item_rows],
+                                  'forcedNegativeStock': bool(data.get('forceNegativeStock')), 'zeroProduction': zero_production},
+                    )
                 updated = conn.execute('SELECT * FROM stock_inbounds WHERE id = ?', (inbound_id,)).fetchone()
                 _complete_inbound_audit_notifications(conn, inbound_id)
-                _notify_inbound_audit(
-                    conn, updated, {item['warehouse_id'] or row['warehouse_id'] for item in item_rows},
-                    event_version=f"reverse:v{updated['version']}" if _has_outbound_source(updated) else f"reverse:{now}",
-                )
+                if linked_production:
+                    _notify_production_completion(conn, updated)
+                else:
+                    _notify_inbound_audit(
+                        conn, updated, {item['warehouse_id'] or row['warehouse_id'] for item in item_rows},
+                        event_version=f"reverse:{now}",
+                    )
                 return _finish_inbound_change(conn, updated, save_operation(conn, token, {
                     'success': True,
-                    'message': '入库单已反审核，库存已回退',
-                    'stockIn': _serialize_document(conn, updated),
+                    'message': '零入库单已反审核，库存未变动' if zero_production else '入库单已反审核，库存已回退',
+                    'stockIn': _serialize_document(conn, updated, include_source_sheet=linked_production),
                 }))
+    except NegativeStockConfirmation as exc:
+        return jsonify({'success': False, 'message': str(exc), 'code': 'NEGATIVE_STOCK_CONFIRMATION_REQUIRED',
+                        'shortages': exc.shortages, 'confirmation': exc.confirmation}), exc.status
     except FinanceError as exc:
         return jsonify({'success': False, 'message': str(exc)}), exc.status
     except ValueError as exc:
@@ -1840,9 +2211,11 @@ def read_stock_balances(receipt_type=None, *, active_only=False, user=None, stor
                            COALESCE(unit_price, 0) * CASE movement_type WHEN 'in' THEN quantity ELSE -quantity END
                        ) AS priced_amount,
                        SUM(CASE movement_type WHEN 'in' THEN quantity ELSE -quantity END) AS inbound_quantity
-                FROM stock_movements
-                WHERE (movement_type = 'in' AND source_type NOT IN (?, 'warehouse_transfer_reversal', 'stocktake_reversal'))
-                   OR (movement_type = 'out' AND source_type IN ('warehouse_transfer_reversal', 'stocktake_reversal'))
+                FROM stock_movements AS movement
+                WHERE ((movement_type = 'in' AND source_type NOT IN (
+                            ?, 'warehouse_transfer_reversal', 'stocktake_reversal', 'material_outbound_reversal'))
+                    OR (movement_type = 'out' AND source_type IN ('warehouse_transfer_reversal', 'stocktake_reversal')))
+                    AND NOT EXISTS (SELECT 1 FROM stock_movements AS reversal WHERE reversal.reversal_of_movement_id = movement.id)
                 GROUP BY product_type, product_id, COALESCE(variant_id, 0),
                          warehouse_id, store_id, bin_code, batch_no
             ),
@@ -2077,10 +2450,15 @@ def list_stock_movements():
         merged = attribute_stock_merged(conn)
         outbound_columns = {column['name'] for column in conn.execute('PRAGMA table_info(material_outbounds)')}
         inbound_item_columns = {column['name'] for column in conn.execute('PRAGMA table_info(stock_inbound_items)')}
+        movement_columns = {column['name'] for column in conn.execute('PRAGMA table_info(stock_movements)')}
+        active_movement = ('''NOT EXISTS (SELECT 1 FROM stock_movements AS reversal
+                                  WHERE reversal.reversal_of_movement_id = movement.id)'''
+                           if 'reversal_of_movement_id' in movement_columns else '1')
         if {'status', 'finished_inbound_id', 'finished_linked'}.issubset(outbound_columns) and {'status'}.issubset(
             {column['name'] for column in conn.execute('PRAGMA table_info(stock_inbounds)')}
         ) and {'received_qty', 'inbound_id'}.issubset(inbound_item_columns):
-            produced_quantity_expression = """CASE WHEN outbound.status = 'reviewed'
+            produced_quantity_expression = f"""CASE WHEN movement.movement_type = 'out' AND {active_movement}
+                AND outbound.status = 'reviewed'
                 AND outbound.finished_linked = 1
                 AND production_inbound.status IN ('reviewed', 'posted')
                 THEN COALESCE(production_quantity.quantity, 0) ELSE 0 END"""
@@ -2095,7 +2473,7 @@ def list_stock_movements():
         else:
             # Tiny legacy/test schemas do not always contain inbound status;
             # retain their old declared quantity behavior in that environment.
-            produced_quantity_expression = 'outbound.produced_quantity'
+            produced_quantity_expression = f"CASE WHEN movement.movement_type = 'out' AND {active_movement} THEN outbound.produced_quantity END"
             production_quantity_join = ''
         transfer_columns = {column['name'] for column in conn.execute('PRAGMA table_info(warehouse_transfers)')}
         stocktake_columns = {column['name'] for column in conn.execute('PRAGMA table_info(inventory_stocktakes)')}
@@ -2136,6 +2514,11 @@ def list_stock_movements():
         sql = f'''
             WITH movement_history AS (
                 SELECT movement.*,
+                       CASE
+                           WHEN movement.source_type = 'legacy' AND outbound.id IS NOT NULL THEN 'material_outbound'
+                           WHEN movement.source_type = 'legacy' AND inbound.id IS NOT NULL THEN 'stock_inbound'
+                           ELSE movement.source_type
+                       END AS lifecycle_source,
                        COALESCE({transfer_document_date}, {stocktake_document_date},
                                 NULLIF(inbound.document_date, ''), NULLIF(outbound.document_date, ''),
                                 NULLIF(sales_order.date, ''), NULLIF(sales_return.return_date, ''),
@@ -2160,13 +2543,14 @@ def list_stock_movements():
                 LEFT JOIN stores AS store ON store.id = movement.store_id
                 LEFT JOIN warehouses AS warehouse ON warehouse.id = movement.warehouse_id
                 LEFT JOIN stock_inbounds AS inbound
-                  ON movement.movement_type = 'in'
-                 AND (movement.source_type = 'stock_inbound' OR movement.source_type = 'legacy')
+                  ON ((movement.movement_type = 'in' AND movement.source_type IN ('stock_inbound', 'legacy'))
+                      OR movement.source_type = 'stock_inbound_reversal')
                  AND inbound.id = movement.source_document_id
                  AND inbound.document_no = movement.source_document_no
                 LEFT JOIN material_outbounds AS outbound
-                  ON movement.movement_type = 'out' AND movement.receipt_type = 'raw-material'
-                 AND (movement.source_type = 'material_outbound' OR movement.source_type = 'legacy')
+                  ON movement.receipt_type = 'raw-material'
+                 AND ((movement.movement_type = 'out' AND movement.source_type IN ('material_outbound', 'legacy'))
+                      OR movement.source_type = 'material_outbound_reversal')
                  AND outbound.id = movement.source_document_id
                  AND outbound.document_no = movement.source_document_no
                 {production_quantity_join}
@@ -2219,20 +2603,24 @@ def list_stock_movements():
                 -- Keep each audit and reversal distinct even when posted in the same second.
                 SELECT movement_history.*,
                        CASE
-                         WHEN source_type IN ('warehouse_transfer', 'stocktake')
-                         THEN MAX(CASE WHEN source_type IN ('warehouse_transfer_reversal', 'stocktake_reversal')
+                         WHEN lifecycle_source IN ('warehouse_transfer', 'stocktake', 'material_outbound', 'stock_inbound')
+                         THEN MAX(CASE WHEN lifecycle_source IN ('warehouse_transfer_reversal', 'stocktake_reversal',
+                                                                 'material_outbound_reversal', 'stock_inbound_reversal')
                                        THEN id END) OVER lifecycle
-                         WHEN source_type IN ('warehouse_transfer_reversal', 'stocktake_reversal')
-                         THEN MAX(CASE WHEN source_type IN ('warehouse_transfer', 'stocktake')
+                         WHEN lifecycle_source IN ('warehouse_transfer_reversal', 'stocktake_reversal',
+                                                   'material_outbound_reversal', 'stock_inbound_reversal')
+                         THEN MAX(CASE WHEN lifecycle_source IN ('warehouse_transfer', 'stocktake', 'material_outbound', 'stock_inbound')
                                        THEN id END) OVER lifecycle
                        END AS opposite_event_id
                 FROM movement_history
                 WINDOW lifecycle AS (
                     PARTITION BY source_document_id, source_document_no,
-                        CASE source_type
+                        CASE lifecycle_source
                             WHEN 'warehouse_transfer_reversal' THEN 'warehouse_transfer'
                             WHEN 'stocktake_reversal' THEN 'stocktake'
-                            ELSE source_type
+                            WHEN 'material_outbound_reversal' THEN 'material_outbound'
+                            WHEN 'stock_inbound_reversal' THEN 'stock_inbound'
+                            ELSE lifecycle_source
                         END
                     ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
                 )
@@ -2252,14 +2640,14 @@ def list_stock_movements():
                     movement.store_id,
                     SUM(movement.quantity) AS quantity,
                     CASE
-                        WHEN movement.movement_type = 'in'
+                        WHEN movement.movement_type = 'in' AND movement.source_type <> 'material_outbound_reversal'
                         THEN SUM(
                             movement.quantity * COALESCE(movement.unit_price, 0)
                         ) / NULLIF(SUM(movement.quantity), 0)
                         ELSE NULL
                     END AS unit_price,
                     CASE
-                        WHEN movement.movement_type = 'in'
+                        WHEN movement.movement_type = 'in' AND movement.source_type <> 'material_outbound_reversal'
                         THEN SUM(COALESCE(movement.total_amount, 0))
                         ELSE NULL
                     END AS total_amount,
@@ -2322,6 +2710,8 @@ def list_stock_movements():
                     WHEN 'sales_shipment_reversal' THEN '撤销发货'
                     WHEN 'warehouse_transfer' THEN '仓库调拨'
                     WHEN 'warehouse_transfer_reversal' THEN '调拨反审核'
+                    WHEN 'material_outbound_reversal' THEN '原料出库冲销'
+                    WHEN 'stock_inbound_reversal' THEN '成品入库冲销'
                     WHEN 'stocktake' THEN '库存盘点'
                     WHEN 'stocktake_reversal' THEN '盘点反审核'
                     WHEN 'sales_return' THEN '销售退货' ELSE '' END

@@ -5,8 +5,8 @@
         <header class="material-modal-header">
           <div>
             <span>原材料出库</span>
-            <h2 id="materialModalTitle">录入生产领料数据</h2>
-            <p>提交后由管理员审核出库；如关联成品入库，成品数量会随备注带入。</p>
+            <h2 id="materialModalTitle">录入原材料出库</h2>
+            <p>出库用途由审核人选择。预计成品数量仅供入库时参考，留空按 0 记录。</p>
           </div>
           <button type="button" aria-label="关闭" @click="handleClose">×</button>
         </header>
@@ -80,14 +80,13 @@
               </label>
 
               <label class="touch-field produced-field">
-                <span>成品数量（kg）<em aria-hidden="true">*</em></span>
+                <span>预计成品数量（kg）</span>
                 <input
                   id="materialInputProduct"
                   v-model="producedValue"
                   readonly
                   inputmode="none"
-                  aria-required="true"
-                  placeholder="点击右侧数字键盘输入"
+                  placeholder="选填，留空按 0"
                   :class="{ active: activeTarget === 'produced' }"
                   @focus="activeTarget = 'produced'"
                   @click="activeTarget = 'produced'"
@@ -121,7 +120,7 @@
           <div class="upload-keyboard-area">
             <div class="active-hint">
               正在输入：
-              <strong>{{ activeTarget === 'used' ? '原材料出库数量' : '成品数量' }}</strong>
+              <strong>{{ activeTarget === 'used' ? '原材料出库数量' : '预计成品数量' }}</strong>
             </div>
             <div class="touch-keyboard-panel">
               <button v-for="n in 9" :key="n" type="button" @click="pressKey(String(n))">{{ n }}</button>
@@ -163,7 +162,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import request from '@/api/request'
-import { touchProducedQuantityRemark } from '@/utils/materialOutboundRemark'
+import { parseOptionalTouchProducedQuantity } from '@/utils/materialOutboundRemark'
 
 const visible = ref(false)
 const loading = ref(false)
@@ -288,7 +287,7 @@ const handleClose = () => {
 
 const handleSubmit = async () => {
   const used = Number(usedValue.value)
-  const produced = Number(producedValue.value)
+  const produced = parseOptionalTouchProducedQuantity(producedValue.value)
   submitError.value = ''
 
   if (!settings.value.configured) {
@@ -304,8 +303,8 @@ const handleSubmit = async () => {
     submitError.value = '请选择原材料属性。'
     return
   }
-  if (!Number.isFinite(produced) || produced <= 0) {
-    submitError.value = '请输入大于 0 的成品数量（kg）。'
+  if (produced === null) {
+    submitError.value = '请填写不小于 0 的预计成品数量（kg），也可留空。'
     activeTarget.value = 'produced'
     return
   }
@@ -329,7 +328,7 @@ const handleSubmit = async () => {
       `原材料：${currentProduct.value?.name || '-'}`,
       `属性/规格：${selectedVariant.value?.name || '无'}`,
       `出库数量：${formatNumber(used)} ${currentProduct.value?.unit || ''}`,
-      touchProducedQuantityRemark(produced),
+      `预计成品数量：${formatNumber(produced)} kg`,
       '当前状态：待审核（尚未扣减库存）'
     ].filter(Boolean).join('\n')
     showSuccess.value = true

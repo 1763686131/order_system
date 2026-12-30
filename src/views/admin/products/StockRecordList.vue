@@ -336,8 +336,11 @@
               <td v-if="!isOutbound">
                 <span :class="['status-tag', `status-${record.status}`]">
                   <i aria-hidden="true"></i>
-                  {{ recordStatusLabel(record) }}
+                  {{ recordStatusLabel(record, false) }}
                 </span>
+                <small v-if="record.zeroProduction" class="receipt-stage-detail">零入库</small>
+                <small v-if="record.sourceDeletionPending && ['incomplete', 'pending'].includes(record.status)"
+                  class="receipt-stage-detail receipt-stage-blocked" title="原料作废审批结束前不能审核入库">原料作废审批中</small>
               </td>
               <td v-if="isOutbound"><span class="business-type">{{ record.businessType }}</span></td>
               <td v-else class="inbound-type-cell" :title="[record.businessType, record.inboundSourceName].filter(Boolean).join(' · ')">
@@ -511,7 +514,7 @@
                 </span>
                 <div>
                   <span>{{ documentLabel }}单据明细</span>
-                  <h2 :id="drawerTitleId">{{ selectedRecord.documentNo }}</h2>
+                  <h2 :id="drawerTitleId" ref="drawerHeading" tabindex="-1">{{ selectedRecord.documentNo }}</h2>
                 </div>
               </div>
               <button class="drawer-close" type="button" title="关闭" aria-label="关闭" @click="closeDrawer">
@@ -522,6 +525,8 @@
             </header>
 
             <div class="drawer-body">
+              <p v-if="drawerFeedback.text" :class="['drawer-workflow-message', { 'drawer-workflow-error': drawerFeedback.error }]"
+                :role="drawerFeedback.error ? 'alert' : 'status'">{{ drawerFeedback.text }}</p>
               <section class="drawer-overview">
                 <div class="overview-head">
                   <span :class="['status-tag', `status-${selectedRecord.status}`]">
@@ -530,6 +535,15 @@
                   </span>
                   <span>{{ selectedRecord.businessType }}</span>
                 </div>
+                <p v-if="selectedRecord.sourceDeletionPending && ['incomplete', 'pending'].includes(selectedRecord.status)"
+                  class="drawer-workflow-message drawer-workflow-blocked" role="status">
+                  {{ selectedRecord.status === 'incomplete'
+                    ? '原料单正在审批作废。可以继续暂存、提交，暂不能审核入库。'
+                    : '原料单正在审批作废，暂不能审核入库。申请撤销或被驳回后，可继续原审核。' }}
+                </p>
+                <p v-if="selectedRecord.sourceVoided" class="drawer-workflow-message drawer-workflow-blocked">
+                  来源原料单已作废，关联入库单已撤回留档。
+                </p>
                 <dl class="meta-grid">
                   <div>
                     <dt>单据日期</dt>
@@ -547,7 +561,7 @@
                     <dt>{{ counterpartyLabel }}</dt>
                     <dd>{{ selectedRecord.counterpartyName }}</dd>
                   </div>
-                  <div v-else-if="selectedRecord.source.workshop">
+                  <div v-else-if="!selectedRecord.sourceMaterialOutboundId && selectedRecord.source.workshop">
                     <dt>车间</dt>
                     <dd>{{ selectedRecord.source.workshop }}</dd>
                   </div>
@@ -563,10 +577,18 @@
                     <dt>原材料出库来源</dt>
                     <dd>{{ selectedRecord.sourceMaterialOutboundNo }}</dd>
                   </div>
+                  <div v-if="selectedRecord.draftSavedAt && selectedRecord.status === 'incomplete'">
+                    <dt>最近暂存</dt>
+                    <dd>{{ selectedRecord.draftSavedBy || '—' }} · {{ formatWorkflowTime(selectedRecord.draftSavedAt) }}</dd>
+                  </div>
+                  <div v-if="selectedRecord.submittedAt && selectedRecord.status === 'pending'">
+                    <dt>提交时间</dt>
+                    <dd>{{ formatWorkflowTime(selectedRecord.submittedAt) }}</dd>
+                  </div>
                 </dl>
                 <div v-if="!isEmptyProductionReceipt(selectedRecord)" class="summary-strip">
                   <div><span>物料品种</span><strong>{{ selectedRecord.varietyCount }}</strong></div>
-                  <div><span>合计数量</span><strong>{{ selectedRecord.receivedQuantities.join(' / ') || formatQuantity(selectedRecord.totalQuantity) }}</strong></div>
+                  <div><span>合计数量</span><strong>{{ formatRecordQuantity(selectedRecord) }}</strong></div>
                   <div>
                     <span>价税合计</span>
                     <strong>{{ isOutbound || hasInboundAmount(selectedRecord) ? `¥${formatMoney(selectedRecord.totalAmount)}` : '—' }}</strong>
@@ -575,6 +597,14 @@
                 <div v-if="!isOutbound" class="inbound-document-remark">
                   <h3>单据备注</h3>
                   <p :class="{ 'inbound-field-placeholder': !selectedRecord.remark }">{{ selectedRecord.remark || '—' }}</p>
+                </div>
+                <div v-if="selectedRecord.zeroReason" class="inbound-document-remark">
+                  <h3>零产出原因</h3>
+                  <p>{{ selectedRecord.zeroReason }}</p>
+                </div>
+                <div v-if="selectedRecord.returnReason && selectedRecord.status === 'incomplete'" class="inbound-document-remark">
+                  <h3>退回原因</h3>
+                  <p>{{ selectedRecord.returnReason }}</p>
                 </div>
               </section>
 
@@ -606,7 +636,7 @@
                           <span>{{ item.specification || '-' }}</span>
                         </td>
                         <td>{{ item.unit }}</td>
-                        <td class="number-column numeric">{{ formatQuantity(item.quantity) }}</td>
+                        <td class="number-column numeric" :class="{ 'linked-quantity': selectedRecord.sourceMaterialOutboundId }">{{ formatRecordLineQuantity(selectedRecord, item) }}</td>
                         <td class="number-column numeric">¥{{ formatMoney(item.unitPrice, 4) }}</td>
                         <td class="money-column item-amount">¥{{ formatMoney(item.amount) }}</td>
                         <td class="batch-cell">{{ item.batchNo || '-' }}</td>
@@ -618,30 +648,47 @@
                   </table>
                 </div>
               </section>
+              <details v-if="selectedRecord.workflowHistory.length" class="drawer-workflow-history">
+                <summary>流转记录（{{ selectedRecord.workflowHistory.length }}）</summary>
+                <ol>
+                  <li v-for="(event, index) in selectedRecord.workflowHistory" :key="event.id || index">
+                    <strong>{{ productionInboundEventLabel(event.action) }}</strong>
+                    <span>{{ event.actor || '—' }} · {{ formatWorkflowTime(event.createdAt) }}</span>
+                    <p v-if="event.reason">{{ event.reason }}</p>
+                  </li>
+                </ol>
+              </details>
             </div>
 
-            <footer :class="['drawer-footer', { 'drawer-footer-readonly': isOutbound }]">
+            <footer :class="['drawer-footer', { 'drawer-footer-readonly': isOutbound, 'drawer-workflow-footer': selectedRecord.sourceMaterialOutboundId }]">
               <div v-if="!isOutbound" class="drawer-state-actions">
                 <button
                   v-if="canEditProductionRecord(selectedRecord)"
                   class="button"
                   :class="isWorkbench && selectedRecord.status === 'incomplete' ? 'button-primary' : 'button-secondary'"
                   type="button"
-                  :disabled="documentAction.pending"
+                  :disabled="documentAction.pending || detailLoading"
                   @click="handleEdit(selectedRecord)"
                 >
                   {{ selectedRecord.status === 'incomplete' ? '补齐成品入库' : '修改草稿' }}
                 </button>
                 <button
-                  v-if="canReviewRecord(selectedRecord)"
+                  v-if="canDecideRecord(selectedRecord)"
                   class="button button-primary"
                   type="button"
-                  :disabled="documentAction.pending"
+                  :title="selectedRecord.sourceDeletionPending ? '原料作废审批结束前不能审核入库' : undefined"
+                  :disabled="documentAction.pending || detailLoading || selectedRecord.sourceDeletionPending"
                   @click="handleReview(selectedRecord)"
                 >
                   <span v-if="isDocumentAction(selectedRecord, 'audit')" class="button-spinner" aria-hidden="true"></span>
                   {{ isDocumentAction(selectedRecord, 'audit') ? '正在审核中...' : '审核' }}
                 </button>
+                <button v-if="selectedRecord.sourceMaterialOutboundId && canDecideRecord(selectedRecord)"
+                  class="button button-secondary" type="button" :disabled="documentAction.pending || detailLoading"
+                  @click="openWorkflowAction(selectedRecord, 'return')">退回补齐</button>
+                <button v-if="selectedRecord.sourceMaterialOutboundId && selectedRecord.status === 'pending' && selectedRecord.canWithdrawSubmission"
+                  class="button button-secondary" type="button" :disabled="documentAction.pending || detailLoading"
+                  @click="openWorkflowAction(selectedRecord, 'withdraw')">撤回提交</button>
                 <span v-if="selectedRecord.status === 'pending' && selectedRecord.requiresProcurementAudit">
                   请在采购订单中审核
                 </span>
@@ -649,7 +696,7 @@
                   v-if="canReverseAudit && !selectedRecord.purchaseOrderId && !selectedRecord.source.procurementAuditedAt && (selectedRecord.status === 'reviewed' || selectedRecord.status === 'posted')"
                   class="button button-secondary"
                   type="button"
-                  :disabled="documentAction.pending"
+                  :disabled="documentAction.pending || detailLoading"
                   @click="handleReverseAudit(selectedRecord)"
                 >
                   <span v-if="isDocumentAction(selectedRecord, 'reverse-audit')" class="button-spinner" aria-hidden="true"></span>
@@ -699,6 +746,10 @@
         </div>
       </Transition>
     </Teleport>
+    <ProductionInboundActionDialog v-if="workflowDialog" :document-no="workflowDialog.record.documentNo" :stage="workflowDialog.stage"
+      :zero-production="workflowDialog.record.zeroProduction" :shortages="workflowDialog.shortages"
+      :busy="documentAction.pending" :error="workflowDialog.error"
+      @cancel="closeWorkflowAction" @confirm="runWorkflowAction" />
   </div>
 </template>
 
@@ -708,9 +759,12 @@ import { useRoute, useRouter } from 'vue-router'
 import * as XLSX from 'xlsx'
 import request from '@/api/request'
 import InventoryWorkbenchHeader from '@/components/admin/inventory/InventoryWorkbenchHeader.vue'
+import ProductionInboundActionDialog from '@/components/admin/inventory/ProductionInboundActionDialog.vue'
 import { openTableColumnSettings } from '@/directives/tableLayout'
 import { useUserStore } from '@/stores/user'
 import { ADMIN_ROUTE_BRANCH_PERMISSIONS } from '@/utils/adminAccess'
+import { formatProductionInboundQuantity, formatWorkflowTime, productionInboundEventLabel } from '@/utils/productionInboundWorkflow'
+import { operationKey } from '@/utils/supplierFinance'
 
 const props = defineProps({
   mode: {
@@ -864,6 +918,7 @@ const warehouseMap = ref(new Map())
 const supplierMap = ref(new Map())
 const selectedRecord = ref(null)
 const drawerOpen = ref(false)
+const drawerHeading = ref(null)
 const activeStatus = ref('all')
 const materialTypeFilter = ref('all')
 const currentPage = ref(1)
@@ -871,6 +926,9 @@ const pageSize = ref(10)
 const localStatusOverrides = ref(new Map())
 const hiddenRecordIds = ref(new Set())
 const documentAction = reactive({ pending: false, id: '', type: '' })
+const workflowDialog = ref(null)
+const detailLoading = ref(false)
+const drawerFeedback = reactive({ text: '', error: false })
 let loadToken = 0
 let detailToken = 0
 let linkedDetailId = null
@@ -966,7 +1024,7 @@ const normalizeItem = (item = {}, index) => {
     name: String(firstValue(item.productName, item.product_name, item.goodsName, item.goods_name, item.name, '未命名商品')),
     specification: String(firstValue(item.specification, item.spec, item.model, '')),
     unit: String(firstValue(item.unit, item.unitName, item.unit_name, '-')),
-    hasQuantity: Number.isFinite(Number(quantityValue)),
+    hasQuantity: hasNumericValue(quantityValue),
     hasPrice: hasNumericValue(unitPriceValue),
     quantity,
     unitPrice,
@@ -1066,6 +1124,16 @@ const normalizeRecord = record => {
     id,
     sourceMaterialOutboundId,
     sourceMaterialOutboundNo,
+    sourceDeletionPending: Boolean(sourceMaterialOutboundId && record.sourceDeletionPending),
+    sourceVoided: Boolean(sourceMaterialOutboundId && record.sourceVoided),
+    draftSavedBy: sourceMaterialOutboundId ? record.draftSavedBy : '',
+    draftSavedAt: sourceMaterialOutboundId ? record.draftSavedAt : '',
+    submittedAt: sourceMaterialOutboundId ? record.submittedAt : '',
+    canWithdrawSubmission: Boolean(sourceMaterialOutboundId && record.canWithdrawSubmission),
+    returnReason: sourceMaterialOutboundId ? record.returnReason : '',
+    zeroReason: sourceMaterialOutboundId ? record.zeroReason : '',
+    zeroProduction: Boolean(sourceMaterialOutboundId && record.zeroProduction && ['reviewed', 'posted'].includes(status)),
+    workflowHistory: sourceMaterialOutboundId && Array.isArray(record.workflowHistory) ? record.workflowHistory.slice().reverse() : [],
     purchaseOrderId,
     requiresProcurementAudit: record.documentSource === 'other' && record.settlementType === 'pending_supplier'
       && !record.purchaseOrderId && !record.procurementAuditedAt,
@@ -1105,7 +1173,7 @@ const normalizeRecord = record => {
       distinctItems.size
     ),
     totalQuantity,
-    receivedQuantities: isOutbound.value ? [] : quantityByUnit(items),
+    receivedQuantities: isOutbound.value ? [] : quantityByUnit(items, Boolean(sourceMaterialOutboundId)),
     totalAmount,
     creator: String(firstValue(record.creatorName, record.creator, record.createdBy, record.created_by,
       sourceMaterialOutboundId ? '系统生成' : '-')),
@@ -1145,8 +1213,12 @@ const statusLabels = computed(() => isOutbound.value ? {
   cancelled: '已红冲'
 })
 const statusLabel = status => statusLabels.value[status] || statusLabels.value.pending
-const recordStatusLabel = record => record.sourceMaterialOutboundId && record.status === 'cancelled'
-  ? '已撤回' : statusLabel(record.status)
+const recordStatusLabel = (record, includeDetails = true) => {
+  if (record.sourceMaterialOutboundId && record.status === 'cancelled') return '已撤回'
+  const label = statusLabel(record.status)
+  if (includeDetails && record.zeroProduction) return `${label} · 零入库`
+  return label
+}
 
 const materialTypeTabs = [
   { value: 'all', label: '全部' },
@@ -1218,7 +1290,13 @@ const formatQuantity = value => Number(toNumber(value)).toLocaleString('zh-CN', 
   maximumFractionDigits: 2
 })
 
-const quantityByUnit = items => {
+const formatRecordQuantity = record => record.receivedQuantities.join(' / ')
+  || (record.sourceMaterialOutboundId ? '—' : formatQuantity(record.totalQuantity))
+const formatRecordLineQuantity = (record, item) => record.sourceMaterialOutboundId
+  ? formatProductionInboundQuantity(item.hasQuantity ? item.quantity : null)
+  : formatQuantity(item.quantity)
+
+const quantityByUnit = (items, linkedReceipt) => {
   const totals = new Map()
   for (const item of items) {
     if (!item.hasQuantity) continue
@@ -1226,7 +1304,7 @@ const quantityByUnit = items => {
     totals.set(unit, (totals.get(unit) || 0) + item.quantity)
   }
   return [...totals].map(([unit, quantity]) => {
-    const amount = quantity.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
+    const amount = linkedReceipt ? formatProductionInboundQuantity(quantity) : quantity.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
     return unit ? `${amount} ${unit}` : `${amount}（未标单位）`
   })
 }
@@ -1391,17 +1469,20 @@ const loadRecords = async () => {
 
 const canEditProductionRecord = record => !isOutbound.value && canEdit.value
   && ['pending', 'incomplete'].includes(record?.status)
+  && (!record?.sourceMaterialOutboundId || record.status === 'incomplete')
   && record?.materialType === 'finished-product' && record.source?.documentSource === 'production'
   && !record.purchaseOrderId && !record.source?.procurementAuditedAt && !(Number(record.source?.payableCount) > 0)
 
-const canReviewRecord = record => !isOutbound.value && canAudit.value && record?.status === 'pending'
+const canDecideRecord = record => !isOutbound.value && canAudit.value && record?.status === 'pending'
   && !record.purchaseOrderId && !record.requiresProcurementAudit
+const canReviewRecord = record => canDecideRecord(record) && !record.sourceDeletionPending
 
 const handleEdit = record => {
   if (canEditProductionRecord(record)) emit('edit', record)
 }
 
 const showDetail = record => {
+  Object.assign(drawerFeedback, { text: '', error: false })
   selectedRecord.value = record
   drawerOpen.value = true
   emit('view-detail', record)
@@ -1413,7 +1494,10 @@ const openDetail = async record => {
   linkedDetailId = null
   showDetail(record)
 
-  if (!isOutbound.value && record.status !== 'incomplete' && record.items.length === 0 && record.id && !Array.isArray(props.dataList)) {
+  detailLoading.value = false
+  if (!isOutbound.value && (record.sourceMaterialOutboundId || (record.status !== 'incomplete' && !record.items.length))
+      && record.id && !Array.isArray(props.dataList)) {
+    detailLoading.value = true
     try {
       const detail = await request({ url: `/stock-inbounds/${record.id}`, method: 'GET' })
       if (token === detailToken && currentMode === props.mode && selectedRecord.value?.id === record.id) {
@@ -1421,12 +1505,19 @@ const openDetail = async record => {
       }
     } catch (error) {
       console.error('加载入库单详情失败:', error)
+      if (token === detailToken && record.sourceMaterialOutboundId) {
+        setDrawerFeedback(error?.response?.data?.message || '未能刷新单据，关闭详情后可以重试。', true)
+      }
+    } finally {
+      if (token === detailToken) detailLoading.value = false
     }
   }
 }
 
 const closeDrawer = () => {
+  if (workflowDialog.value) return
   detailToken += 1
+  detailLoading.value = false
   drawerOpen.value = false
   selectedRecord.value = null
   linkedDetailId = null
@@ -1449,6 +1540,7 @@ watch([() => route.name, () => route.query.documentId], async ([routeName, rawId
   }
 
   const token = ++detailToken
+  detailLoading.value = false
   linkedDetailId = null
   drawerOpen.value = false
   selectedRecord.value = null
@@ -1489,6 +1581,60 @@ const finishDocumentAction = () => {
   Object.assign(documentAction, { pending: false, id: '', type: '' })
 }
 
+const setDrawerFeedback = (text = '', error = false) => Object.assign(drawerFeedback, { text, error })
+
+const openWorkflowAction = (record, stage) => {
+  if (!record?.sourceMaterialOutboundId || detailLoading.value || documentAction.pending || workflowDialog.value) return
+  if (stage === 'return' && !canDecideRecord(record)) return
+  if (stage === 'withdraw' && (!record.canWithdrawSubmission || record.status !== 'pending')) return
+  if (stage === 'reverse' && (!canReverseAudit.value || !['reviewed', 'posted'].includes(record.status))) return
+  setDrawerFeedback()
+  workflowDialog.value = { record, stage, shortages: [], confirmation: '', error: '' }
+}
+
+const closeWorkflowAction = () => {
+  if (!documentAction.pending) workflowDialog.value = null
+}
+
+const runWorkflowAction = async reason => {
+  const operation = workflowDialog.value
+  if (!operation) return
+  const { record, stage } = operation
+  const isReverse = stage === 'reverse' || stage === 'force'
+  if (!beginDocumentAction(record, isReverse ? 'reverse-audit' : stage)) return
+  operation.error = ''
+  const endpoints = { return: 'return-for-completion', withdraw: 'withdraw-submission', reverse: 'audit', force: 'audit' }
+  try {
+    const response = await request({
+      url: `/stock-inbounds/${record.id}/${endpoints[stage]}`,
+      method: isReverse ? 'DELETE' : 'POST',
+      data: {
+        version: record.source.version,
+        idempotencyKey: operationKey(),
+        ...(stage === 'return' ? { reason } : {}),
+        ...(stage === 'force' ? { reason, forceNegativeStock: true, confirmation: operation.confirmation } : {}),
+      },
+    })
+    const updated = applyServerRecord(record, responseRecord(response, record, 'draft'), 'draft')
+    workflowDialog.value = null
+    if (isReverse) emit('reverse-audit', updated)
+    setDrawerFeedback(({ return: '已退回补齐，原单内容已保留。', withdraw: '已撤回提交，可以继续补齐。',
+      reverse: '反审核成功，原单已恢复为待补齐。', force: '已按核对结果强制冲销，原单已恢复为待补齐。' })[stage])
+    void nextTick(() => drawerHeading.value?.focus({ preventScroll: true }))
+  } catch (error) {
+    const problem = error?.response?.data
+    if (isReverse && problem?.code === 'NEGATIVE_STOCK_CONFIRMATION_REQUIRED'
+        && Array.isArray(problem.shortages) && problem.shortages.length && problem.confirmation) {
+      Object.assign(operation, { stage: 'force', shortages: problem.shortages, confirmation: problem.confirmation,
+        error: stage === 'force' ? '库存已有变化，请重新核对以下结果。' : '' })
+    } else {
+      operation.error = problem?.message || error?.message || '操作未完成，请稍后重试。'
+    }
+  } finally {
+    finishDocumentAction()
+  }
+}
+
 const responseRecord = (response, fallback, status) => (
   response?.stockIn
   || response?.stockInbound
@@ -1517,19 +1663,27 @@ const handleRedFlush = record => {
 }
 
 const handleReview = async record => {
-  if (!canReviewRecord(record) || !beginDocumentAction(record, 'audit')) return
+  if (!canReviewRecord(record) || detailLoading.value || !beginDocumentAction(record, 'audit')) return
+  setDrawerFeedback()
   try {
     const response = await request({ url: `/stock-inbounds/${record.id}/audit`, method: 'POST', data: { version: record.source?.version } })
     const updated = applyServerRecord(record, responseRecord(response, record, 'reviewed'), 'reviewed')
     emit('review', updated)
+    if (record.sourceMaterialOutboundId) {
+      setDrawerFeedback(updated.zeroProduction ? '零入库审核通过，库存不变。' : '审核通过，成品库存已更新。')
+      void nextTick(() => drawerHeading.value?.focus({ preventScroll: true }))
+    }
   } catch (error) {
-    window.alert(error?.response?.data?.message || error?.message || '审核失败，请稍后重试')
+    const message = error?.response?.data?.message || error?.message || '审核失败，请稍后重试'
+    if (record.sourceMaterialOutboundId) setDrawerFeedback(message, true)
+    else window.alert(message)
   } finally {
     finishDocumentAction()
   }
 }
 
 const handleReverseAudit = async record => {
+  if (record?.sourceMaterialOutboundId) return openWorkflowAction(record, 'reverse')
   if (
     !canReverseAudit.value || isOutbound.value
     || record?.purchaseOrderId
@@ -1611,7 +1765,7 @@ const exportExcel = () => {
       [counterpartyLabel.value]: record.isProduction ? '' : record.counterpartyName,
       物料名称: emptyProductionReceipt && record.status !== 'incomplete' ? '' : record.primaryMaterialName,
       总品种数: emptyProductionReceipt ? null : record.varietyCount,
-      总数量: emptyProductionReceipt ? null : record.totalQuantity,
+      总数量: emptyProductionReceipt || (record.sourceMaterialOutboundId && !record.receivedQuantities.length) ? null : record.totalQuantity,
       价税合计: emptyProductionReceipt ? null : record.totalAmount,
       制单人: record.creator,
       状态: recordStatusLabel(record),
@@ -1634,7 +1788,7 @@ const exportExcel = () => {
 }
 
 const handleKeydown = event => {
-  if (event.key === 'Escape' && drawerOpen.value) closeDrawer()
+  if (event.key === 'Escape' && drawerOpen.value && !workflowDialog.value) closeDrawer()
 }
 
 watch([filteredRecords, pageSize], () => {
@@ -2298,6 +2452,9 @@ svg {
   border-radius: 50%;
 }
 
+.receipt-stage-detail { display: block; margin-top: 3px; color: #376050; font-size: 11px; line-height: 1.35; white-space: normal; }
+.receipt-stage-blocked { color: #794a14; }
+
 .status-posted {
   color: #13734f;
   background: #eaf8f1;
@@ -2675,6 +2832,27 @@ svg {
   white-space: pre-wrap;
 }
 
+.drawer-workflow-message {
+  margin: 0 0 9px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  color: #176046;
+  background: #edf7f2;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.overview-head + .drawer-workflow-message { margin: 8px 0 0; }
+.drawer-workflow-blocked { color: #794a14; background: #fff5e2; }
+.drawer-workflow-error { color: #9a261f; background: #fff0ef; }
+.drawer-workflow-history { padding: 12px; border: 1px solid #e2e9ed; border-radius: 6px; font-size: 13px; }
+.drawer-workflow-history summary { width: fit-content; min-height: 24px; color: #155940; cursor: pointer; font-weight: 650; }
+.drawer-workflow-history ol { margin: 6px 0 0; padding-inline-start: 20px; }
+.drawer-workflow-history li + li { margin-top: 8px; }
+.drawer-workflow-history li > span { margin-inline-start: 8px; color: #536475; }
+.drawer-workflow-history p { margin: 2px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.linked-quantity { overflow-wrap: anywhere; white-space: normal; }
+
 .summary-strip {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2839,6 +3017,8 @@ svg {
 .drawer-footer-readonly {
   justify-content: flex-end;
 }
+
+.drawer-workflow-footer { flex-wrap: wrap; }
 
 .drawer-state-actions {
   display: flex;

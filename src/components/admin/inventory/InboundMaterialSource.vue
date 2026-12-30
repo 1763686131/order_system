@@ -3,7 +3,7 @@
     <header class="source-header">
       <p class="source-title">来源原材料出库单</p>
       <RouterLink
-        v-if="source"
+        v-if="canReadOutbound && directlyReadableSource"
         class="source-link"
         :to="{ name: 'admin-inventory-material-outbounds', query: { documentId: String(sourceId) } }"
       >查看原出库单</RouterLink>
@@ -13,6 +13,10 @@
       <div>
         <dt>来源单号</dt>
         <dd>{{ sourceNo || '—' }}</dd>
+      </div>
+      <div v-if="sourceStage">
+        <dt>来源状态</dt>
+        <dd>{{ sourceStage }}</dd>
       </div>
       <template v-if="source">
         <div>
@@ -89,12 +93,40 @@ const canReadOutbound = computed(() => userStore.hasPerm(ADMIN_ROUTE_BRANCH_PERM
 const sourceId = computed(() => documentId(props.receipt.sourceMaterialOutboundId))
 const inboundId = computed(() => documentId(props.receipt.id))
 const storeId = computed(() => documentId(props.receipt.storeId))
-const source = shallowRef(null)
+const directlyReadableSource = shallowRef(null)
+const projectedSource = computed(() => normalizeSource(props.receipt.sourceMaterialOutbound, sourceId.value, inboundId.value, storeId.value))
+const source = computed(() => projectedSource.value || (canReadOutbound.value ? directlyReadableSource.value : null))
 const sourceNo = computed(() => props.receipt.sourceMaterialOutboundNo || source.value?.documentNo || (sourceId.value ? `#${sourceId.value}` : ''))
+const sourceStage = computed(() => {
+  if (props.receipt.sourceVoided || source.value?.voidedAt) return '已作废（已留档）'
+  if (props.receipt.sourceDeletionPending ?? source.value?.deleteRequestedAt) return '作废审批中'
+  return ''
+})
 const hasLineRemarks = computed(() => source.value?.items.some(item => item.remark))
 
+function normalizeSource(document, id, receiptId, receiptStore) {
+  if (!document || !id || !receiptId || !receiptStore || documentId(document.id) !== id
+      || documentId(document.finishedInboundId) !== receiptId || documentId(document.storeId) !== receiptStore) return null
+  return {
+    documentNo: document.documentNo,
+    documentDate: document.documentDate,
+    warehouseName: document.warehouseName,
+    voidedAt: document.voidedAt,
+    deleteRequestedAt: document.deleteRequestedAt,
+    items: (Array.isArray(document.items) ? document.items : []).filter(Boolean).map(item => ({
+      id: item.id,
+      productName: item.productName,
+      productCode: item.productCode,
+      specification: item.specification,
+      variantName: item.variantName,
+      quantity: formatQuantity(item.quantity, item.unit),
+      remark: item.remark
+    }))
+  }
+}
+
 watch([sourceId, inboundId, storeId, canReadOutbound, () => userStore.id], async ([id, receiptId, receiptStore, allowed], _, onCleanup) => {
-  source.value = null
+  directlyReadableSource.value = null
   if (!id || !receiptId || !receiptStore || !allowed) return
 
   const controller = new AbortController()
@@ -105,24 +137,7 @@ watch([sourceId, inboundId, storeId, canReadOutbound, () => userStore.id], async
       params: { view: 'admin' },
       signal: controller.signal
     })
-    if (controller.signal.aborted || documentId(document?.id) !== id
-        || documentId(document.finishedInboundId) !== receiptId
-        || documentId(document.storeId) !== receiptStore) return
-
-    source.value = {
-      documentNo: document.documentNo,
-      documentDate: document.documentDate,
-      warehouseName: document.warehouseName,
-      items: (Array.isArray(document.items) ? document.items : []).filter(Boolean).map(item => ({
-        id: item.id,
-        productName: item.productName,
-        productCode: item.productCode,
-        specification: item.specification,
-        variantName: item.variantName,
-        quantity: formatQuantity(item.quantity, item.unit),
-        remark: item.remark
-      }))
-    }
+    if (!controller.signal.aborted) directlyReadableSource.value = normalizeSource(document, id, receiptId, receiptStore)
   } catch {
     // An unavailable or out-of-scope source must not affect the receipt editor.
   }
