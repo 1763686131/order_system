@@ -174,10 +174,16 @@ class ProductionInboundHandoffTests(unittest.TestCase):
         self.assertEqual(shell["remark"], "白管｜预计成品数量：25.5 kg")
         self.assertEqual(shell["documentDate"], outbound["documentDate"])
         self.assertEqual(shell["sourceMaterialOutboundNo"], outbound["documentNo"])
-        self.assertEqual(shell["sourceMaterialOutbound"]["warehouseId"], 1)
-        self.assertEqual(shell["sourceMaterialOutbound"]["items"][0]["quantity"], 4)
+        source = shell["sourceMaterialOutbound"]
+        self.assertEqual((source["id"], source["finishedInboundId"], source["warehouseId"]),
+                         (outbound["id"], inbound_id, 1))
+        self.assertEqual((source["remark"], source["createdBy"], source["auditedBy"]),
+                         ("白管", "Touch worker", "Touch approver"))
+        self.assertEqual((source["items"][0]["quantity"], source["items"][0]["remark"]), (4, "白管"))
         self.call("GET", f"/material-outbounds/{outbound['id']}?view=admin", 403)
-        self.assertEqual([r["id"] for r in self.call("GET", "/stock-inbounds?businessType=production")], [inbound_id])
+        receipts = self.call("GET", "/stock-inbounds?businessType=production")
+        self.assertEqual([r["id"] for r in receipts], [inbound_id])
+        self.assertNotIn("sourceMaterialOutbound", receipts[0])
         notices = self.notices(inbound_id)
         self.assertEqual([(r["recipient_employee_id"], r["title"]) for r in notices],
                          [(recipient["employeeId"], "生产完工入库单待补齐")

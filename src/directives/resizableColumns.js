@@ -13,6 +13,7 @@ const optionsFor = value => ({
   minWidth: positiveNumber(value?.minWidth, 40),
   maxWidth: positiveNumber(value?.maxWidth, Infinity),
   resizeMode: value?.resizeMode === 'fit' ? 'fit' : 'expand',
+  fillColumnKey: value?.resizeMode === 'fit' ? value.fillColumnKey : undefined,
   onResize: value?.onResize
 })
 
@@ -29,6 +30,8 @@ export function createResizableColumns(table, value) {
   let savedWidths = new Map()
   let drag = null
   let pendingRestore = false
+  let fitParent = null
+  let fittedParentWidth = null
 
   const readStorage = () => {
     savedWidths = new Map()
@@ -60,6 +63,7 @@ export function createResizableColumns(table, value) {
 
   const limitWidth = (column, width) => Math.min(column.maxWidth, Math.max(column.minWidth, width))
   const measureWidths = () => columns.map(column => column.header.getBoundingClientRect().width)
+  const fillColumnIndex = () => columns.findIndex(column => column.resizable && column.key === options.fillColumnKey)
   const resizedWidths = (widths, index, width) => {
     const next = widths.slice()
     const targetWidth = limitWidth(columns[index], width)
@@ -67,7 +71,9 @@ export function createResizableColumns(table, value) {
       next[index] = targetWidth
       return next
     }
-    const partnerIndex = columns.findLastIndex((column, current) => current !== index && column.resizable)
+    const fillIndex = fillColumnIndex()
+    const partnerIndex = fillIndex >= 0 && fillIndex !== index ? fillIndex
+      : columns.findLastIndex((column, current) => current !== index && column.resizable)
     if (partnerIndex < 0) return next
     const partner = columns[partnerIndex]
     const delta = Math.min(
@@ -82,12 +88,16 @@ export function createResizableColumns(table, value) {
   const fitSavedWidths = (widths, defaults) => {
     let remaining = defaults.reduce((sum, width) => sum + width, 0) -
       widths.reduce((sum, width) => sum + width, 0)
-    // The rightmost resizable columns absorb saved-width differences.
-    for (let index = columns.length - 1; index >= 0 && Math.abs(remaining) > 0.01; index--) {
-      if (!columns[index].resizable) continue
+    const fillIndex = fillColumnIndex()
+    const fitWidth = index => {
       const nextWidth = limitWidth(columns[index], widths[index] + remaining)
       remaining -= nextWidth - widths[index]
       widths[index] = nextWidth
+    }
+    // The flexible column takes the difference first, regardless of column order.
+    if (fillIndex >= 0 && Math.abs(remaining) > 0.01) fitWidth(fillIndex)
+    for (let index = columns.length - 1; index >= 0 && Math.abs(remaining) > 0.01; index--) {
+      if (index !== fillIndex && columns[index].resizable) fitWidth(index)
     }
     return Math.abs(remaining) < 0.5 ? widths : defaults
   }
@@ -97,16 +107,19 @@ export function createResizableColumns(table, value) {
   })
 
   const applyWidths = widths => {
-    // Pin every column so only the explicitly calculated widths change.
-    const extraWidth = Math.max(0, table.getBoundingClientRect().width -
-      measureWidths().reduce((sum, width) => sum + width, 0))
+    const fillIndex = fillColumnIndex()
+    const extraWidth = fillIndex < 0 ? Math.max(0, table.getBoundingClientRect().width -
+      measureWidths().reduce((sum, width) => sum + width, 0)) : 0
     columns.forEach((column, index) => {
-      column.col.style.width = `${widths[index]}px`
+      column.col.style.width = index === fillIndex ? 'auto' : `${widths[index]}px`
       column.appliedWidth = column.col.style.width
     })
-    const width = `${widths.reduce((sum, current) => sum + current, extraWidth)}px`
-    table.style.width = width
-    table.style.minWidth = width
+    // A designated fill column leaves the table fluid instead of pinning the old viewport width.
+    if (fillIndex < 0) {
+      const width = `${widths.reduce((sum, current) => sum + current, extraWidth)}px`
+      table.style.width = width
+      table.style.minWidth = width
+    }
     table.style.tableLayout = 'fixed'
     updateAria(widths)
   }
@@ -124,16 +137,26 @@ export function createResizableColumns(table, value) {
   const restoreSavedWidths = () => {
     if (!columns.length) return
     const widths = measureWidths()
+    fittedParentWidth = fitParent?.clientWidth ?? null
     pendingRestore = widths.some(width => width <= 0)
     if (pendingRestore) return
-    if (columns.some(column => savedWidths.has(column.key))) {
-      const restored = widths.map((width, index) => savedWidths.has(columns[index].key)
+    const fillIndex = fillColumnIndex()
+    const hasSavedWidth = (column, index) => savedWidths.has(column.key) &&
+      (fillIndex < 0 || (index !== fillIndex && column.resizable))
+    if (columns.some(hasSavedWidth)) {
+      const restored = widths.map((width, index) => hasSavedWidth(columns[index], index)
         ? limitWidth(columns[index], savedWidths.get(columns[index].key))
         : width)
       applyWidths(options.resizeMode === 'fit' ? fitSavedWidths(restored, widths) : restored)
     } else {
       updateAria(widths)
     }
+  }
+
+  const refitParent = () => {
+    if (!columns.length || !fitParent || drag || fitParent.clientWidth === fittedParentWidth) return
+    restoreStyles()
+    restoreSavedWidths()
   }
 
   const notifyResize = (column, width, persist = true, previousWidths) => {
@@ -170,6 +193,7 @@ export function createResizableColumns(table, value) {
     if (current.changed) {
       notifyResize(current.column, current.widths[current.index], true, current.initialWidths)
     }
+    refitParent()
   }
 
   const endDrag = event => {
@@ -302,6 +326,7 @@ export function createResizableColumns(table, value) {
     const unchanged = valid && nextOptions.storageKey === options.storageKey &&
       nextOptions.minWidth === options.minWidth && nextOptions.maxWidth === options.maxWidth &&
       nextOptions.resizeMode === options.resizeMode &&
+      nextOptions.fillColumnKey === options.fillColumnKey &&
       nextColumns.length === columns.length && nextColumns.every((column, index) => {
         const previous = columns[index]
         return column.header === previous.header && column.col === previous.col &&
@@ -327,6 +352,13 @@ export function createResizableColumns(table, value) {
     }
     columns = []
     pendingRestore = false
+    const nextFitParent = valid && nextColumns.some(column => column.resizable && column.key === options.fillColumnKey)
+      ? table.parentElement : null
+    if (nextFitParent !== fitParent) {
+      if (fitParent) observer?.unobserve(fitParent)
+      fitParent = nextFitParent
+      if (fitParent) observer?.observe(fitParent)
+    }
     table.classList.toggle('resizable-columns-table', valid)
     if (!valid) return
     columns = nextColumns.map(column => ({
@@ -349,6 +381,7 @@ export function createResizableColumns(table, value) {
 
   const observer = window.ResizeObserver ? new window.ResizeObserver(() => {
     if (pendingRestore) restoreSavedWidths()
+    else refitParent()
   }) : null
   readStorage()
   sync(value)

@@ -11,6 +11,7 @@
     close-label="关闭入库单"
     detail-label="入库明细"
     :detail-min-width="(showAttributeColumn ? 1250 : 1160) + (showLineWarehouseColumn ? 126 : 0)"
+    :detail-table-layout="detailTableLayout"
     @close="requestClose"
   >
     <template #fields>
@@ -89,9 +90,22 @@
     </template>
     <template #detail>
       <colgroup>
-        <col class="check-col" /><col class="index-col" /><col class="action-col" /><col class="material-col" /><col class="model-col" />
-        <col v-if="showAttributeColumn" class="variant-col" /><col class="unit-col" /><col class="number-col" /><col class="number-col" />
-        <col v-if="showLineWarehouseColumn" class="line-warehouse-col" /><col class="bin-col" /><col class="batch-col" /><col class="number-col" /><col class="tax-col" /><col class="money-col" /><col class="remark-col" />
+        <col class="check-col" data-column-key="selection" data-column-fixed="start" data-column-hideable="false" data-resizable="false" />
+        <col class="index-col" data-column-key="index" data-column-fixed="start" data-column-hideable="false" data-resizable="false" />
+        <col class="action-col" data-column-key="actions" data-column-fixed="start" data-column-hideable="false" data-resizable="false" />
+        <col class="material-col" data-column-key="product" data-column-hideable="false" data-min-width="114" />
+        <col class="model-col" data-column-key="model" data-column-hideable="false" data-min-width="68" />
+        <col v-if="showAttributeColumn" class="variant-col" data-column-key="attribute" data-column-hideable="false" data-min-width="88" />
+        <col class="unit-col" data-column-key="unit" data-column-hideable="false" />
+        <col class="number-col" data-column-key="expected-quantity" data-column-hideable="false" data-min-width="70" />
+        <col class="number-col" data-column-key="received-quantity" data-column-hideable="false" data-min-width="76" />
+        <col v-if="showLineWarehouseColumn" class="line-warehouse-col" data-column-key="line-warehouse" data-column-hideable="false" data-min-width="108" />
+        <col class="bin-col" data-column-key="bin" data-column-hideable="false" data-min-width="68" />
+        <col class="batch-col" data-column-key="batch" data-column-hideable="false" data-min-width="76" />
+        <col class="number-col" data-column-key="unit-price" data-column-hideable="false" data-min-width="62" />
+        <col class="tax-col" data-column-key="tax" data-column-hideable="false" data-min-width="58" />
+        <col class="money-col" data-column-key="total-amount" data-column-hideable="false" data-min-width="78" />
+        <col class="remark-col" data-column-key="remark" data-column-hideable="false" data-min-width="72" />
       </colgroup>
       <thead>
         <tr>
@@ -175,7 +189,7 @@
       <tfoot>
         <tr>
           <th scope="row" :colspan="7 + Number(showAttributeColumn)">合计 <small>已录入 {{ enteredRowCount }} 行</small></th>
-          <td class="numeric" :class="{ 'linked-quantity': isLinkedInbound }">{{ formatQuantity(summary.totalQuantity) }}</td><td :colspan="3 + Number(showLineWarehouseColumn)"></td>
+          <td class="numeric quantity-total" :class="{ 'linked-quantity': isLinkedInbound }">{{ formatQuantity(summary.totalQuantity) }}</td><td :colspan="3 + Number(showLineWarehouseColumn)"></td>
           <td class="numeric" :aria-label="`总税额 ¥${formatMoney(summary.totalTax)}`"><small class="tax-total-label">总税额</small>¥{{ formatMoney(summary.totalTax) }}</td>
           <td class="numeric">¥{{ formatMoney(summary.totalAmount) }}</td><td></td>
         </tr>
@@ -410,6 +424,12 @@ const showLineWarehouseColumn = computed(() => isLinkedInbound.value
 const productSource = computed(() => isRawMaterial.value ? rawProducts.value : products.value)
 const showAttributeColumn = computed(() => productSource.value.some(item => item.attributeStockMerged === false)
   || form.items.some(row => row.variantId || row.variantName))
+const detailTableLayout = computed(() => isLinkedInbound.value ? {
+  storageKey: 'inventory-finished-inbound-entry-lines',
+  resizeMode: 'fit',
+  minWidth: 44,
+  structureKey: JSON.stringify([showAttributeColumn.value, showLineWarehouseColumn.value, ...form.items.map(row => row._key)])
+} : null)
 const activeStores = computed(() => filterActiveStores(stores.value))
 const selectedStore = computed(() => stores.value.find(item => String(item.id) === String(form.storeId)))
 const selectedStoreName = computed(() => selectedStore.value?.name || '')

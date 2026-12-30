@@ -919,7 +919,7 @@ def _serialize_item(row, default_warehouse_id=None, default_product_type=None):
 
 
 def _source_material_sheet(conn, receipt, source):
-    """Read-only source lines for this already-authorized receipt, not raw inventory access."""
+    """Read-only source sheet for this already-authorized receipt, not raw inventory access."""
     if not source or source['store_id'] != receipt['store_id'] or source['finished_inbound_id'] != receipt['id']:
         return None
     return {
@@ -927,6 +927,7 @@ def _source_material_sheet(conn, receipt, source):
         'storeId': source['store_id'], 'warehouseId': source['warehouse_id'], 'warehouseName': source['warehouse_name'],
         'finishedInboundId': source['finished_inbound_id'], 'voidedAt': source['voided_at'],
         'deleteRequestedAt': source['delete_requested_at'],
+        'remark': source['remark'] or '', 'createdBy': source['created_by'] or '', 'auditedBy': source['audited_by'] or '',
         'items': [dict(item) for item in conn.execute('''
             SELECT id, product_id AS productId, product_code AS productCode, product_name AS productName,
                    specification, variant_name AS variantName, unit, quantity, remark
@@ -963,7 +964,8 @@ def _serialize_document(conn, row, include_items=True, *, include_source_sheet=F
     source_outbound_no = document.pop('source_material_outbound_no', '')
     source_outbound = conn.execute(
         '''SELECT id, document_no, document_date, store_id, warehouse_id, warehouse_name,
-                  finished_inbound_id, delete_requested_at, voided_at FROM material_outbounds WHERE id = ?''',
+                  finished_inbound_id, delete_requested_at, voided_at, remark, created_by, audited_by
+           FROM material_outbounds WHERE id = ?''',
         (source_outbound_id,),
     ).fetchone() if source_outbound_id is not None else None
     document['sourceMaterialOutboundNo'] = source_outbound_no or (source_outbound['document_no'] if source_outbound else '')

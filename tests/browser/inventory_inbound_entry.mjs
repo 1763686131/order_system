@@ -144,6 +144,93 @@ const columnSettings = () => document.querySelector('.column-order-dialog')
 const pageHeading = () => document.querySelector('.inbound-entry-page h1')
 const sourcePanel = () => document.querySelector('.inbound-material-source')
 const sourceDetails = () => sourcePanel()?.querySelector('details.inbound-material-source__details')
+const sourceTable = () => sourceDetails()?.querySelector('.source-table')
+const sourceFooter = () => sourcePanel()?.querySelector('.source-footer')
+const sourceFooterFields = () => [...sourceFooter().children].map(field =>
+  [field.querySelector('dt').textContent.trim(), field.querySelector('dd').textContent.trim()])
+const detailTable = () => sheet()?.querySelector('.detail-table')
+const columnOf = (table, key) => table.tHead.querySelector('th[data-column-key="' + key + '"]')
+const layoutRow = (dialog, key) => dialog.querySelector('[data-column-order-key="' + key + '"]')
+const assertTableLayout = (table, order) => {
+  const keys = cells => Array.from(cells, cell => cell.dataset.columnKey)
+  same(keys(table.tHead.rows[0].cells), order, 'Table headings follow the configured order')
+  same(keys(table.querySelectorAll(':scope > colgroup > col')), order, 'Column definitions follow the configured order')
+  for (const row of table.tBodies[0].rows) same(keys(row.cells), order, 'Each detail row stays aligned with its heading')
+}
+const assertDetailFooter = (table, order) => {
+  const cells = [...table.tFoot.rows[0].cells]
+  const columnSpan = list => list.reduce((sum, cell) => sum + cell.colSpan, 0)
+  same(columnSpan(cells), order.length, 'The merged receipt footer covers the table exactly once')
+  for (const key of ['received-quantity', 'tax', 'total-amount']) {
+    const cell = cells.find(element => element.dataset.columnKey === key)
+    assert(cell, 'The receipt footer retains ' + key)
+    same(columnSpan(cells.slice(0, cells.indexOf(cell))), order.indexOf(key), 'The receipt footer stays beneath ' + key)
+    const columnBox = columnOf(table, key).getBoundingClientRect()
+    const cellBox = cell.getBoundingClientRect()
+    assert(Math.abs(columnBox.left - cellBox.left) < 2 && Math.abs(columnBox.width - cellBox.width) < 2,
+      'The receipt footer visually aligns with ' + key)
+  }
+}
+const dispatchPointer = (element, type, pointerId, options = {}) => element.dispatchEvent(new PointerEvent(type, {
+  bubbles: true, cancelable: true, pointerId, isPrimary: true, pointerType: window.innerWidth < 760 ? 'touch' : 'mouse', ...options
+}))
+const openTableLayout = (table, key) => {
+  columnOf(table, key).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2 }))
+  return waitFor(columnSettings, 'The shared column settings opens from the header')
+}
+const reorderTableColumn = async (dialog, moving, target, order, storageKey) => {
+  const bounds = layoutRow(dialog, target).getBoundingClientRect()
+  dispatchPointer(layoutRow(dialog, moving).querySelector('.column-order-grip'), 'pointerdown', 8, { button: 0 })
+  dispatchPointer(document, 'pointermove', 8, { clientX: bounds.left + 70, clientY: bounds.top + 6 })
+  dispatchPointer(document, 'pointerup', 8)
+  await nextTick()
+  same([...dialog.querySelectorAll('[data-column-order-key]')].map(row => row.dataset.columnOrderKey), order,
+    'Dragging the shared grip changes the draft column order')
+  await click('应用设置', dialog)
+  await waitFor(() => !columnSettings(), 'Applying the custom order closes the dialog')
+  same(JSON.parse(localStorage.getItem('table-column-order:' + storageKey)), order, 'Each table keeps its own stored order')
+}
+const resizeTableColumn = (table, key, delta, storageKey) => {
+  const header = columnOf(table, key)
+  const handle = header.querySelector('[role="separator"]')
+  assert(handle?.tabIndex === 0 && handle.getBoundingClientRect().width > 0, 'The shared resize handle is visible and focusable')
+  const { right, top, height, width } = header.getBoundingClientRect()
+  const tableWidth = table.getBoundingClientRect().width
+  dispatchPointer(handle, 'pointerdown', 9, { button: 0, clientX: right, clientY: top + height / 2 })
+  dispatchPointer(document, 'pointermove', 9, { clientX: right + delta })
+  dispatchPointer(document, 'pointerup', 9)
+  const adjustedWidth = header.getBoundingClientRect().width
+  assert(Math.sign(delta) * (adjustedWidth - width) > 12 && Math.abs(table.getBoundingClientRect().width - tableWidth) < 2,
+    'Dragging the header edge adjusts the column while keeping the table width')
+  const persisted = JSON.parse(localStorage.getItem('table-column-widths:' + storageKey))?.[key]
+  assert(Math.abs(persisted - adjustedWidth) < 2, 'The new column width is saved for this table')
+  return adjustedWidth
+}
+const assertSourceTracksWidth = async table => {
+  const scroller = table.parentElement
+  // A narrow viewport can reach the columns' combined minimum; keep this case above that floor.
+  if (scroller.clientWidth < 900) return false
+  const tableFits = () => scroller.scrollWidth <= scroller.clientWidth + 1 &&
+    Math.abs(scroller.clientWidth - table.getBoundingClientRect().width) < 2
+  const initialWidth = scroller.clientWidth
+  const product = columnOf(table, 'product')
+  const remark = columnOf(table, 'remark')
+  const productWidth = product.getBoundingClientRect().width
+  const remarkWidth = remark.getBoundingClientRect().width
+  assert(tableFits(), 'The source table fits its wrapper after a resize has been saved')
+  try {
+    scroller.style.width = (initialWidth - 100) + 'px'
+    await waitFor(() => tableFits() && remark.getBoundingClientRect().width < remarkWidth - 60,
+      'Narrowing the source wrapper must resize the remark column without horizontal overflow')
+    assert(Math.abs(product.getBoundingClientRect().width - productWidth) < 2,
+      'The user-adjusted product column keeps its width when the wrapper changes')
+  } finally {
+    scroller.style.removeProperty('width')
+  }
+  await waitFor(() => tableFits() && Math.abs(remark.getBoundingClientRect().width - remarkWidth) < 2,
+    'Widening the wrapper grows the source remark column to fill the available space again')
+  return true
+}
 const appearsAbove = (above, below) => above && below
   && (above.compareDocumentPosition(below) & Node.DOCUMENT_POSITION_FOLLOWING)
   && above.getBoundingClientRect().bottom <= below.getBoundingClientRect().top
@@ -214,8 +301,10 @@ const freeReceipt = { ...unpriced, id: 100, documentNo: 'RK20261228000100', audi
 const inboundDocs = [draft, legacyDraft, posted, purchased, completionDraft, withdrawn, reopened, unpriced, freeReceipt]
 const completionSource = {
   id: 315, storeId: 1, finishedInboundId: 95, documentDate: '2026-12-27', warehouseName: '原料仓',
+  remark: '来源出库单据备注\\n请核对原料批次', createdBy: '来源制单员', auditedBy: '来源审核员',
   items: [{ id: 500, productName: '测试原料', productCode: 'RM-050', specification: '25kg/袋',
-    variantName: 'A 型', quantity: 25.5, unit: '公斤', remark: '领料备注' }]
+    variantName: 'A 型', quantity: 25.5, unit: '公斤', remark: '领料备注' },
+  { id: 501, productName: '第二项原料', productCode: 'RM-051', quantity: 3, unit: '公斤' }]
 }
 const outbound = { id: 401, documentNo: 'CK20261228000401', status: 'posted', type: 'sales', warehouseId: 11,
   sourceMaterialOutboundNo: draft.sourceMaterialOutboundNo }
@@ -226,6 +315,7 @@ const editPermission = 'admin.inventory.stock_inbound.edit'
 const materialOutboundPermission = 'admin.route.inventory.material_outbounds'
 const originalPermissions = [listPermission, createPermission, 'admin.route.inventory.stock_out', 'admin.route.purchase.inbound',
   editPermission, materialOutboundPermission, 'admin.inventory.stock_inbound.export', 'admin.inventory.stock_outbound.export',
+  'admin.route.inventory.stocktakes', 'admin.route.inventory.transfers',
   'admin.inventory.stock_inbound.audit', 'admin.inventory.stock_inbound.cancel', 'admin.inventory.stock_inbound.restart',
   'admin.inventory.stock_inbound.delete', 'admin.inventory.stock_inbound.reverse_audit']
 const calls = []
@@ -344,6 +434,9 @@ try {
     document.querySelector('.header-page-title')?.textContent.trim().endsWith('产成品入库') &&
     recordsTable().getAttribute('aria-label')?.includes('产成品入库'),
     'Menu, header and accessible table label must show the renamed inbound page')
+  const inventoryMenu = inboundMenu().closest('.nav-submenu')
+  same([...inventoryMenu.querySelectorAll('.nav-sublabel')].map(item => item.textContent.trim()),
+    ['原材料出库', '产成品入库', '库存盘点', '仓库调拨', '出库记录'], 'Finished inbound immediately follows raw material outbound in the sidebar')
   assert(!button('新增原材料入库单') && !button('新增成品入库单'), 'Neither manual create action may appear even with create permission')
   const purchaseEntry = router.resolve('/admin/purchase/inbound/create')
   assert(purchaseEntry.name === 'admin-purchase-inbound-create' && !purchaseEntry.matched.at(-1)?.redirect,
@@ -561,7 +654,7 @@ try {
   const sourceField = field('原材料出库来源')
   assert(sourceField?.readOnly && sourceField.value === draft.sourceMaterialOutboundNo, 'Generated draft must show its read-only origin number')
   await waitFor(() => countRequests('get', '/material-outbounds/311'), 'Attempt to read source through the scoped route')
-  assert(sourcePanel()?.textContent.includes(draft.sourceMaterialOutboundNo) && !sourceDetails() && !sourcePanel().querySelector('a'),
+  assert(sourcePanel()?.textContent.includes(draft.sourceMaterialOutboundNo) && !sourceDetails() && !sourceFooter() && !sourcePanel().querySelector('a'),
     'An out-of-scope source must not expose details or a link')
   assert(sheet().querySelector('.quality-toggle').getAttribute('aria-expanded') === 'true' && sheet().textContent.includes('report.pdf'), 'Existing quality details and attachments must be visible')
   assert(!field('生产车间') && productTrigger(0).textContent.trim() === draft.items[0].name && sheet().textContent.includes('请复核成品数量'),
@@ -686,30 +779,99 @@ try {
     'Open the source details by default and keep the source number and specific original document link visible')
   assert(['测试原料', 'RM-050', '25kg/袋', 'A 型', '25.5 公斤', '领料备注']
     .every(value => materials.textContent.includes(value)), 'The expanded source displays raw materials without treating them as inbound product lines')
+  const expectedSourceFooter = [['单据备注', completionSource.remark], ['制单人', completionSource.createdBy], ['审核人', completionSource.auditedBy]]
+  same(columnOf(sourceTable(), 'remark').textContent.trim(), '行内备注', 'The source table labels its line remarks separately')
+  same(sourceTable().querySelector('tbody [data-column-key="remark"]').textContent.trim(), '领料备注', 'Each source line displays its own remark')
+  assert(appearsAbove(materials, sourceFooter()) && appearsAbove(sourceFooter(), pageHeading()),
+    'The source document footer is below the raw line table and above the finished receipt')
+  same(sourceFooterFields(), expectedSourceFooter, 'The source footer shows its full document remark, creator and reviewer')
+  same(field('单据备注').value, completionDraft.remark, 'The editable receipt keeps its own document remark')
+  const sourceLayoutKey = 'inventory-finished-inbound-source-lines'
+  const detailLayoutKey = 'inventory-finished-inbound-entry-lines'
+  const sourceIndex = sourceTable().tHead.rows[0].cells[0]
+  same(sourceIndex.textContent.trim(), '序号', 'The first source column is the line number')
+  const sourceOrder = ['index', 'remark', 'product', 'code', 'specification', 'attribute', 'quantity']
+  const detailOrder = ['selection', 'index', 'actions', 'received-quantity', 'product', 'model', 'unit', 'expected-quantity',
+    'bin', 'batch', 'unit-price', 'tax', 'total-amount', 'remark']
+  assertTableLayout(sourceTable(), ['index', 'product', 'code', 'specification', 'attribute', 'quantity', 'remark'])
+  const originalProductOrder = ['selection', 'index', 'actions', 'product', 'model', 'unit', 'expected-quantity', 'received-quantity',
+    'bin', 'batch', 'unit-price', 'tax', 'total-amount', 'remark']
+  assertTableLayout(detailTable(), originalProductOrder)
+  assertDetailFooter(detailTable(), originalProductOrder)
+  const sourceLayoutDialog = await openTableLayout(sourceTable(), 'product')
+  assert(layoutRow(sourceLayoutDialog, 'index')?.querySelector('.column-order-lock') && !sourceIndex.querySelector('[role="separator"]'),
+    'The source line number cannot be moved or resized')
+  await reorderTableColumn(sourceLayoutDialog, 'remark', 'product', sourceOrder, sourceLayoutKey)
+  assertTableLayout(sourceTable(), sourceOrder)
+  same([...sourceTable().tBodies[0].rows].map(row => row.cells[0].textContent.trim()), ['1', '2'],
+    'Source line numbers retain their order when sorting column positions')
+  const firstSourceRow = sourceTable().tBodies[0].rows[0]
+  same([firstSourceRow.cells[1], firstSourceRow.lastElementChild].map(cell => cell.textContent.trim()),
+    ['领料备注', '25.5 公斤'], 'Source quantity and remark stay attached to their headings')
+  const remarkHeader = columnOf(sourceTable(), 'remark')
+  const quantityHeader = columnOf(sourceTable(), 'quantity')
+  const sourceRemarkWidth = remarkHeader.getBoundingClientRect().width
+  const sourceQuantityWidth = quantityHeader.getBoundingClientRect().width
+  const sourceProductWidth = resizeTableColumn(sourceTable(), 'product', -20, sourceLayoutKey)
+  assert(remarkHeader.getBoundingClientRect().width > sourceRemarkWidth + 15
+    && Math.abs(quantityHeader.getBoundingClientRect().width - sourceQuantityWidth) < 2,
+    'The remark remains the flexible column even after moving it away from the end')
+  if (await assertSourceTracksWidth(sourceTable())) result.checks.push('source remarks fill the resized table wrapper without horizontal overflow')
+  assertTableLayout(detailTable(), originalProductOrder)
+  const detailLayoutDialog = await openTableLayout(detailTable(), 'product')
+  assert(detailOrder.slice(0, 3).every(key => layoutRow(detailLayoutDialog, key)?.querySelector('.column-order-lock')
+    && !columnOf(detailTable(), key).querySelector('[role="separator"]')), 'Selection, line number and actions stay fixed')
+  await reorderTableColumn(detailLayoutDialog, 'received-quantity', 'product', detailOrder, detailLayoutKey)
+  assertTableLayout(detailTable(), detailOrder)
+  assertDetailFooter(detailTable(), detailOrder)
+  assert(lines()[0].cells[3].contains(cellInput(0, '实收数量')) && lines()[0].cells[4].contains(productTrigger(0)),
+    'The product picker and received quantity input move with their editable cells')
+  const detailProductWidth = resizeTableColumn(detailTable(), 'product', -20, detailLayoutKey)
+  same(columnOf(sourceTable(), 'product').getBoundingClientRect().width, sourceProductWidth,
+    'Resizing the receipt does not change the independently configured source width')
+  await click('在第 1 行下方插入', sheet())
+  await click('删除第 2 行', sheet())
+  assertTableLayout(detailTable(), detailOrder)
+  assertDetailFooter(detailTable(), detailOrder)
   sourceSummary.click()
   assert(!materials.open, 'The initially open source can be collapsed')
+  same(sourceFooterFields(), expectedSourceFooter, 'Closing the line table does not hide the source document metadata')
   sourceSummary.click()
   assert(materials.open, 'A collapsed source can be opened again')
   const sourceRequestCount = countRequests('get', '/material-outbounds/315')
   setPermissions(originalPermissions.filter(permission => permission !== materialOutboundPermission), completionScopes)
   await waitFor(() => !sourceDetails(), 'Removing source permission must immediately hide privileged details')
-  assert(sourcePanel().textContent.includes(completionDraft.sourceMaterialOutboundNo) && !sourcePanel().querySelector('a') &&
+  assert(sourcePanel().textContent.includes(completionDraft.sourceMaterialOutboundNo) && !sourcePanel().querySelector('a') && !sourceFooter() &&
     !sourcePanel().textContent.includes('测试原料') && appearsAbove(sourcePanel(), pageHeading()) &&
     countRequests('get', '/material-outbounds/315') === sourceRequestCount, 'Without source access retain only the receipt’s source number')
   await router.push({ name: inboundRoute })
   await waitList()
 
-  inboundDocs.find(doc => doc.id === completionDraft.id).sourceMaterialOutbound = completionSource
+  inboundDocs.find(doc => doc.id === completionDraft.id).sourceMaterialOutbound = {
+    ...completionSource, items: completionSource.items.map(item => ({ ...item, remark: '' }))
+  }
   await router.push({ name: inboundEditRoute, params: { id: String(completionDraft.id) } })
   await waitEditor('Receipt editor with a projected source opens without raw scope')
   assert(sourceDetails()?.open && sourceDetails().textContent.includes('测试原料') && !sourcePanel().querySelector('a') &&
     countRequests('get', '/material-outbounds/315') === sourceRequestCount,
     'Receipt-scoped projection shows its expanded source even when the raw page is not readable')
+  assertTableLayout(sourceTable(), sourceOrder)
+  same(columnOf(sourceTable(), 'remark').textContent.trim(), '行内备注', 'The source keeps its remark column even when every line remark is empty')
+  same(sourceTable().querySelector('tbody [data-column-key="remark"]').textContent.trim(), '—', 'A blank line remark is not replaced with the document remark')
+  same(sourceFooterFields(), expectedSourceFooter, 'The receipt-scoped source projection supplies its footer without raw page access')
+  assertTableLayout(detailTable(), detailOrder)
+  assertDetailFooter(detailTable(), detailOrder)
+  assert(Math.abs(columnOf(sourceTable(), 'product').getBoundingClientRect().width - sourceProductWidth) < 2
+    && Math.abs(columnOf(detailTable(), 'product').getBoundingClientRect().width - detailProductWidth) < 2,
+    'Reopening the same receipt independently restores the source and detail widths')
+  result.checks.push('source and receipt table header settings, drag reorder and resize, aligned rows and totals, independent persisted layouts')
   await enter(field('单据日期'), '')
   await click('暂存草稿', sheet())
   await waitFor(() => sheet()?.textContent.includes('共享草稿已暂存') && !button('提交审核', sheet())?.disabled, 'Saving an omitted date keeps the draft')
   same([completionDraftPayload.documentDate, field('单据日期').value], ['', ''], 'A deliberately cleared date stays blank after server save')
   assert(sourceDetails()?.open && !sourcePanel().querySelector('a'), 'The authorized source remains visible if draft response omits the projection')
+  same(sourceFooterFields(), expectedSourceFooter, 'The authorized source footer also survives the draft save response')
+  result.checks.push('source line and document remarks, source creator and reviewer, receipt projection and access isolation')
   await click('提交审核', sheet())
   assert(!completionPayload && sheet().textContent.includes('请选择单据日期'), 'An intentionally blank date still blocks submission until selected')
   await enter(field('单据日期'), completionDraft.documentDate)
@@ -846,6 +1008,8 @@ try {
   }
   const lineWarehouses = () => reopened.items.map((_item, index) => cellInput(index, '明细仓库').value)
   await openReopened()
+  assertTableLayout(detailTable(), [...detailOrder, 'line-warehouse'])
+  assertDetailFooter(detailTable(), [...detailOrder, 'line-warehouse'])
   same(lineWarehouses(), ['', '14', '14', '12'], 'Distinct inherited warehouse assignments are visible, even if one became unavailable')
   assert(sheet().textContent.includes('单独指定的明细仓库保持不变'), 'The sheet explains how the target warehouse affects lines')
   same([...cellInput(1, '明细仓库').options].map(option => option.value), ['', '11', '14', '15'],

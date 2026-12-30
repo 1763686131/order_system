@@ -872,6 +872,11 @@ const allMenuItems = [
         permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.MATERIAL_OUTBOUNDS
       },
       {
+        label: '产成品入库',
+        path: finishedProductInboundPath,
+        permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.STOCK_IN
+      },
+      {
         label: '库存盘点',
         path: '/admin/inventory/stocktakes',
         permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.STOCKTAKES
@@ -880,11 +885,6 @@ const allMenuItems = [
         label: '仓库调拨',
         path: '/admin/inventory/transfers',
         permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.TRANSFERS
-      },
-      {
-        label: '产成品入库',
-        path: finishedProductInboundPath,
-        permission: ADMIN_ROUTE_BRANCH_PERMISSIONS.INVENTORY.STOCK_IN
       },
       {
         label: '出库记录',
