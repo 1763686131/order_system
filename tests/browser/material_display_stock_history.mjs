@@ -113,10 +113,10 @@ const record = (id, documentNo, status, items) => ({
 let recordData = [
   { ...record(1, 'HISTORY', 'reviewed', [item(20, 100, 80, 1), item(30, 80, 50, 2)]),
     finishedInboundId: 10, finishedInboundNo: 'RK10', finishedInboundStatus: 'draft', finishedInboundNeedsCompletion: true,
-    finishedProductName: 'Legacy produced product', producedQuantity: 800 },
+    source: 'touch', touchProducedQuantity: null, finishedProductName: 'Legacy produced product', producedQuantity: 800, actualProducedQuantity: 700 },
   { ...record(2, 'ZERO', 'posted', [item(100, 100, 0)]), finishedLinked: false },
   record(3, 'LEGACY', 'reviewed', [item(20, null, null)]),
-  record(4, 'EMPTY-SNAPSHOT', 'reviewed', [item(20, '', '')]),
+  { ...record(4, 'EMPTY-SNAPSHOT', 'reviewed', [item(20, '', '')]), source: 'touch', touchProducedQuantity: 0 },
   { ...record(5, 'DRAFT-OLDER', 'draft', [{ ...item(10), remark: '蓝色批次' }]), source: 'touch', remark: '白管', touchProducedQuantity: 25.5 },
   { ...record(6, 'DRAFT-NEWER', 'draft', [item(15)]), source: 'touch', touchProducedQuantity: 5.25 }
 ]
@@ -234,6 +234,7 @@ const mount = async () => {
 const card = documentNo => [...document.querySelectorAll('.material-card')].find(element =>
   element.querySelector('.card-document-no').textContent.trim() === documentNo
 )
+const productionEstimate = documentNo => card(documentNo)?.querySelector('.production-estimate strong')?.textContent.trim().replace(/\\s+/g, ' ')
 const balance = documentNo => card(documentNo).querySelector('.stock-balance strong').firstChild.textContent.trim()
 const refresh = async () => { await display.refresh(); await nextTick() }
 const assertHistory = () => {
@@ -247,17 +248,27 @@ const assertHistory = () => {
 try {
   await mount()
   assertHistory()
-  assert(card('HISTORY-01').textContent.includes('成品单待补齐') && card('HISTORY-01').textContent.includes('RK10'), 'Touch list shows only the linked receipt progress and number')
-  assert(!card('HISTORY-01').textContent.includes('Legacy produced product') && !card('HISTORY-01').textContent.includes('800'), 'Touch list does not mistake legacy declarations for received inventory')
-  assert(card('ZERO').textContent.includes('仅原料出库'), 'An unlinked reviewed document shows raw-only progress')
-  assert(card('DRAFT-OLDER').querySelector('.raw-remark').textContent.trim() === '白管、蓝色批次｜预计成品数量：25.5 kg', 'Touch records preserve header and line remarks with the estimated output quantity')
-  assert(card('DRAFT-NEWER').querySelector('.raw-remark').textContent.trim() === '预计成品数量：5.25 kg', 'A blank ordinary remark still shows the estimated output quantity')
-  recordData = recordData.map(row => row.id === 1 ? { ...row, finishedInboundNeedsCompletion: false } : row)
+  assert([...document.querySelectorAll('.material-card')].every(element =>
+    element.querySelector('.production-estimate .column-label')?.textContent.trim() === '预计成品数量'
+    && !element.querySelector('.raw-remark, .inbound-progress')), 'Touch cards show a dedicated estimate column instead of the remark and receipt progress')
+  assert(productionEstimate('DRAFT-OLDER') === '25.5 kg' && productionEstimate('DRAFT-NEWER') === '5.25 kg',
+    'Recorded decimal estimates are shown in kilograms whether or not the outbound has a remark')
+  assert(!['白管', '蓝色批次'].some(text => card('DRAFT-OLDER').textContent.includes(text)), 'Neither the document remark nor the line remark is shown in the touch card')
+  assert(productionEstimate('EMPTY-SNAPSHOT') === '0 kg' && productionEstimate('ZERO') === '—'
+    && productionEstimate('HISTORY-01') === '—' && productionEstimate('HISTORY-02') === '—',
+    'An explicit estimate of zero is distinct from a missing estimate, including on old linked records')
+  assert(!['成品单待补齐', 'RK10', 'Legacy produced product', '800', '700'].some(text => card('HISTORY-01').textContent.includes(text)),
+    'Receipt status, number, product and legacy or actual quantities must not replace the estimate')
+  recordData = recordData.map(row => row.id === 6 ? { ...row, touchProducedQuantity: 0.0001 } : row)
   materialEvents.dispatchEvent(new Event('material-outbound-change'))
-  await waitFor(() => card('HISTORY-01').textContent.includes('成品单待审核'), 'Realtime events show when the finished receipt is ready for audit')
-  recordData = recordData.map(row => row.id === 1 ? { ...row, finishedInboundStatus: 'reviewed' } : row)
+  await waitFor(() => productionEstimate('DRAFT-NEWER') === '0.0001 kg', 'Realtime updates show a small positive estimate without rounding to zero')
+  recordData = recordData.map(row => row.id === 1 ? {
+    ...row, finishedInboundStatus: 'reviewed', finishedInboundNeedsCompletion: false, touchProducedQuantity: 31.2
+  } : row)
   materialEvents.dispatchEvent(new Event('material-outbound-change'))
-  await waitFor(() => card('HISTORY-01').textContent.includes('成品入库已审核'), 'Realtime events show when the finished receipt has been audited')
+  await waitFor(() => productionEstimate('HISTORY-01') === '31.2 kg' && productionEstimate('HISTORY-02') === '31.2 kg',
+    'All lines on a reviewed document show the saved estimate, not the audited finished quantity')
+  assert(!card('HISTORY-01').textContent.includes('成品入库已审核'), 'A receipt status change does not bring back the old progress column')
   assert(balance('DRAFT-NEWER') === '485' && balance('DRAFT-OLDER') === '475', 'Draft balances must still use live stock and pending deductions')
   liveStock = 750
   await refresh()
@@ -725,7 +736,7 @@ try {
   assert(archived.textContent.includes('不可重新启用') && archived.textContent.includes('RK00053') && !button('重新启用', archived), 'The archived document remains linked but cannot be restarted')
   assert([...document.querySelectorAll('tr.record-row')].find(row => row.textContent.includes('CONFIRMED-ZERO'))?.textContent.includes('已审核 · 零入库'), 'An approved zero receipt is distinguishable from pending forms')
   assert(result.errors.length === 0, 'Rendering and refresh must not report runtime errors')
-  result.checks = ['per-line snapshots', 'zero balance', 'missing legacy history', 'live draft estimates', 'stock changes', 'remount', 'live stock unavailable', 'reverse and re-audit', 'filtered history', 'read-only finished receipt progress', 'live receipt progress', 'touch optional estimate keypad and remarks', 'outbound list column order and width survive filtering and remount', 'inline admin purpose-based create and edit', 'shared outbound layout, six-row grid and empty validation', 'button-free header access and outbound column drag, aligned totals and restored layout', 'filled-row selection, bulk removal and unit totals', 'unsaved navigation', 'scoped admin catalog, attribute stock and one warehouse', 'locked source store', 'explicit purpose for both audit branches', 'latest audit snapshot and conflict reconfirmation', 'permission-gated receipt link', 'touch draft estimate editing and permissions', 'deletion rejection and archive trail', 'approved zero receipt']
+  result.checks = ['per-line snapshots', 'zero balance', 'missing legacy history', 'live draft estimates', 'stock changes', 'remount', 'live stock unavailable', 'reverse and re-audit', 'filtered history', 'touch cards show saved estimates only, without remarks or finished receipt progress', 'live estimate updates preserve small quantities and distinguish zero from missing values', 'touch optional estimate keypad and remarks', 'outbound list column order and width survive filtering and remount', 'inline admin purpose-based create and edit', 'shared outbound layout, six-row grid and empty validation', 'button-free header access and outbound column drag, aligned totals and restored layout', 'filled-row selection, bulk removal and unit totals', 'unsaved navigation', 'scoped admin catalog, attribute stock and one warehouse', 'locked source store', 'explicit purpose for both audit branches', 'latest audit snapshot and conflict reconfirmation', 'permission-gated receipt link', 'touch draft estimate editing and permissions', 'deletion rejection and archive trail', 'approved zero receipt']
   result.pass = true
 } catch (error) {
   result.errors.push(String(error.stack || error))

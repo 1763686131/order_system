@@ -39,12 +39,6 @@
             <div class="material-name">
               <span class="column-label">{{ record.displayItem?.productCode || '原材料' }}</span>
               <strong>{{ record.displayItem?.productName || '-' }}</strong>
-              <small
-                v-if="record.displayRemark"
-                class="raw-remark"
-                :class="{ 'includes-produced-quantity': record.includesProducedQuantity }"
-                :title="record.displayRemark"
-              >{{ record.displayRemark }}</small>
             </div>
 
             <div class="quantity-block used">
@@ -55,10 +49,12 @@
               </strong>
             </div>
 
-            <div class="inbound-progress">
-              <span class="column-label">成品入库进度</span>
-              <strong>{{ finishedInboundProgress(record) }}</strong>
-              <small v-if="relatedFinishedInboundNo(record)">{{ relatedFinishedInboundNo(record) }}</small>
+            <div class="quantity-block production-estimate">
+              <span class="column-label">预计成品数量</span>
+              <strong>
+                {{ record.displayProducedQuantity || '—' }}
+                <small v-if="record.displayProducedQuantity">kg</small>
+              </strong>
             </div>
 
             <div class="record-creator">
@@ -86,8 +82,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import request from '@/api/request'
-import { touchProducedQuantityRemark } from '@/utils/materialOutboundRemark'
-import { finishedInboundProgress, relatedFinishedInboundNo } from '@/utils/materialOutboundStatus'
+import { formatProductionInboundQuantity } from '@/utils/productionInboundWorkflow'
 
 const loading = ref(false)
 const loadError = ref('')
@@ -170,14 +165,11 @@ const materialDisplayRecords = computed(() => records.value
 
   const isMultiItem = allItems.length > 1
   const parentDocumentNo = record.documentNo || '-'
-  const producedQuantityRemark = touchProducedQuantityRemark(record.touchProducedQuantity)
+  const displayProducedQuantity = formatProductionInboundQuantity(record.touchProducedQuantity, '')
 
   return items.map((item, index) => {
     const lineNo = Number(item?.lineNo) > 0 ? Number(item.lineNo) : index + 1
     const lineSuffix = String(lineNo).padStart(2, '0')
-    const remark = producedQuantityRemark
-      ? [...new Set([record.remark, item?.remark].map(value => String(value || '').trim()).filter(Boolean))].join('、')
-      : (item?.remark || record.remark)
 
     return {
       ...record,
@@ -187,8 +179,7 @@ const materialDisplayRecords = computed(() => records.value
         : parentDocumentNo,
       parentDocumentNo,
       displayItem: item,
-      displayRemark: [remark, producedQuantityRemark].filter(Boolean).join('｜'),
-      includesProducedQuantity: Boolean(producedQuantityRemark),
+      displayProducedQuantity,
       displayQuantity: item?.quantity ?? record.totalQuantity,
       lineNo,
       itemCount: allItems.length,
@@ -697,18 +688,6 @@ defineExpose({ refresh: fetchRecords })
   overflow-wrap: anywhere;
 }
 
-.raw-remark {
-  overflow: hidden;
-  color: #667085;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.raw-remark.includes-produced-quantity {
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-
 .quantity-block strong {
   color: #e5487b;
   font-size: 22px;
@@ -738,15 +717,9 @@ defineExpose({ refresh: fetchRecords })
   font-size: 12px;
 }
 
-.inbound-progress strong {
-  color: #344054;
-  font-size: 16px;
-  overflow-wrap: anywhere;
-}
-
-.inbound-progress small {
-  color: #667085;
-  overflow-wrap: anywhere;
+.production-estimate strong {
+  color: #172033;
+  font-variant-numeric: tabular-nums;
 }
 
 .creator-value {
