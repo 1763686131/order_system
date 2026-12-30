@@ -12,6 +12,7 @@
     close-label="关闭出库单"
     detail-label="原材料出库明细"
     :detail-min-width="showAttributeColumn ? 1020 : 900"
+    :detail-table-layout="detailTableLayout"
     @close="requestClose"
     @submit="submitChanges"
   >
@@ -133,8 +134,16 @@
     </template>
     <template #detail>
       <colgroup>
-        <col class="check-col" /><col class="index-col" /><col class="action-col" /><col class="material-col" /><col class="model-col" />
-        <col v-if="showAttributeColumn" class="variant-col" /><col class="unit-col" /><col class="stock-col" /><col class="quantity-col" /><col />
+        <col class="check-col" data-column-key="selection" data-column-fixed="start" data-column-hideable="false" data-resizable="false" />
+        <col class="index-col" data-column-key="index" data-column-fixed="start" data-column-hideable="false" data-resizable="false" />
+        <col class="action-col" data-column-key="actions" data-column-fixed="start" data-column-hideable="false" data-resizable="false" />
+        <col class="material-col" data-column-key="material" data-column-hideable="false" data-min-width="114" />
+        <col class="model-col" data-column-key="model" data-column-hideable="false" data-min-width="68" />
+        <col v-if="showAttributeColumn" class="variant-col" data-column-key="attribute" data-column-hideable="false" data-min-width="88" />
+        <col class="unit-col" data-column-key="unit" data-column-hideable="false" />
+        <col class="stock-col" data-column-key="stock" data-column-hideable="false" data-min-width="78" />
+        <col class="quantity-col" data-column-key="quantity" data-column-hideable="false" data-min-width="88" />
+        <col data-column-key="remark" data-column-hideable="false" data-min-width="68" />
       </colgroup>
       <thead>
         <tr>
@@ -340,6 +349,12 @@ const activeRow = computed(() => rowForPickerKey(activePickerKey.value))
 const productMap = computed(() => new Map(products.value.map(product => [String(product.id), product])))
 const showAttributeColumn = computed(() => products.value.some(product => product.attributeStockMerged === false)
   || rows.value.some(row => row.variantId))
+const detailTableLayout = computed(() => ({
+  storageKey: 'inventory-material-outbound-entry-lines',
+  resizeMode: 'fit',
+  minWidth: 46,
+  structureKey: JSON.stringify([showAttributeColumn.value, ...rows.value.map(row => row.key)])
+}))
 
 const parseIds = value => {
   if (Array.isArray(value)) return value

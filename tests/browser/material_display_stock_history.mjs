@@ -25,6 +25,7 @@ import MaterialDisplay from '/src/views/front/MaterialDisplay.vue'
 import UploadMaterialModal from '/src/components/front/UploadMaterialModal.vue'
 import MaterialOutboundList from '/src/views/admin/products/MaterialOutboundList.vue'
 import MaterialOutboundEntry from '/src/views/admin/inventory/MaterialOutboundEntry.vue'
+import '/src/assets/styles/resizable-columns.css'
 import { useUserStore } from '/src/stores/user.js'
 import request from '/src/api/request.js'
 
@@ -52,6 +53,53 @@ const setValue = async (element, value, event = 'input') => {
   element.value = value
   element.dispatchEvent(new Event(event, { bubbles: true }))
   await nextTick()
+}
+const hasColumnButton = root => [...root.querySelectorAll('button')].some(element =>
+  [element.textContent.trim(), element.getAttribute('aria-label')].includes('列设置'))
+const columnKeys = cells => Array.from(cells, cell => cell.dataset.columnKey).join()
+const columnHeader = (table, key) => table.tHead.querySelector('[data-column-key="' + key + '"]')
+const assertColumnLayout = (table, columns) => {
+  const expected = columns.join()
+  assert(columnKeys(table.tHead.rows[0].cells) === expected
+    && columnKeys(table.querySelectorAll(':scope > colgroup > col')) === expected
+    && [...table.tBodies[0].rows].every(row => columnKeys(row.cells) === expected),
+    'Outbound header, colgroup and body rows must share the column order')
+}
+const settingsRows = dialog => [...dialog.querySelectorAll('[data-column-order-key]')]
+const openColumnDialog = (table, key) => {
+  columnHeader(table, key).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2 }))
+  return waitFor(() => document.querySelector('.column-order-dialog'), 'Double-clicking a header opens the shared column settings')
+}
+const sendPointer = (target, type, pointerId, options = {}) => target.dispatchEvent(new PointerEvent(type, {
+  bubbles: true, cancelable: true, pointerId, isPrimary: true, ...options
+}))
+const dragColumnBefore = async (dialog, key, before, columns, storageKey) => {
+  const row = column => dialog.querySelector('[data-column-order-key="' + column + '"]')
+  const target = row(before).getBoundingClientRect()
+  sendPointer(row(key).querySelector('.column-order-grip'), 'pointerdown', 5, { button: 0 })
+  sendPointer(document, 'pointermove', 5, { clientX: target.left + 80, clientY: target.top + 5 })
+  sendPointer(document, 'pointerup', 5)
+  await waitFor(() => settingsRows(dialog).map(line => line.dataset.columnOrderKey).join() === columns.join(),
+    'Dragging the column grip changes the draft order')
+  dialog.querySelector('.column-order-apply').click()
+  await waitFor(() => !document.querySelector('.column-order-dialog'), 'Column settings closes after applying the order')
+  assert(JSON.parse(localStorage.getItem('table-column-order:' + storageKey))?.join() === columns.join(),
+    'Applying column order saves the preferences for this table')
+}
+const dragColumnEdge = (table, key, storageKey) => {
+  const header = columnHeader(table, key)
+  const handle = header.querySelector('.table-column-resize-handle:not(.is-left)')
+  assert(handle?.tabIndex === 0 && handle.getBoundingClientRect().width > 0, 'A header edge has a usable shared resize handle')
+  const original = header.getBoundingClientRect()
+  const tableWidth = table.getBoundingClientRect().width
+  sendPointer(handle, 'pointerdown', 7, { button: 0, clientX: original.right, clientY: original.top + original.height / 2 })
+  sendPointer(document, 'pointermove', 7, { clientX: original.right + 28 })
+  sendPointer(document, 'pointerup', 7)
+  const savedWidth = header.getBoundingClientRect().width
+  assert(savedWidth > original.width + 12 && Math.abs(table.getBoundingClientRect().width - tableWidth) < 2
+    && JSON.parse(localStorage.getItem('table-column-widths:' + storageKey))?.[key] > original.width,
+    'Dragging a header edge persists its width without expanding the whole table')
+  return savedWidth
 }
 const item = (quantity, stockBefore, stockAfter, lineNo = 1) => ({
   productId: 1, productCode: 'M1', productName: 'Test material', unit: 'kg',
@@ -331,6 +379,38 @@ try {
     'admin.inventory.material_outbound.delete_approve', 'admin.inventory.material_outbound.restart', 'admin.route.inventory.stock_in'
   ] })
   app.mount('#app')
+  const listTable = () => document.querySelector('[aria-label="原材料出库记录表格"] .workbench-table')
+  const list = await waitFor(listTable, 'Admin outbound list loads')
+  const listLayoutKey = 'inventory-material-outbound-list'
+  const listColumns = ['selection', 'document', 'material', 'location', 'quantity', 'finished-inbound', 'remark', 'status', 'actions']
+  const reorderedListColumns = ['selection', 'document', 'quantity', 'material', 'location', 'finished-inbound', 'remark', 'status', 'actions']
+  assert(!hasColumnButton(document) && list.classList.contains('resizable-columns-table')
+    && list.classList.contains('table-layout-reorderable'), 'The outbound list uses shared layout without a column settings button')
+  assertColumnLayout(list, listColumns)
+  const listDialog = await openColumnDialog(list, 'quantity')
+  assert(settingsRows(listDialog).length === listColumns.length && ['selection', 'actions'].every(key =>
+    listDialog.querySelector('[data-column-order-key="' + key + '"] .column-order-lock')
+    && !columnHeader(list, key).querySelector('.table-column-resize-handle')), 'The list selection and actions keep their position and width')
+  await dragColumnBefore(listDialog, 'quantity', 'material', reorderedListColumns, listLayoutKey)
+  assertColumnLayout(list, reorderedListColumns)
+  const listWidth = dragColumnEdge(list, 'material', listLayoutKey)
+  const listSearch = document.querySelector('[aria-label="搜索原材料出库单"]')
+  await setValue(listSearch, 'no-matching-outbound')
+  assert(!listTable() && document.body.textContent.includes('暂无匹配的原材料出库记录'), 'List filtering still shows the empty state')
+  await setValue(listSearch, 'ADMIN-RAW-ONLY')
+  const filteredList = await waitFor(listTable, 'A matching record recreates the outbound table')
+  assertColumnLayout(filteredList, reorderedListColumns)
+  const rawOnlyLink = button('ADMIN-RAW-ONLY', filteredList)
+  const filteredRow = rawOnlyLink?.closest('tr')
+  assert(filteredList.tBodies[0].rows.length === 1 && filteredRow?.cells[1].contains(rawOnlyLink)
+    && filteredRow.cells[2].matches('.quantity') && filteredRow.cells[2].textContent.includes('5')
+    && Math.abs(columnHeader(filteredList, 'material').getBoundingClientRect().width - listWidth) < 2,
+    'After filtering, the real row cells and widths are restored in the saved order')
+  rawOnlyLink.click()
+  const filteredDetail = await waitFor(() => document.querySelector('#outboundDetailTitle')?.closest('.detail-modal'), 'A reordered document link still opens detail')
+  assert(filteredDetail.querySelector('#outboundDetailTitle').textContent.trim() === 'ADMIN-RAW-ONLY', 'Detail opens the filtered record')
+  button('关闭', filteredDetail).click()
+  await setValue(listSearch, '')
   const findEditor = saveText => {
     const form = document.querySelector('form.inventory-document-editor.material-outbound-editor')
     return form && button(saveText, form) ? form : null
@@ -352,6 +432,10 @@ try {
   const discard = await waitFor(() => abandonedForm.querySelector('dialog[open]'), 'Closing the header warns about unsaved changes')
   button('放弃修改', discard).click()
   await waitFor(() => router.currentRoute.value.path === listPath, 'Discard returns to the outbound list')
+  const reopenedList = await waitFor(listTable, 'The outbound list remounts after closing the entry form')
+  assertColumnLayout(reopenedList, reorderedListColumns)
+  assert(Math.abs(columnHeader(reopenedList, 'material').getBoundingClientRect().width - listWidth) < 2,
+    'The list restores its saved column width after returning from the entry form')
   const form = await openCreate()
   assert(router.currentRoute.value.path === listPath + '/new' && form.closest('#app')
     && !form.closest('[aria-modal="true"]') && !document.querySelector('.detail-modal'), 'Create is a standalone inline editor')
@@ -407,6 +491,39 @@ try {
   await setValue(warehouse, 2, 'change')
   assert(stockCell.textContent.trim() === '90' && row.textContent.includes('备用原料仓')
     && form.querySelectorAll('[aria-label="出库仓库"]').length === 1, 'The one document warehouse controls every detail row')
+  const quantity = row.querySelector('[aria-label$="出库数量"]')
+  await setValue(quantity, 25)
+  await setValue(row.querySelector('[aria-label$="原材料行备注"]'), '蓝色批次')
+  const table = form.querySelector('.detail-table')
+  const layoutKey = 'inventory-material-outbound-entry-lines'
+  const defaultColumns = ['selection', 'index', 'actions', 'material', 'model', 'attribute', 'unit', 'stock', 'quantity', 'remark']
+  const reorderedColumns = ['selection', 'index', 'actions', 'quantity', 'material', 'model', 'attribute', 'unit', 'stock', 'remark']
+  const assertLineLayout = (detail, columns) => {
+    assertColumnLayout(detail, columns)
+    const footer = [...detail.tFoot.rows[0].cells]
+    const quantityTotal = detail.tFoot.querySelector('.quantity-total')
+    const headerBounds = columnHeader(detail, 'quantity').getBoundingClientRect()
+    const totalBounds = quantityTotal.getBoundingClientRect()
+    assert(footer.slice(0, footer.indexOf(quantityTotal)).reduce((sum, cell) => sum + cell.colSpan, 0) === columns.indexOf('quantity')
+      && footer.reduce((sum, cell) => sum + cell.colSpan, 0) === columns.length
+      && Math.abs(totalBounds.left - headerBounds.left) < 2 && Math.abs(totalBounds.width - headerBounds.width) < 2,
+      'The quantity total stays under its header when the merged footer moves')
+  }
+  assertLineLayout(table, defaultColumns)
+  assert(!hasColumnButton(form) && table.classList.contains('resizable-columns-table') && table.classList.contains('table-layout-reorderable')
+    && defaultColumns.slice(0, 3).every(key => !columnHeader(table, key).querySelector('.table-column-resize-handle')),
+    'The detail table uses shared layout without a button and keeps the first three column widths fixed')
+  const settingsDialog = await openColumnDialog(table, 'quantity')
+  const detailSettingsRows = settingsRows(settingsDialog)
+  assert(detailSettingsRows.length === defaultColumns.length
+    && detailSettingsRows.slice(0, 3).every((line, index) => line.dataset.columnOrderKey === defaultColumns[index] && line.querySelector('.column-order-lock'))
+    && detailSettingsRows.every(line => line.querySelector('[role="switch"]')?.disabled),
+    'Row controls stay pinned and outbound fields cannot be hidden')
+  await dragColumnBefore(settingsDialog, 'quantity', 'material', reorderedColumns, layoutKey)
+  assertLineLayout(table, reorderedColumns)
+  assert(row.cells[3].contains(quantity) && quantity.value === '25' && totalText('.quantity-total') === '25kg',
+    'Applying a column order preserves the filled row')
+  const savedWidth = dragColumnEdge(table, 'material', layoutKey)
   const initialRows = form.querySelectorAll('tbody tr').length
   row.querySelector('[aria-label="在第 1 行下方插入"]').click()
   await nextTick()
@@ -414,8 +531,7 @@ try {
   form.querySelector('[aria-label="删除第 2 行"]').click()
   await nextTick()
   assert(form.querySelectorAll('tbody tr').length === initialRows, 'Inserted blank row can be removed')
-  await setValue(row.querySelector('[aria-label$="出库数量"]'), 25)
-  await setValue(row.querySelector('[aria-label$="原材料行备注"]'), '蓝色批次')
+  assertLineLayout(table, reorderedColumns)
   const secondRow = rows()[1]
   secondRow.querySelector('[data-outbound-product-key]').click()
   const secondProduct = await waitFor(() => [...document.querySelectorAll('.inventory-document-picker [data-picker-option]')]
@@ -465,6 +581,17 @@ try {
   assert(locked.disabled && locked.value === '1', 'The original store is locked when a finished receipt has been linked')
   assert(editForm.querySelector('[aria-label="单据日期"]').value === '2026-11-13'
     && editForm.querySelector('[aria-label$="出库数量"]').value === '20', 'The editor preloads the draft date and raw quantity')
+  const editTable = editForm.querySelector('.detail-table')
+  await waitFor(() => columnHeader(editTable, 'attribute'), 'Edit loads the attribute column')
+  assertLineLayout(editTable, reorderedColumns)
+  assert(Math.abs(columnHeader(editTable, 'material').getBoundingClientRect().width - savedWidth) < 2,
+    'Reopening an outbound restores the adjusted width along with the saved order')
+  editTable.tHead.focus()
+  assert(!hasColumnButton(editForm) && document.activeElement === editTable.tHead, 'The edit table header is focusable without a settings button')
+  editTable.tHead.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  const keyboardDialog = await waitFor(() => document.querySelector('.column-order-dialog'), 'Enter on the detail header opens column settings')
+  keyboardDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  await waitFor(() => !document.querySelector('.column-order-dialog'), 'Escape closes the column settings dialog')
   assert(!editForm.querySelector(producedEditor) && editForm.querySelector('[aria-label="出库用途"]').value === 'production', 'Admin drafts retain their saved purpose; only touch drafts can edit the estimate')
   await setValue(editForm.querySelector('[aria-label="单据日期"]'), '2026-11-17')
   button('保存修改', editForm).click()
@@ -598,7 +725,7 @@ try {
   assert(archived.textContent.includes('不可重新启用') && archived.textContent.includes('RK00053') && !button('重新启用', archived), 'The archived document remains linked but cannot be restarted')
   assert([...document.querySelectorAll('tr.record-row')].find(row => row.textContent.includes('CONFIRMED-ZERO'))?.textContent.includes('已审核 · 零入库'), 'An approved zero receipt is distinguishable from pending forms')
   assert(result.errors.length === 0, 'Rendering and refresh must not report runtime errors')
-  result.checks = ['per-line snapshots', 'zero balance', 'missing legacy history', 'live draft estimates', 'stock changes', 'remount', 'live stock unavailable', 'reverse and re-audit', 'filtered history', 'read-only finished receipt progress', 'live receipt progress', 'touch optional estimate keypad and remarks', 'inline admin purpose-based create and edit', 'shared outbound layout, six-row grid and empty validation', 'filled-row selection, bulk removal and unit totals', 'unsaved navigation', 'scoped admin catalog, attribute stock and one warehouse', 'locked source store', 'explicit purpose for both audit branches', 'latest audit snapshot and conflict reconfirmation', 'permission-gated receipt link', 'touch draft estimate editing and permissions', 'deletion rejection and archive trail', 'approved zero receipt']
+  result.checks = ['per-line snapshots', 'zero balance', 'missing legacy history', 'live draft estimates', 'stock changes', 'remount', 'live stock unavailable', 'reverse and re-audit', 'filtered history', 'read-only finished receipt progress', 'live receipt progress', 'touch optional estimate keypad and remarks', 'outbound list column order and width survive filtering and remount', 'inline admin purpose-based create and edit', 'shared outbound layout, six-row grid and empty validation', 'button-free header access and outbound column drag, aligned totals and restored layout', 'filled-row selection, bulk removal and unit totals', 'unsaved navigation', 'scoped admin catalog, attribute stock and one warehouse', 'locked source store', 'explicit purpose for both audit branches', 'latest audit snapshot and conflict reconfirmation', 'permission-gated receipt link', 'touch draft estimate editing and permissions', 'deletion rejection and archive trail', 'approved zero receipt']
   result.pass = true
 } catch (error) {
   result.errors.push(String(error.stack || error))

@@ -148,7 +148,18 @@
       </p>
 
       <div v-if="!loading && filteredRecords.length" class="table-scroll workbench-table-scroll" role="region" aria-label="原材料出库记录表格" tabindex="0">
-        <table class="workbench-table">
+        <table v-table-layout="recordTableLayout" class="workbench-table" aria-label="原材料出库记录">
+          <colgroup>
+            <col data-column-key="selection" data-column-fixed="start" data-column-hideable="false" data-resizable="false" />
+            <col data-column-key="document" data-column-hideable="false" data-min-width="110" />
+            <col data-column-key="material" data-column-hideable="false" data-min-width="80" />
+            <col data-column-key="location" data-column-hideable="false" data-min-width="80" />
+            <col data-column-key="quantity" data-column-hideable="false" />
+            <col data-column-key="finished-inbound" data-column-hideable="false" data-min-width="94" />
+            <col data-column-key="remark" data-column-hideable="false" data-min-width="44" />
+            <col data-column-key="status" data-column-hideable="false" data-min-width="84" />
+            <col data-column-key="actions" data-column-fixed="end" data-column-hideable="false" data-resizable="false" />
+          </colgroup>
           <thead>
             <tr>
               <th class="selection-column" scope="col">
@@ -161,13 +172,13 @@
                   @change="toggleAll($event.target.checked)"
                 />
               </th>
-              <th class="document-column" scope="col">出库单号 / 录入</th>
-              <th class="material-column" scope="col">原材料</th>
-              <th class="location-column" scope="col">门店 / 仓库</th>
-              <th class="quantity-column number" scope="col">出库数量</th>
-              <th class="finished-column" scope="col">成品入库进度</th>
+              <th scope="col">出库单号 / 录入</th>
+              <th scope="col">原材料</th>
+              <th scope="col">门店 / 仓库</th>
+              <th class="number" scope="col">出库数量</th>
+              <th scope="col">成品入库进度</th>
               <th scope="col">备注</th>
-              <th class="status-column" scope="col">状态 / 审核</th>
+              <th scope="col">状态 / 审核</th>
               <th class="actions-column" scope="col">操作</th>
             </tr>
           </thead>
@@ -685,6 +696,7 @@ import { MoveHorizontal, Plus, RefreshCw, RotateCcw, Search, Settings2, X } from
 import { useRoute, useRouter } from 'vue-router'
 import request from '@/api/request'
 import InventoryWorkbenchHeader from '@/components/admin/inventory/InventoryWorkbenchHeader.vue'
+import vTableLayout from '@/directives/tableLayout'
 import { useUserStore } from '@/stores/user'
 import { touchProducedQuantityRemark } from '@/utils/materialOutboundRemark'
 import { finishedInboundProgress, isOutboundPurpose, isPostedOutbound, outboundPurposeLabel, outboundPurposes, relatedFinishedInboundNo } from '@/utils/materialOutboundStatus'
@@ -843,6 +855,12 @@ const filteredRecords = computed(() => (
     ? recordsMatchingFilters.value
     : recordsMatchingFilters.value.filter(record => displayStatus(record) === filters.status)
 ))
+const recordTableLayout = computed(() => ({
+  storageKey: 'inventory-material-outbound-list',
+  resizeMode: 'fit',
+  minWidth: 64,
+  structureKey: JSON.stringify(filteredRecords.value.map(record => record.id))
+}))
 const listFeedbackTitle = computed(() => {
   if (loading.value) return '正在加载原材料出库记录…'
   if (!recordsLoaded.value) return '未能加载原材料出库记录'
@@ -1896,16 +1914,16 @@ select:focus-visible {
   white-space: nowrap;
 }
 
-.document-column { width: 16%; }
-.material-column { width: 13%; }
-.location-column { width: 10.5%; }
-.quantity-column { width: 8.5%; }
-.finished-column { width: 13%; }
-.status-column { width: 13.5%; }
-.workbench-table .actions-column { width: 150px; }
+.workbench-table col[data-column-key='selection'] { width: 36px; }
+.workbench-table col[data-column-key='document'] { width: 16%; }
+.workbench-table col[data-column-key='material'] { width: 13%; }
+.workbench-table col[data-column-key='location'] { width: 10.5%; }
+.workbench-table col[data-column-key='quantity'] { width: 8.5%; }
+.workbench-table col[data-column-key='finished-inbound'] { width: 13%; }
+.workbench-table col[data-column-key='status'] { width: 13.5%; }
+.workbench-table col[data-column-key='actions'] { width: 150px; }
 
 .workbench-table .selection-column {
-  width: 36px;
   padding: 0;
   text-align: center;
 }

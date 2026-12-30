@@ -26,7 +26,8 @@
     <div v-if="$slots.detail || $slots['detail-toolbar']" class="inventory-editor-detail">
       <slot name="detail-toolbar" />
       <div v-if="$slots.detail" class="detail-table-wrap" role="region" :aria-label="`可滚动的${detailLabel}`" tabindex="0">
-        <table class="detail-table" :style="{ '--detail-min-width': `${detailMinWidth}px` }" :aria-label="detailLabel">
+        <table v-table-layout="detailTableLayout || false" class="detail-table"
+          :style="{ '--detail-min-width': `${detailMinWidth}px` }" :aria-label="detailLabel">
           <slot name="detail" />
         </table>
       </div>
@@ -43,6 +44,7 @@
 
 <script setup>
 import { PackageMinus, PackagePlus, X } from '@lucide/vue'
+import vTableLayout from '@/directives/tableLayout'
 
 defineProps({
   kind: { type: String, default: 'inbound' },
@@ -56,6 +58,7 @@ defineProps({
   closeLabel: { type: String, default: '关闭单据' },
   detailLabel: { type: String, default: '单据明细' },
   detailMinWidth: { type: Number, default: 960 },
+  detailTableLayout: { type: Object, default: null },
 })
 
 defineEmits(['close', 'submit'])
